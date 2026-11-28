@@ -23,12 +23,12 @@ beforeEach(() => {
   vi.spyOn(clipApi, 'quote').mockResolvedValue(ok({estimated_cost:'0.5',available_balance:'10',shortfall:'0',currency:'CNY',allowed:true,reason:'',note:'按实际用量结算'}))
 })
 async function settleQuote() { await new Promise(resolve => setTimeout(resolve, 275)); await flushPromises() }
-async function render() {
+async function render(path = '/') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: {template:'<div />'} },
     { path: '/create/clip/:projectId', name: 'clip-studio', component: {template:'<div />'} },
   ] })
-  await router.push('/'); await router.isReady()
+  await router.push(path); await router.isReady()
   const wrapper = mount(HomePage, { global: { plugins: [createPinia(), router], stubs: { AppSelect: select, ClipReferencePrompt: {props:['modelValue','references','placeholder'],emits:['update:modelValue','remove'],template:'<div><textarea id="clip-idea" :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" /></div>'} } } })
   await flushPromises()
   await settleQuote()
@@ -473,5 +473,40 @@ it('keeps model controls usable while recent clips and the gallery wait, and ret
   expect(clipApi.recent).toHaveBeenCalledTimes(2)
   expect(api.videoGenerationModels).toHaveBeenCalledTimes(1)
   expect(wrapper.find('.recent-section').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('opens the linked model as a draft and never submits it on load', async () => {
+  const create = vi.spyOn(clipApi, 'create')
+  vi.mocked(api.videoGenerationModels).mockResolvedValue(ok([video, {
+    ...video, config_id: 52, name: '光影', capabilities: {
+      ...video.capabilities, default_aspect_ratio: '9:16', resolutions: ['720p'], duration_max: 30,
+    },
+  }]))
+  const {wrapper} = await render('/?videoConfig=52&prompt=橘猫走过窗台')
+  expect(wrapper.get('textarea').element.value).toBe('橘猫走过窗台')
+  expect(clipApi.quote).toHaveBeenLastCalledWith(expect.objectContaining({
+    model_config_id: 52, mode: 'direct', resolution: '720p', duration: 5, aspect_ratio: '9:16',
+  }), expect.any(AbortSignal))
+  expect(create).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('requires the linked model to be enabled before generating', async () => {
+  const {wrapper} = await render('/?videoConfig=52&prompt=测试')
+  expect(wrapper.text()).toContain('请先在模型设置中填写 API Key')
+  expect(wrapper.get('[aria-label="立即生成"]').attributes('disabled')).toBeDefined()
+  expect(clipApi.quote).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+
+it.each(['video', 'image'])('only shows the linked model setup hint after a successful video catalog response (%s failure)', async failed => {
+  vi.mocked(failed === 'video' ? api.videoGenerationModels : api.imageGenerationModels).mockRejectedValue(new Error('offline'))
+  const {wrapper} = await render('/?videoConfig=52&prompt=测试')
+  expect(wrapper.get('[role="alert"]').text()).toContain('未能加载')
+  expect(wrapper.text().includes('请先在模型设置中填写 API Key')).toBe(failed === 'image')
+  expect(wrapper.get('[aria-label="立即生成"]').attributes('disabled')).toBeDefined()
+  expect(clipApi.quote).not.toHaveBeenCalled()
   wrapper.unmount()
 })

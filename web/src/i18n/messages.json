@@ -3,6 +3,12 @@
     "每条视频": "video",
     "生成视频（元 / 条）": "Generated video (CNY per video)"
   },
+  "guangying": {
+    "光影": "Guangying",
+    "光影 gy-model-100": "Guangying gy-model-100",
+    "使用光影 API Key，提交到 /v1/video/generations。": "Use a Guangying API key to submit to /v1/video/generations.",
+    "请先在模型设置中填写 API Key 并启用此模型。": "Enter the API key and enable this model in model settings."
+  },
   "remake_continuity": {
     "待衔接校对": "Awaiting continuity check",
     "识别资产与切分镜头": "Identifying assets and splitting shots",

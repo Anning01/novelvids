@@ -97,6 +97,7 @@ const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; m
   seedance_2_mini: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedance-2-0-mini-260615', protocol: 'volcengine_ark' },
   seedance_2_5: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedance-2-5-260817', protocol: 'volcengine_ark' },
   seedance_2_5_flash: { baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', model: 'doubao-seedance-2-5-flash-261115', protocol: 'volcengine_ark' },
+  guangying_100: { baseUrl: 'https://api.guangying.store/v1', model: 'gy-model-100', protocol: 'guangying' },
   minimax_h3_autodl: { baseUrl: 'https://autodl.art/api/v1/comfyui', model: 'minimax_h3_zm_u24', protocol: 'autodl' },
   minimax_h3: { baseUrl: 'https://api.minimaxi.com', model: 'MiniMax-H3', protocol: 'minimax' },
   wan_3: { baseUrl: 'https://YOUR_WORKSPACE_ID.cn-beijing.maas.aliyuncs.com', model: 'wan3.0-video', protocol: 'dashscope' },
@@ -320,6 +321,7 @@ function taskLabel(value: number) {
 function protocolLabel(value: ImageApiProtocol) {
   if (value === 'novelvids') return tr('猫影开放平台')
   if (value === 'volcengine_mediakit') return 'AI MediaKit'
+  if (value === 'guangying') return tr('光影')
   if (value === 'autodl') return 'AutoDL ComfyUI'
   if (value === 'minimax') return tr('MiniMax 官方')
   if (value === 'dashscope') return tr('阿里云百炼 DashScope')
@@ -348,6 +350,7 @@ const selectedVideoProtocolHint = computed(() => {
   if (form.value.video_model_type === 'minimax_h3') {
     return tr('提交到 /v2/video_generation，并从 /v2/query/video_generation/{task_id} 查询结果。')
   }
+  if (form.value.api_protocol === 'guangying') return tr('使用光影 API Key，提交到 /v1/video/generations。')
   if (form.value.video_model_type === 'wan_3') {
     return tr('请将 YOUR_WORKSPACE_ID 替换为百炼业务空间 ID；提交到 video-synthesis，并从 /api/v1/tasks/{task_id} 查询。')
   }

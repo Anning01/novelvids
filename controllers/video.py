@@ -12,6 +12,7 @@ import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 from fastapi import HTTPException
@@ -601,8 +602,9 @@ class VideoController(CRUDBase[Video, dict, dict]):
             ],
         }
         if config.api_protocol == "novelvids":
-            from uuid import uuid4
             video_metadata["platform_request_key"] = str(uuid4())
+        elif config.api_protocol == "guangying":
+            video_metadata["provider_request_key"] = str(uuid4())
         if team_id is not None:
             video_metadata["team_id"] = team_id
         if user_id is not None:
@@ -642,6 +644,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 reference_audios=audio_urls,
                 return_last_frame=selection.return_last_frame,
                 team_id=team_id,
+                **({"provider_request_key": video_metadata["provider_request_key"]} if "provider_request_key" in video_metadata else {}),
                 **({"platform_request_key":video_metadata["platform_request_key"], "billing_video_id": video.id} if config.api_protocol=="novelvids" else {}),
             )
         except VideoProviderError as error:
@@ -776,10 +779,11 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     media_url = downloaded
                 video.url = media_url
                 if isinstance(video.metadata, dict):
-                    video.metadata.pop("download_retry_pending", None)
+                    if video.metadata.pop("download_retry_pending", None) and "metadata" not in update_fields:
+                        update_fields.append("metadata")
                 update_fields.append("url")
             except Exception as e:
-                if config.api_protocol == "novelvids":
+                if config.api_protocol in {"novelvids", "guangying"}:
                     # Keep polling the accepted job until the client has actually saved the file.
                     await Video.filter(id=video.id).update(metadata={**metadata, "download_retry_pending":True})
                     await video.refresh_from_db()
