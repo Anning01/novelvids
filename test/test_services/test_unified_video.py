@@ -154,6 +154,81 @@ async def test_unified_uploads_local_images_through_existing_object_storage(monk
     assert storage.put_bytes.call_args.args[1:] == (b"image", "image/png")
 
 
+async def test_local_media_without_model_uses_configured_default_studio(monkeypatch):
+    from services.oss.studio_client import StudioMediaClient
+    from services.video.public_media import PublicMediaResolver
+
+    monkeypatch.setattr("services.video.public_media.settings.DEPLOYMENT_ROLE", "studio")
+    monkeypatch.setattr("services.video.public_media.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
+    monkeypatch.setattr("services.video.public_media.settings.STUDIO_PLATFORM_API_KEY", "nv_fixture")
+    ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.png"
+    resolve = AsyncMock(return_value=ref)
+    monkeypatch.setattr(StudioMediaClient, "resolve", resolve)
+    assert await PublicMediaResolver(team_id=2).resolve("/media/default.png") == ref
+    resolve.assert_awaited_once_with("/media/default.png")
+
+
+async def test_cat_video_posts_only_ticket_references_for_frames_video_and_voice(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    config = await config_for()
+    config.api_protocol = "novelvids"
+    generator = get_generator(config)
+    post = AsyncMock(return_value={"id": "job"})
+    monkeypatch.setattr(generator, "_request", post)
+    sources = ["https://cdn.example/frame.png", "/media/clip.mp4", "data:audio/wav;base64,YQ=="]
+    refs = [f"https://cat-media.invalid/studio-temporary/v1/1/{index:032x}.{ext}"
+            for index, ext in enumerate(("png", "mp4", "wav"), 1)]
+    resolve = AsyncMock(side_effect=dict(zip(sources, refs)).__getitem__)
+    factory = Mock(return_value=SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr("services.oss.studio_client.studio_client", factory)
+
+    await generator.submit("edit", reference_images=sources[:1], reference_videos=sources[1:2], reference_audios=sources[2:])
+    assert post.await_args.kwargs["payload"]["references"] == [
+        {"type": kind, "role": "reference", "url": ref}
+        for kind, ref in zip(("image", "video", "audio"), refs)]
+    await generator.submit("transition", generation_mode="keyframes", aspect_ratio="adaptive",
+                           first_frame_url=sources[0], last_frame_url=sources[0])
+    assert post.await_args.kwargs["payload"]["references"] == [
+        {"type": "image", "role": role, "url": refs[0]} for role in ("first_frame", "last_frame")]
+    assert resolve.await_count == 4
+
+
+@pytest.mark.parametrize(("kind", "protocol", "resolution", "path"), [
+    ("seedance_2", "volcengine_ark", "720p", "/v1/contents/generations/tasks"),
+    ("minimax_h3", "minimax", "768p", "/v1/v2/video_generation"),
+    ("wan_3", "dashscope", "720p", "/v1/api/v1/services/aigc/video-generation/video-synthesis"),
+    ("minimax_h3_autodl", "autodl", "768p", "/v1/api/v1/comfyui/comfyui_workflow/nv-10"),
+])
+async def test_native_video_adapters_upload_on_cat_channels(monkeypatch, kind, protocol, resolution, path):
+    from types import SimpleNamespace
+
+    config = await config_for(kind, "https://cat.example/v1")
+    config.api_protocol, config.model, config.api_key = protocol, "nv-10", "nv_fixture"
+    media_ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.png"
+    source = "data:image/png;base64,cG5n"
+    resolve = AsyncMock(return_value=media_ref)
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    def respond(request):
+        assert str(request.url) == "https://cat.example" + path and request.method == "POST"
+        assert media_ref in request.content.decode() and source not in request.content.decode()
+        return httpx.Response(200, json={"id":"job", "task_id":"job", "output":{"task_id":"job"},
+                                         "code":"Success", "data":{"task_id":"job"}})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
+    assert await get_generator(config).submit("pan", duration=6, resolution=resolution, reference_images=[source]) == "job"
+    resolve.assert_awaited_once_with(source)
+
+
+async def test_direct_seedance_rejects_private_cat_reference_before_submission():
+    config = await config_for("seedance_2")
+    config.api_protocol = "volcengine_ark"
+    ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.png"
+    with pytest.raises(VideoProviderError, match="CAT"):
+        await get_generator(config).submit("shot", reference_images=[ref])
+
+
 @pytest.mark.parametrize("status", [200, 422])
 async def test_studio_keeps_concrete_cat_api_video_error(monkeypatch, status):
     config = await config_for("minimax_h3")

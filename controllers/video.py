@@ -53,6 +53,7 @@ from prompts.styles import video_project_style_suffix
 from services.video.merge import video_merger
 from utils.crud import CRUDBase
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
+from utils.image_protocol import is_cat_media_model
 from controllers._creation import creation_write
 from services.creation_objects import CreationObjects
 
@@ -452,11 +453,13 @@ class VideoController(CRUDBase[Video, dict, dict]):
         seen_references: set[tuple[str, str]] = set()
         referenced_media = select_referenced_media(asset_prompt, references)
         novel = await Novel.get_or_none(id=novel_id)
+        cat_media = is_cat_media_model(config)
         voice_references = await resolve_voice_references(
             scene=scene,
             novel=novel,
             subjects=subjects,
             capabilities=capabilities,
+            cat_media=cat_media,
         ) if novel and req.generation_mode == "reference" and selection.generate_audio else []
         from services.creation_agent.skill_execution import current_execution
         logger.info(
@@ -499,7 +502,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
             reference_video_duration += float(duration_value)
             reference_video_names.append(reference.name or f"参考视频 {reference_index}")
             if reference.url.startswith("/media/"):
-                if capabilities.supports_temporary_file_upload:
+                if cat_media or capabilities.supports_temporary_file_upload:
                     reference_videos.append(reference.url)
                 elif not media_base_url:
                     raise HTTPException(400, detail=localized_message('本地参考视频缺少可访问的媒体地址'))

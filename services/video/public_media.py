@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import mimetypes
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
@@ -12,6 +13,8 @@ from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 from config import settings
 from services.oss import make_upload_key, oss
 from services.video.base import VideoProviderError
+from services.video.content import PreparedVideoContent
+from utils.image_protocol import is_cat_media_model
 from utils.messages import localized_message
 
 
@@ -40,16 +43,21 @@ class PublicMediaResolver:
     async def resolve(self, source: str) -> str:
         if source in self._resolved:
             return self._resolved[source]
-        if not source.startswith(("data:", "/media/")):
+        local = source.startswith(("data:", "/media/"))
+        platform = is_cat_media_model(self.model_config)
+        if platform or (self.model_config is None and local):
+            from services.oss.studio_client import studio_client
+            if self._studio is None:
+                self._studio = studio_client(self.team_id, base_url=getattr(self.model_config, "base_url", None),
+                                             api_key=getattr(self.model_config, "api_key", None))
+            if self._studio is not None:
+                url = await self._studio.resolve(source)
+                self._resolved[source] = url
+                return url
+            if platform:
+                raise VideoProviderError(localized_message('本地猫影的平台密钥尚未配置'))
+        if not local:
             return public_media_url(source)
-        from services.oss.studio_client import studio_client
-        if self._studio is None:
-            self._studio = studio_client(self.team_id, base_url=getattr(self.model_config, "base_url", None),
-                                         api_key=getattr(self.model_config, "api_key", None))
-        if self._studio:
-            if getattr(self.model_config, "api_protocol", None) == "novelvids":
-                return await self._studio.resolve_for_generation(source)
-            return await self._studio.resolve(source)
         if not oss.enabled:
             raise VideoProviderError(localized_message('当前视频接口需要公网参考素材，请配置对象存储或使用公网 URL'))
         if source.startswith("data:"):
@@ -82,3 +90,20 @@ class PublicMediaResolver:
         url = public_media_url(oss.public_url(key))
         self._resolved[source] = url
         return url
+
+
+async def native_video_content(config, team_id, prepared: PreparedVideoContent) -> PreparedVideoContent:
+    """Native video protocols also run against CAT with a manually configured platform key."""
+    from services.oss.studio_client import StudioMediaClient
+    media = prepared.items[1:]
+    if not is_cat_media_model(config):
+        if any(StudioMediaClient.private_ref(item[item["type"]]["url"]) for item in media):
+            raise VideoProviderError("CAT 素材引用仅可用于 CAT 模型")
+        return prepared
+    resolver = PublicMediaResolver(team_id=team_id, model_config=config)
+    items = [prepared.items[0]]
+    for item in media:
+        kind = item["type"]
+        url = await resolver.resolve(item[kind]["url"])
+        items.append({**item, kind: {**item[kind], "url": url}})
+    return replace(prepared, items=items)

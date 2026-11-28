@@ -1,6 +1,9 @@
 """Unit and integration tests for Volc SeedASR 2.0 and video editor subtitle recognition."""
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
+import json
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -123,6 +126,43 @@ async def test_volc_client_submit_error():
         mock_post.return_value = submit_response
         with pytest.raises(RuntimeError, match="提交语音识别任务失败"):
             await client.recognize(audio_bytes=b"fake-audio")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("protocol", "endpoint"), [
+    ("novelvids", "https://cat.example/v1"), ("volcengine_openspeech", "https://cat.example/v1/api/v3/auc/bigmodel")])
+async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint):
+    novel = await Novel.create(name="CAT subtitles")
+    chapter = await Chapter.create(novel=novel, number=1, name="Chapter", content="")
+    config = await AiModelConfig.create(task_type=9, name="CAT ASR", scope="studio_platform",
+        api_protocol=protocol, model="nv-9", api_key="nv_fixture", base_url=endpoint,
+        pricing={"type":"asr", "price_per_minute":0.015})
+    media_ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.mp3"
+    resolve = AsyncMock(return_value=media_ref)
+    monkeypatch.setattr("services.oss.studio_client.studio_client",
+                        lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    monkeypatch.setattr("services.video_editor.recognition.chapter_scope", AsyncMock(return_value=chapter))
+    monkeypatch.setattr("services.video_editor.recognition._resolve_asr_config", AsyncMock(return_value=config))
+    monkeypatch.setattr("services.video_editor.recognition.extract_timeline_audio",
+                        AsyncMock(return_value=(b"mp3-audio", 1)))
+    monkeypatch.setattr("services.video_editor.recognition.billing_recorder.record_asr", AsyncMock(return_value=None))
+    def respond(request):
+        assert request.headers["x-cat-model"] == "nv-9"
+        assert request.headers["x-api-resource-id"] == "volc.seedasr.auc"
+        if request.url.path.endswith("/submit"):
+            assert request.url.path == "/v1/api/v3/auc/bigmodel/submit"
+            assert json.loads(request.content)["audio"] == {"format": "mp3", "url": media_ref}
+            return httpx.Response(200, headers={"X-Api-Status-Code":"20000002"}, json={"task_id":"asr-1"})
+        assert request.url.path == "/v1/api/v3/auc/bigmodel/query"
+        assert request.headers["x-api-request-id"] == "asr-1"
+        return httpx.Response(200, headers={"X-Api-Status-Code":"20000000"}, json={"result":{"utterances":[]}})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
+    result = await recognize_and_apply_subtitles(chapter.id, SimpleNamespace(team_id=None,user=None),
+        EditDocument(width=1280, height=720, fps=24, clips=[]))
+    assert result["subtitles_created"] == 0
+    media = resolve.await_args.args[0]
+    assert (media.content, media.content_type) == (b"mp3-audio", "audio/mpeg")
 
 
 @pytest.mark.asyncio

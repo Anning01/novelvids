@@ -13,6 +13,7 @@ from tortoise.expressions import F
 from tortoise.transactions import in_transaction
 
 from config import settings
+from utils.image_protocol import is_cat_api
 from models.ai_task import AiTask
 from models.config import AiModelConfig
 from models.studio_call import StudioCall
@@ -27,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 def is_platform_model(config):
-    return config.api_protocol == "novelvids" or (config.model.startswith("nv-") and config.api_key.startswith("nv_"))
+    return is_cat_api(getattr(config, "api_protocol", None), getattr(config, "model", None), getattr(config, "api_key", None))
 
 
 async def begin_platform_call(config, *, billing_type, task_id=None, video_id=None, message_id=None, request_key=None, attribution=None, task_type=None):

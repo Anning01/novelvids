@@ -1,4 +1,4 @@
-"""Resolve model inputs against the Cat API upload contract selected by the server."""
+"""Upload model inputs and return account-scoped CAT media references."""
 import asyncio
 import base64
 import binascii
@@ -12,16 +12,33 @@ import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from weakref import WeakValueDictionary
 
 import httpx
+from pydantic_ai._ssrf import build_url_with_ip, validate_and_resolve_url
 from config import settings
+from utils.image_protocol import cat_api_root
 from services.video.base import VideoProviderError
 from services.oss.temporary import suppress_signed_queries
 
 _locks = WeakValueDictionary()
 BLOCK = 1024 * 1024
+MAX_SOURCE_REDIRECTS = 10
+MAX_UPLOAD_BYTES = 5 * 1024**3  # CAT UploadSpec.byte_length
+MIME_ALIASES = {
+    "audio/mp3": "audio/mpeg",
+    "audio/x-m4a": "audio/mp4",
+    "audio/m4a": "audio/mp4",
+    "audio/x-flac": "audio/flac",
+    "image/jpg": "image/jpeg",
+}
+
+
+@dataclass(frozen=True)
+class MediaBytes:
+    content: bytes
+    content_type: str
 
 
 @dataclass(frozen=True)
@@ -34,7 +51,9 @@ class Original:
 
 @contextmanager
 def open_source(source):
-    if isinstance(source, Path):
+    if isinstance(source, MediaBytes):
+        mime, file = source.content_type, BytesIO(source.content)
+    elif isinstance(source, Path):
         # Internal callers may upload private exports without publishing them under /media/.
         mime = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
         file = source.open("rb")
@@ -65,29 +84,78 @@ def inline_local_image(source):
         return f"data:{mime};base64," + base64.b64encode(stream.read()).decode()
 
 
-def retain_original(source, directory):
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open_source(source) as (mime, stream):
+class OriginalWriter:
+    def __init__(self, file, mime):
+        mime = mime.partition(";")[0].strip().lower()
         if mime.split("/", 1)[0] not in {"image", "video", "audio"}:
             raise VideoProviderError("仅模型使用的图片、视频和音频可申请临时上传")
-        digest, checksum, count = sha256(), md5(usedforsecurity=False), 0
-        with NamedTemporaryFile(dir=directory, delete=False) as file:
-            temp = Path(file.name)
-            try:
-                while chunk := stream.read(BLOCK):
-                    count += len(chunk)
-                    digest.update(chunk)
-                    checksum.update(chunk)
-                    file.write(chunk)
-                file.close()
-                if count == 0:
-                    raise VideoProviderError("参考素材为空")
-                dest = directory / digest.hexdigest()
-                if not dest.exists():
-                    temp.replace(dest)
-            finally:
-                temp.unlink(missing_ok=True)
-    return Original(dest, mime, count, base64.b64encode(checksum.digest()).decode())
+        self.content_type = MIME_ALIASES.get(mime, mime)
+        self.file = file
+        self.digest = sha256()
+        self.checksum = md5(usedforsecurity=False)
+        self.size = 0
+
+    def write(self, chunk):
+        self.size += len(chunk)
+        if self.size > MAX_UPLOAD_BYTES:
+            raise VideoProviderError("参考素材超过 CAT 单文件上传上限")
+        self.file.write(chunk)
+        self.digest.update(chunk)
+        self.checksum.update(chunk)
+
+    def finish(self):
+        if not self.size:
+            raise VideoProviderError("参考素材为空")
+        self.file.close()
+        temp = Path(self.file.name)
+        dest = temp.with_name(self.digest.hexdigest())
+        if not dest.exists():
+            temp.replace(dest)
+        checksum = base64.b64encode(self.checksum.digest()).decode()
+        return Original(dest, self.content_type, self.size, checksum)
+
+
+@contextmanager
+def original_writer(directory, mime):
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=directory, delete=False) as file:
+        try:
+            yield OriginalWriter(file, mime)
+        finally:
+            file.close()
+            Path(file.name).unlink(missing_ok=True)
+
+
+def retain_original(source, directory):
+    with open_source(source) as (mime, stream), original_writer(directory, mime) as writer:
+        while chunk := stream.read(BLOCK):
+            writer.write(chunk)
+        return writer.finish()
+
+
+async def retain_remote(source, directory):
+    # Resolve each redirect before connecting. Use the checked IP and verify TLS against its hostname.
+    for _ in range(MAX_SOURCE_REDIRECTS + 1):
+        parts = urlsplit(source)
+        if parts.username is not None or parts.password is not None:
+            raise VideoProviderError("远程参考素材地址不能包含账号凭据")
+        target = await validate_and_resolve_url(source, allow_local=False)
+        async with httpx.AsyncClient(timeout=300, follow_redirects=False, trust_env=False) as http:
+            async with http.stream("GET", build_url_with_ip(target),
+                                   headers={"Host": parts.netloc},
+                                   extensions={"sni_hostname": target.hostname}) as response:
+                if response.has_redirect_location:
+                    source = urljoin(source, response.headers["location"])
+                    continue
+                response.raise_for_status()
+                mime = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                if mime in {"", "application/octet-stream"}:
+                    mime = mimetypes.guess_type(parts.path)[0] or mime
+                with original_writer(directory, mime) as writer:
+                    async for chunk in response.aiter_bytes(BLOCK):
+                        await asyncio.to_thread(writer.write, chunk)
+                    return writer.finish()
+    raise VideoProviderError("远程参考素材重定向次数过多")
 
 
 async def file_chunks(path):
@@ -102,24 +170,27 @@ def trusted_object(url):
             and parts.path.startswith("/studio-temporary/v1/") and not parts.username and not parts.password)
 
 
+def cat_api_base_url(base_url: str) -> str:
+    """Use the CAT API root for uploads even when a model has a native operation URL."""
+    parts = urlsplit(base_url)
+    if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or not (
+        parts.scheme == "https" or parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
+    ):
+        raise VideoProviderError("本地猫影的平台地址无效")
+    return cat_api_root(base_url)
+
+
 class StudioMediaClient:
     def __init__(self, base_url, api_key, team_id):
         suppress_signed_queries()
-        parts = urlsplit(base_url)
-        if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or not (
-            parts.scheme == "https" or parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
-        ):
-            raise VideoProviderError("本地猫影的平台地址无效")
-        self.base_url = base_url.rstrip("/")
-        self.endpoint = self.base_url + "/studio/media-lease"
-        self._inline_supported = None
-        # Cat API accepts 16 MiB of JSON, including up to 1 MiB of metadata.
-        self._inline_remaining = 15 * 1024**2
+        self.base_url = cat_api_base_url(base_url)
+        self.endpoint = self.base_url + "/media/uploads"
         self.api_key = api_key
         root = Path(settings.STUDIO_MEDIA_CACHE_PATH).resolve()
         if root.is_relative_to(Path(settings.MEDIA_PATH).resolve()):
             raise VideoProviderError("本地素材缓存需位于公开媒体目录之外")
-        account = sha256(f"{self.endpoint}\0{api_key}\0{team_id}".encode()).hexdigest()
+        # Preserve the cache namespace used by existing installations.
+        account = sha256(f"{self.base_url}/studio/media-lease\0{api_key}\0{team_id}".encode()).hexdigest()
         self.directory = root / account
 
     def trusted_upload(self, url):
@@ -128,7 +199,7 @@ class StudioMediaClient:
         origin, target = urlsplit(self.endpoint), urlsplit(url)
         return (target.scheme == origin.scheme and target.netloc == origin.netloc
                 and not target.fragment and re.fullmatch(
-                    re.escape(origin.path.removesuffix("/studio/media-lease")) +
+                    re.escape(origin.path.removesuffix("/media/uploads")) +
                     r"/media/temporary/[1-9][0-9]*/[a-f0-9]{32}\.[a-z0-9]{2,5}", target.path))
 
     @staticmethod
@@ -136,29 +207,17 @@ class StudioMediaClient:
         return isinstance(value, str) and re.fullmatch(
             r"https://cat-media\.invalid/studio-temporary/v1/[1-9][0-9]*/[a-f0-9]{32}\.[a-z0-9]{2,5}", value)
 
-    async def resolve_for_generation(self, source):
-        """Old Cat API requires upload tickets even for an inline image or video."""
-        if not isinstance(source, str) or not source.startswith("data:") or len(source) > self._inline_remaining:
-            return await self.resolve(source)
-        if self._inline_supported is None:
-            try:
-                async with httpx.AsyncClient(timeout=8, follow_redirects=False) as http:
-                    reply = await http.get(self.base_url + "/openapi.json")
-                    reply.raise_for_status()
-                    props = reply.json()["components"]["schemas"]["UploadTicket"]["properties"]
-                    self._inline_supported = isinstance(props, dict) and "media_ref" in props
-            except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                # Upload tickets work with both generations and never submit a model task.
-                self._inline_supported = False
-        if self._inline_supported:
-            self._inline_remaining -= len(source)
-            return source
-        return await self.resolve(source)
-
     async def resolve(self, source):
-        if isinstance(source, str) and source.startswith(("https://", "http://")):
+        if self.private_ref(source):
             return source
-        obj = await asyncio.to_thread(retain_original, source, self.directory / "originals")
+        originals = self.directory / "originals"
+        if isinstance(source, str) and source.startswith(("https://", "http://")):
+            try:
+                obj = await retain_remote(source, originals)
+            except (httpx.HTTPError, ValueError, OSError):
+                raise VideoProviderError("远程参考素材读取失败") from None
+        else:
+            obj = await asyncio.to_thread(retain_original, source, originals)
         identity = sha256((obj.path.name + "\0" + obj.content_type).encode()).hexdigest()
         cache = self.directory / (identity + ".json")
         lock = _locks.setdefault(str(cache), asyncio.Lock())
@@ -174,27 +233,17 @@ class StudioMediaClient:
                     url = saved.get("url", "")
                     if saved.get("expires_at", 0) > time.time() + 60 and self.private_ref(url):
                         return url
-                    if saved.get("expires_at", 0) > time.time() + 60 and trusted_object(url):
-                        # GET signatures are method-specific. A range read checks the actual object.
-                        async with http.stream("GET", url, headers={"Range":"bytes=0-0"}) as check:
-                            if check.status_code in (200, 206):
-                                return url
-                            if check.status_code not in (403, 404, 410):
-                                raise VideoProviderError("临时参考素材暂时无法读取，请重新上传")
                 result = await http.post(self.endpoint, headers={"Authorization":"Bearer "+self.api_key}, json={
                     "content_type":obj.content_type, "byte_length":obj.byte_length, "content_md5":obj.content_md5})
                 if result.status_code != 200:
                     raise VideoProviderError(f"平台未签发本地素材上传凭证（HTTP {result.status_code}）")
                 ticket = result.json()
                 put = ticket["upload_url"]
-                get = ticket.get("media_ref") or ticket.get("read_url")
-                if self.private_ref(get):
-                    key = urlsplit(get).path.removeprefix("/studio-temporary/v1/")
-                    valid = self.trusted_upload(put) and urlsplit(put).path.endswith("/" + key)
-                else:
-                    valid = (isinstance(get, str) and trusted_object(put) and trusted_object(get)
-                             and put.partition("?")[0] == get.partition("?")[0])
-                if not valid:
+                ref = ticket.get("media_ref")
+                if not self.private_ref(ref):
+                    raise VideoProviderError("平台上传票据缺少有效的 media_ref")
+                key = urlsplit(ref).path.removeprefix("/studio-temporary/v1/")
+                if not self.trusted_upload(put) or not urlsplit(put).path.endswith("/" + key):
                     raise VideoProviderError("平台返回的临时素材地址无效")
                 response = await http.put(put, headers=ticket["headers"], content=file_chunks(obj.path))
                 if response.status_code not in (200, 201, 204):
@@ -202,12 +251,12 @@ class StudioMediaClient:
                 with NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as file:
                     temporary = Path(file.name)
                     try:
-                        json.dump({"url":get, "expires_at":int(ticket["expires_at"])},file)
+                        json.dump({"url":ref, "expires_at":int(ticket["expires_at"])},file)
                         file.close()
                         temporary.replace(cache)
                     finally:
                         temporary.unlink(missing_ok=True)
-                return get
+                return ref
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             raise VideoProviderError("本地参考素材直传失败") from None
 

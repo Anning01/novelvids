@@ -12,6 +12,7 @@ from prompts.skills.scripts.storyboard_sheets import prepare
 from services.creation_objects import project_write
 from services.image_generation.capabilities import validate_selection
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
+from utils.image_protocol import is_cat_media_model
 from utils.messages import localized_message
 
 
@@ -118,7 +119,7 @@ async def execute_sheet(params):
                 image = image or asset.main_image
             if image:
                 references.append(image)
-    references = resolve_reference_images(references)
+    references = resolve_reference_images(references, cat_api=is_cat_media_model(config))
     selection = validate_selection(config.image_model_type, clarity=params['clarity'], aspect_ratio=params['aspect_ratio'], output_format='png', generation_count=1)
     images = await generate_for_sora_consistency({'base_traits': params['sheet']['image_prompt'] + '\n\n' + json.dumps({'reference_assets': identities}, ensure_ascii=False)},
         base_url=config.base_url, api_key=config.api_key, model=config.model, api_protocol=config.api_protocol,
@@ -221,7 +222,7 @@ async def execute_sheet_edit(params):
         if not sheet_task_is_current(scene, params):
             raise ValueError(localized_message('当前线稿已变化，请刷新后重试'))
         config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, params['model_config_id'], team_id=params.get('team_id'))
-        references = resolve_reference_images([params['source_sheet']['image_url']])
+        references = resolve_reference_images([params['source_sheet']['image_url']], cat_api=is_cat_media_model(config))
         images = await generate_for_sora_consistency({'base_traits': params['sheet']['image_prompt']},
             base_url=config.base_url, api_key=config.api_key, model=config.model, api_protocol=config.api_protocol,
             resolution=params['resolution'], aspect_ratio=params['aspect_ratio'], reference_images=references, count=1,
