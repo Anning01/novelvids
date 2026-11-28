@@ -16,6 +16,7 @@ from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import PreparedVideoContent, prepare_video_content, reference_indexes, replace_display_mentions
 from services.video.dashscope_upload import DashScopeTemporaryFileUploader
+from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error,
     last_frame_url as provider_last_frame_url,
@@ -144,7 +145,7 @@ class Wan3Generator(BaseVideoGenerator):
             reference_audios=kwargs.get("reference_audios") or [],
         )
         media = await _resolve_wan_media(
-            _wan_media(prepared),
+            _wan_media(await native_video_content(self.config, kwargs.get("team_id"), prepared)),
             api_key=self.config.api_key,
             model=self.config.model,
         )

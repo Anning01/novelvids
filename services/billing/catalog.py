@@ -80,6 +80,7 @@ VIDEO_PRICING: dict[str, dict] = {
         "prices": {"480p": 0.0, "768p": 0.0},
         "video_reference_prices": {"480p": 0.0, "768p": 0.0},
     },
+    "guangying_100": {"type": "video", "currency": "CNY", "billing_unit": "per_video", "prices": {"720p": 5.0}},
     # Wan 3 刊例价未随接口文档提供，先以零价档位初始化，由后台按实际合同价填写。
     "wan_3": {
         "type": "video",

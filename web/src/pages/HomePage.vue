@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, Clapperboard, Film, FolderOpen, Image, Layers, Paperclip, Sparkles } from 'lucide-vue-next'
 import { api } from '@/api'
 import ShowcaseGallery from '@/features/showcase/ShowcaseGallery.vue'
@@ -17,13 +17,14 @@ import { useAuthStore } from '@/features/auth/authStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
 import type { ImageGenerationModel, VideoGenerationModel, VideoReferenceMedia, ShowcaseWork } from '@/types'
 
-const router = useRouter(), auth = useAuthStore()
+const route = useRoute(), router = useRouter(), auth = useAuthStore()
 const taskType = ref<'video' | 'image'>('video')
 const mode = ref<'direct' | 'agent'>('direct')
 const prompt = ref(''), modelId = ref(''), ratio = ref(''), resolution = ref(''), duration = ref('5')
 const outputFormat = ref<'png' | 'gif'>('png')
 const frameCount = ref('9'), frameInterval = ref<number | string>(200)
 const videoModels = ref<VideoGenerationModel[]>([]), imageModels = ref<ImageGenerationModel[]>([])
+const videoCatalogLoaded = ref(false)
 const loading = ref(true), entering = ref(false), uploading = ref(false), error = ref(''), galleryError = ref('')
 const recentLoading = ref(true), recentFailed = ref(false), galleryLoading = ref(true), modelsFailed = ref(false)
 const recent = ref<ClipSummary[]>([]), works = ref<ShowcaseWork[]>([])
@@ -31,7 +32,19 @@ const referencePrompt = ref<InstanceType<typeof ClipReferencePrompt> | null>(nul
 const references = ref<VideoReferenceMedia[]>([]), uploadInput = ref<HTMLInputElement | null>(null)
 let epoch = 0
 let pending: { body: string; id: string } | null = null
-const models = computed(() => taskType.value === 'video' ? videoModels.value : imageModels.value)
+const linkedConfig = computed(() => typeof route.query.videoConfig === 'string' ? route.query.videoConfig : '')
+const models = computed(() => {
+  if (taskType.value === 'image') return imageModels.value
+  return linkedConfig.value ? videoModels.value.filter(item => String(item.config_id) === linkedConfig.value) : videoModels.value
+})
+watch(() => route.query.videoConfig, () => {
+  if (!linkedConfig.value) return
+  taskType.value = 'video'
+  mode.value = 'direct'
+  ratio.value = ''
+  duration.value = '5'
+  prompt.value = typeof route.query.prompt === 'string' ? route.query.prompt.slice(0, 4000) : ''
+}, { immediate: true })
 const model = computed(() => models.value.find(item => String(item.config_id) === modelId.value))
 const videoModel = computed(() => videoModels.value.find(item => String(item.config_id) === modelId.value))
 const imageModel = computed(() => imageModels.value.find(item => String(item.config_id) === modelId.value))
@@ -85,6 +98,8 @@ const displayOriginalPrice = computed(() => {
   return null
 })
 
+const fixedVideoPrice = computed(() => taskType.value === 'video' && mode.value === 'direct' && videoModel.value?.pricing?.billing_unit === 'per_video')
+
 const hasDiscount = computed(() => {
   if (!quote.value) return false
   return Boolean(quote.value.discount && Number(quote.value.discount) < 1)
@@ -127,6 +142,7 @@ async function loadModels() {
   modelsFailed.value = false
   const [videos, images] = await Promise.allSettled([api.videoGenerationModels(), api.imageGenerationModels()])
   if (current !== epoch) return
+  videoCatalogLoaded.value = videos.status === 'fulfilled'
   if (videos.status === 'fulfilled') videoModels.value = videos.value.data
   if (images.status === 'fulfilled') imageModels.value = images.value.data
   modelsFailed.value = videos.status === 'rejected' || images.status === 'rejected'
@@ -281,7 +297,7 @@ async function create() {
                 <Sparkles :size="17" class="generate-btn-sparkle" aria-hidden="true" />
                 <span class="generate-btn-label">{{ tr('生成') }}</span>
                 <span class="generate-btn-price">
-                <span class="generate-btn-approx">{{ displayDiscountPrice !== null ? tr('约') : quoteLoading ? tr('报价中…') : tr('暂未报价') }}</span>
+                <span v-if="!fixedVideoPrice || displayDiscountPrice === null" class="generate-btn-approx">{{ displayDiscountPrice !== null ? tr('约') : quoteLoading ? tr('报价中…') : tr('暂未报价') }}</span>
                 <span v-if="hasDiscount && displayOriginalPrice !== null" class="generate-btn-original" :title="`¥${displayOriginalPrice}`">¥{{ displayOriginalPrice }}</span>
                 <span v-if="displayDiscountPrice !== null" class="generate-btn-discount">¥{{ displayDiscountPrice }}</span>
                 <span v-if="hasDiscount && displayDiscountPrice !== null" class="generate-btn-badge" :title="quote?.discount_description || tr('限时特惠')">
@@ -312,7 +328,7 @@ async function create() {
           </div>
         </section>
         <p v-if="loading" class="home-status" role="status">{{ tr('正在读取可用模型…') }}</p>
-        <p v-else-if="!models.length" class="home-status" role="status">{{ tr('暂未配置可用模型，请联系管理员。') }}</p>
+        <p v-else-if="!models.length" class="home-status" role="status">{{ linkedConfig && taskType === 'video' && videoCatalogLoaded ? tr('请先在模型设置中填写 API Key 并启用此模型。') : tr('暂未配置可用模型，请联系管理员。') }}</p>
         <div v-if="error" class="home-error" role="alert">{{ tr(error) }}<AppButton size="sm" @click="loadWorkspace">{{ tr('重新加载') }}</AppButton></div>
         <div v-if="modelsFailed" class="home-error" role="alert">{{ tr('部分创作配置未能加载，请重试。') }}<AppButton size="sm" @click="loadModels">{{ tr('重新加载') }}</AppButton></div>
 

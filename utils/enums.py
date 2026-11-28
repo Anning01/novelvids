@@ -156,6 +156,7 @@ class VideoGenerationModelTypeEnum(NicknameStrEnum):
     seedance_2_5_flash = "seedance_2_5_flash", "Doubao Seedance 2.5 Flash"
     minimax_h3 = "minimax_h3", "MiniMax H3"
     minimax_h3_autodl = "minimax_h3_autodl", "MiniMax H3 · AutoDL"
+    guangying_100 = "guangying_100", "光影 gy-model-100"
     wan_3 = "wan_3", "Wan 3.0"
 
 

@@ -563,6 +563,7 @@ async def test_api_获取所有枚举(client: AsyncClient):
         "seedance_2_5_flash",
         "minimax_h3",
         "minimax_h3_autodl",
+        "guangying_100",
         "wan_3",
     }
     assert video_types["seedance_2"]["value"] == "seedance_2"

@@ -39,6 +39,7 @@ async def test_local_image_entry_routes_original_through_oss_and_result_direct_f
     original=httpx.AsyncClient
     router=httpx.ASGITransport(app=app)
     uploads={}
+    read_urls={}
     seen=[]
     for k,v in {"MEDIA_PATH":str(tmp_path/"media"),"STUDIO_MEDIA_CACHE_PATH":str(tmp_path/"cache"),
         "STUDIO_TEMP_BUCKET":"example-bucket","STUDIO_TEMP_REGION":"cn-hangzhou","OSS_ACCESS_KEY_ID":"fixture",
@@ -48,13 +49,30 @@ async def test_local_image_entry_routes_original_through_oss_and_result_direct_f
     async def dispatch(req):
         seen.append((req.url.host,req.url.path))
         if req.url.host=="platform.example":
-            if req.url.path.endswith("generations"):
-                submitted=json.loads(req.content)
-                assert submitted["model"]==f"nv-{model.id}" and "base64" not in req.content.decode()
-            return await router.handle_async_request(req)
+            if req.url.path == "/v1/media/uploads":
+                # The embedded gateway issues signed read URLs. Expose the current CAT ticket to Studio.
+                response = await router.handle_async_request(req)
+                assert response.status_code == 200
+                ticket = json.loads(await response.aread())
+                read_url = ticket.pop("read_url")
+                media_ref = "https://cat-media.invalid" + httpx.URL(read_url).path
+                read_urls[media_ref] = read_url
+                return httpx.Response(200, json={**ticket, "media_ref": media_ref})
+            assert req.url.path == "/v1/images/generations"
+            submitted = json.loads(req.content)
+            assert submitted["model"] == f"nv-{model.id}" and submitted["image"] == list(read_urls)
+            assert len(submitted["image"]) == 1
+            # CAT resolves the account reference before the supplier receives it.
+            submitted["image"] = [read_urls[submitted["image"][0]]]
+            headers = dict(req.headers)
+            del headers["content-length"]
+            forwarded = httpx.Request(req.method, req.url, headers=headers, json=submitted)
+            return await router.handle_async_request(forwarded)
         if req.url.host.endswith(".aliyuncs.com"):
             assert "authorization" not in req.headers
+            assert req.method == "PUT"
             uploads[req.url.path]=await req.aread()
+            assert uploads[req.url.path] == raw
             return httpx.Response(200)
         if req.url.host=="vendor.example":
             body=json.loads(req.content)

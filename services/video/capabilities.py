@@ -343,6 +343,19 @@ CAPABILITIES[VideoGenerationModelTypeEnum.minimax_h3_autodl] = replace(
 )
 
 
+_GUANGYING_RATIOS = ("9:16", "16:9", "4:3", "3:4", "1:1")
+CAPABILITIES[VideoGenerationModelTypeEnum.guangying_100] = replace(
+    CAPABILITIES[VideoGenerationModelTypeEnum.seedance_2_5],
+    api_protocol=ImageApiProtocol.guangying,
+    resolutions=("720p",), default_resolution="720p",
+    duration_min=5, duration_max=30, supports_auto_duration=False,
+    generation_modes=("reference",), aspect_ratios=_GUANGYING_RATIOS,
+    aspect_ratios_by_mode={"reference": _GUANGYING_RATIOS}, default_aspect_ratio="9:16",
+    output_formats=("mp4",), supports_return_last_frame=False,
+    supports_audio=False, default_generate_audio=False, supports_temporary_file_upload=True,
+)
+
+
 PROTOCOL_CAPABILITIES = {
     ImageApiProtocol.unified_video: {
         model_type: replace(
@@ -427,6 +440,7 @@ def validate_protocol(model_type: str | VideoGenerationModelTypeEnum, protocol: 
         label = {
             ImageApiProtocol.volcengine_ark: "火山方舟",
             ImageApiProtocol.minimax: "MiniMax 官方",
+            ImageApiProtocol.guangying: "光影",
             ImageApiProtocol.autodl: "AutoDL ComfyUI",
             ImageApiProtocol.dashscope: "阿里云百炼 DashScope",
         }.get(capabilities.api_protocol, capabilities.api_protocol.value)
@@ -435,6 +449,7 @@ def validate_protocol(model_type: str | VideoGenerationModelTypeEnum, protocol: 
 
 def protocol_options() -> dict[str, list[dict]]:
     labels = {
+        ImageApiProtocol.guangying: "光影",
         ImageApiProtocol.novelvids: "猫影开放平台",
         ImageApiProtocol.volcengine_ark: "火山方舟",
         ImageApiProtocol.unified_video: "通用视频接口",

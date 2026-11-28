@@ -1,8 +1,10 @@
 import base64
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import cv2
+import httpx
 import numpy as np
 import pytest
 
@@ -164,6 +166,7 @@ async def test_有效参考图同时生成列表与预览派生图(tmp_path, mon
 @pytest.mark.asyncio
 async def test_图生图输入会解析本地图片并记录计费数量(tmp_path, monkeypatch):
     asset = await _asset()
+    monkeypatch.setattr("services.image_inputs.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example.test/v1")
     reference = tmp_path / "reference.png"
     reference.write_bytes(b"\x89PNG\r\n\x1a\ninput-image")
     generated = [SimpleNamespace(url=None, b64_json=base64.b64encode(
@@ -179,6 +182,8 @@ async def test_图生图输入会解析本地图片并记录计费数量(tmp_pat
     ):
         result = await AssetReferenceHandler().execute({
             **_request(asset),
+            "api_key": "nv_test",
+            "model": "image-alias",
             "reference_images": ["/media/reference.png"],
         })
 
@@ -186,6 +191,48 @@ async def test_图生图输入会解析本地图片并记录计费数量(tmp_pat
     assert len(reference_images) == 1
     assert reference_images[0].startswith("data:image/png;base64,")
     assert result["input_image_count"] == 1
+
+
+@pytest.mark.parametrize(("protocol", "model", "endpoint"), [
+    ("novelvids", "nv-26", "/v1/images/generations"),
+    ("openai_compatible", "nv-26", "/v1/images/edits"),
+    ("openai_compatible", "image-alias", "/v1/images/edits"),
+    ("openrouter_compatible", "nv-26", "/v1/images"),
+    ("volcengine_ark", "nv-26", "/v1/images/generations"),
+])
+async def test_cat_asset_submits_uploaded_references_in_order(tmp_path, monkeypatch, protocol, model, endpoint):
+    asset = await _asset()
+    monkeypatch.setattr("services.image_inputs.settings.MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr("services.image_inputs.settings.STUDIO_PLATFORM_BASE_URL", _request(asset)["base_url"])
+    (tmp_path / "reference.png").write_bytes(b"image")
+    local = "/media/reference.png"
+    remote = "https://images.example.test/reference.png"
+    media_refs = [f"https://cat-media.invalid/studio-temporary/v1/1/{i:032x}.png" for i in (1, 2)]
+    upload = AsyncMock(side_effect=media_refs)
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kwargs: SimpleNamespace(resolve=upload))
+
+    def generate(request):
+        assert request.url.path == endpoint
+        assert request.headers["content-type"] == "application/json"
+        assert request.headers["X-NovelVids-Capabilities"] == "pixel_tier_images"
+        body = json.loads(request.content)
+        if protocol == "openai_compatible":
+            assert body["images"] == [{"image_url": ref} for ref in media_refs]
+        elif protocol == "openrouter_compatible":
+            assert body["input_references"] == [{"type": "image_url", "image_url": {"url": ref}} for ref in media_refs]
+        else:
+            assert body["image"] == media_refs
+        return httpx.Response(200, json={"data": [{"url": "https://images.example.test/result.png"}]})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(generate), **kwargs))
+    monkeypatch.setattr("services.reference.handler._persist_generated_image", AsyncMock(return_value="/media/result.png"))
+    result = await AssetReferenceHandler().execute({
+        **_request(asset), "api_protocol": protocol, "model": model, "api_key": "nv_test",
+        "reference_images": [local, remote, local],
+    })
+    assert [call.args[0] for call in upload.await_args_list] == [local, remote]
+    assert result["input_image_count"] == 2
 
 
 @pytest.mark.asyncio

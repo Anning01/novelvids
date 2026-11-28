@@ -13,6 +13,7 @@ from models.config import AiModelConfig
 from services.video.autodl import AutoDLVideoGenerator
 from services.video.base import BaseVideoGenerator
 from services.video.capabilities import capabilities_for, capabilities_for_config
+from services.video.guangying import GuangyingGenerator
 from services.video.minimax import MiniMaxH3Generator
 from services.video.seedance import SeedanceGenerator
 from services.video.unified import UnifiedVideoGenerator
@@ -97,6 +98,9 @@ video_generator_factory = VideoGeneratorFactory({
     ),
     VideoGenerationModelTypeEnum.minimax_h3_autodl: VideoGeneratorAdapterSpec(
         AutoDLVideoGenerator, VideoModelTypeEnum.minimax
+    ),
+    VideoGenerationModelTypeEnum.guangying_100: VideoGeneratorAdapterSpec(
+        GuangyingGenerator, VideoModelTypeEnum.seedance
     ),
     VideoGenerationModelTypeEnum.wan_3: VideoGeneratorAdapterSpec(
         Wan3Generator, VideoModelTypeEnum.wan

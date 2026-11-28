@@ -3,6 +3,12 @@
     "每条视频": "video",
     "生成视频（元 / 条）": "Generated video (CNY per video)"
   },
+  "guangying": {
+    "光影": "Guangying",
+    "光影 gy-model-100": "Guangying gy-model-100",
+    "使用光影 API Key，提交到 /v1/video/generations。": "Use a Guangying API key to submit to /v1/video/generations.",
+    "请先在模型设置中填写 API Key 并启用此模型。": "Enter the API key and enable this model in model settings."
+  },
   "remake_continuity": {
     "待衔接校对": "Awaiting continuity check",
     "识别资产与切分镜头": "Identifying assets and splitting shots",
@@ -1399,6 +1405,8 @@
     "参考素材价格": "Reference pricing",
     "工具调用": "Tool calls",
     "结构化输出": "Structured output",
+    "JSON Schema（兼容模式）": "JSON Schema (compatibility)",
+    "同时把字段定义写入提示词，适用于未按 Schema 返回字段的网关。": "Also include field definitions in the prompt for gateways that return fields outside the schema.",
     "没有找到匹配的模型": "No matching models",
     "复制代码": "Copy code",
     "复制 Base URL": "Copy Base URL",

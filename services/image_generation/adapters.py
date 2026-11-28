@@ -20,6 +20,7 @@ class ImageGenerationInput:
     output_format: str = "png"
     quality: str | None = None
     extra_body: dict[str, Any] | None = None
+    cat_api: bool = False
 
 
 @dataclass(frozen=True)
@@ -71,6 +72,9 @@ class OpenAICompatibleImageAdapter:
             images = [images]
         if not isinstance(images, list) or any(not isinstance(image, str) or not image.strip() for image in images):
             raise ImageProtocolAdapterError("参考图片必须是图片地址列表")
+        if images and request.cat_api:
+            payload["images"] = [{"image_url": ref} for ref in images]
+            return PreparedImageRequest(path="/images/edits", payload=payload)
         return PreparedImageRequest(
             path="/images/edits" if images else "/images/generations",
             payload=payload,
@@ -99,6 +103,10 @@ class OpenRouterCompatibleImageAdapter:
         if request.quality:
             payload["quality"] = request.quality
         payload.update(request.extra_body or {})
+        if request.cat_api and payload.get("image"):
+            payload["input_references"] = [
+                {"type": "image_url", "image_url": {"url": ref}} for ref in payload.pop("image")
+            ]
         return PreparedImageRequest(path="/images", payload=payload)
 
 

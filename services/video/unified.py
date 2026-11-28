@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from typing import Any, Literal
 from urllib.parse import quote
 from uuid import uuid4
@@ -14,7 +13,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for_config, validate_selection
-from services.video.content import PreparedVideoContent, prepare_video_content, reference_indexes, replace_display_mentions
+from services.video.content import prepare_video_content, render_reference_prompt
 from services.video.provider_http import public_provider_error, request_id
 from services.video.public_media import PublicMediaResolver, public_media_url
 from utils.enums import TaskStatusEnum
@@ -47,21 +46,6 @@ def _endpoint(base_url: str, task_id: str | None = None) -> str:
     else:
         url = f"{root}/v1/videos"
     return f"{url}/{quote(task_id, safe='')}" if task_id is not None else url
-
-
-def _prompt(prepared: PreparedVideoContent, reference_images: list[str], reference_videos: list[str], video_names: list[str]) -> str:
-    rendered = prepared.prompt
-    for label, kind, urls in (("图片", "image", reference_images), ("视频", "video", reference_videos)):
-        if kind == "video" and video_names:
-            bindings = {f"【参考视频：{name}】": f"@video{index}" for name, index in
-                zip(video_names, reference_indexes(prepared, "reference_video", urls))}
-            rendered = re.sub(r"【参考视频：[^】]+】", lambda match: bindings.get(match[0], match[0]), rendered)
-            continue
-        rendered = replace_display_mentions(rendered, mention_label=label, reference_label=f"@{kind}",
-            indexes=reference_indexes(prepared, f"reference_{kind}", urls))
-    labels = {"图片": "image", "图": "image", "视频": "video", "音频": "audio"}
-    return re.sub(r"\[(图片|图|视频|音频)(\d+)]|@(?:\{)?(图片|图|视频|音频)(\d+)(?:})?",
-        lambda match: f"@{labels[match[1] or match[3]]}{match[2] or match[4]}", rendered)
 
 
 class UnifiedVideoGenerator(BaseVideoGenerator):
@@ -140,7 +124,7 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             references.append({"type": kind,
                 "role": item["role"] if item["role"] in {"first_frame", "last_frame"} else "reference",
                 "url": await resolver.resolve(item[item["type"]]["url"])})
-        payload = {"model": self.config.model, "prompt": _prompt(prepared, images, videos, kwargs.get("reference_video_names") or []),
+        payload = {"model": self.config.model, "prompt": render_reference_prompt(prepared, images, videos, kwargs.get("reference_video_names") or []),
             "duration": selection.duration, "aspect_ratio": selection.aspect_ratio,
             "resolution": selection.resolution, "watermark": False}
         if references:

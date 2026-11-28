@@ -179,3 +179,18 @@ def replace_display_mentions(
         return f"{reference_label}{index}" if index is not None else match.group(0)
 
     return re.sub(rf"【参考{mention_label}：[^】]+】", replace, prompt)
+
+
+def render_reference_prompt(prepared: PreparedVideoContent, reference_images: list[str], reference_videos: list[str], video_names: list[str]) -> str:
+    rendered = prepared.prompt
+    for label, kind, urls in (("图片", "image", reference_images), ("视频", "video", reference_videos)):
+        if kind == "video" and video_names:
+            bindings = {f"【参考视频：{name}】": f"@video{index}" for name, index in
+                zip(video_names, reference_indexes(prepared, "reference_video", urls))}
+            rendered = re.sub(r"【参考视频：[^】]+】", lambda match: bindings.get(match[0], match[0]), rendered)
+            continue
+        rendered = replace_display_mentions(rendered, mention_label=label, reference_label=f"@{kind}",
+            indexes=reference_indexes(prepared, f"reference_{kind}", urls))
+    labels = {"图片": "image", "图": "image", "视频": "video", "音频": "audio"}
+    return re.sub(r"\[(图片|图|视频|音频)(\d+)]|@(?:\{)?(图片|图|视频|音频)(\d+)(?:})?",
+        lambda match: f"@{labels[match[1] or match[3]]}{match[2] or match[4]}", rendered)

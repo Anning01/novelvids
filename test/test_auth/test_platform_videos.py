@@ -48,9 +48,21 @@ async def test_studio_video_job_survives_disconnect_and_settles_once(video_api,m
     cloud_queries=[]
     result_files=[]
     request_key=uuid4()
+    source_url = "https://images.example/shot.png"
+    media_ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.png"
+    media = AsyncMock()
+    media.resolve.return_value = media_ref
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kw: media)
     async def dispatch(req):
         if req.url.host=="platform.example":
             assert req.headers["Authorization"]=="Bearer "+key
+            if req.method == "POST":
+                # Model CAT's account reference resolution before the simulated upstream receives the job.
+                payload = json.loads(req.content)
+                assert payload["references"][0]["url"] == media_ref
+                payload["references"][0]["url"] = source_url
+                headers = {k: v for k, v in req.headers.items() if k != "content-length"}
+                req = httpx.Request(req.method, req.url, headers=headers, json=payload)
             reply=await backend.handle_async_request(req)
             if req.method=="POST":
                 # Upstream accepted. The studio loses the HTTP response but retains its request ID.
@@ -74,7 +86,8 @@ async def test_studio_video_job_survives_disconnect_and_settles_once(video_api,m
     monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:client_type(**{**kw,"transport":httpx.MockTransport(dispatch)}))
     gen=get_generator(local)
     handle=await gen.submit("参考 @图片1",duration=5,resolution="720p",aspect_ratio="16:9",
-        reference_images=["https://images.example/shot.png"],platform_request_key=request_key)
+        reference_images=[source_url],platform_request_key=request_key)
+    media.resolve.assert_awaited_once_with(source_url)
     assert handle=="req-"+str(request_key)
     receipt=await PlatformCallReceipt.get()
     job=await PlatformVideoJob.get(receipt_id=receipt.id)

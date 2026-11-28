@@ -306,15 +306,22 @@ async def test_生成视频_传递并记录参考图片和视频():
 
 
 @pytest.mark.asyncio
-async def test_wan3_本地参考视频交给适配器临时上传而不依赖媒体公网地址():
+@pytest.mark.parametrize(("model_type", "protocol", "base"), [
+    ("wan_3", "dashscope", "https://workspace.cn-beijing.maas.aliyuncs.com"),
+    ("seedance_2", "volcengine_ark", "https://cat.example/v1"),
+])
+async def test_本地参考视频交给适配器临时上传而不依赖媒体公网地址(monkeypatch, model_type, protocol, base):
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     local_url = "/media/video-references/motion.mp4"
     scene, config = await _create_scene_with_config(
         prompt=f"使用 {reference_mention_syntax('video', local_url)} 作为动作参考",
-        model_name="wan3",
-        video_model_type="wan_3",
-        api_protocol="dashscope",
-        base_url="https://workspace.cn-beijing.maas.aliyuncs.com",
+        video_model_type=model_type,
+        api_protocol=protocol,
+        base_url=base,
     )
+    if model_type == "seedance_2":
+        config.model, config.api_key = "nv-10", "nv_fixture"
+        await config.save()
     req = VideoGenerateRequest(
         scene_id=scene.id,
         model_config_id=config.id,

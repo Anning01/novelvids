@@ -62,9 +62,10 @@ def video_evidence(video):
         else None
     )
     status = accounting.get("status")
+    per_video = "video_count" in accounting
     return MediaEvidence(
-        "video",
-        count,
+        "video_count" if per_video else "video",
+        quantity(accounting["video_count"]) if per_video else count,
         completed=True if status == 3 else False if status in {4, 5} else None,
         media_available=True if video.url else None,
         external_task_id=video.external_task_id,
@@ -164,11 +165,10 @@ async def reconcile_evidence(task_id, record, evidence):
         submission_conflict = outcome_conflicts(review.result["outcome"], evidence)
         if submission_conflict:
             reasons.append("provider_result_contradicts_review")
+        field = {"image": "image_count", "video_count": "video_count"}.get(evidence.kind, "seconds")
         billed = (
             quantity(
-                (record.usage or {}).get(
-                    "image_count" if evidence.kind == "image" else "seconds"
-                )
+                (record.usage or {}).get(field)
             )
             if record
             else None
@@ -176,7 +176,7 @@ async def reconcile_evidence(task_id, record, evidence):
         if record and record.settlement_status != "legacy":
             identity = {"video_id": record.video_id} if record.video_id else {"ai_task_id": record.ai_task_id}
             entries = await ModelUsageRecord.filter(**identity, billing_type=record.billing_type).using_db(connection)
-            amounts = [quantity(row.usage.get("image_count" if evidence.kind == "image" else "seconds")) for row in entries]
+            amounts = [quantity(row.usage.get(field)) for row in entries]
             billed = sum(amounts) if all(value is not None for value in amounts) and all(row.settlement_status == "settled" for row in entries) else None
         acknowledged = review.result.get("accepted_evidence") or {}
         mismatch = (

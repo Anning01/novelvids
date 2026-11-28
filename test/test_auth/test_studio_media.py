@@ -16,7 +16,6 @@ from models.config import AiModelConfig
 from services.oss.temporary import TemporaryBucket
 from services.platform.access import create_key
 from services.platform.temporary_media import expire_uploads
-from services.video.public_media import PublicMediaResolver
 from test.test_auth import issue_test_session
 
 PUT_HEADERS = {"content-type":"image/png", "content-length":"8", "content-md5":"bW9jay1jaGVja3N1bS0wMA==",
@@ -70,7 +69,7 @@ def test_v4_presign_matches_official_aliyun_sdk_vectors(method,ttl,headers,expec
 
 
 @pytest.mark.skipif(not settings.AUTH_ENABLED,reason="requires authenticated user")
-async def test_studio_key_uploads_directly_reuses_refreshes_and_reclaims(monkeypatch,tmp_path):
+async def test_legacy_studio_key_uploads_directly_and_reclaims_expired_leases(monkeypatch,tmp_path):
     app=FastAPI()
     app.include_router(developer_router, prefix="/v1")
     route="/v1/studio/media-lease"
@@ -115,27 +114,28 @@ async def test_studio_key_uploads_directly_reuses_refreshes_and_reclaims(monkeyp
         assert req.method=="GET" and req.headers["range"]=="bytes=0-0"
         return httpx.Response(206 if req.url.path in objects else 404,content=b"x")
     monkeypatch.setattr(httpx,"AsyncClient",lambda *a,**kw: orig(*a,**kw,transport=httpx.MockTransport(dispatch)))
-    source=tmp_path/"media"/"frame.png"
-    source.parent.mkdir(); source.write_bytes(content)
-    resolver=PublicMediaResolver(team_id=team.id)
-    refs=await asyncio.gather(*(resolver.resolve("/media/frame.png") for _ in range(3)))
-    assert len(set(refs))==1 and len(posts)==1
-    assert parse_qs(urlsplit(refs[0]).query)["x-oss-expires"]==["172800"]
-    assert list(objects.values())==[content] and source.read_bytes()==content
-    cache,=(tmp_path/"cache").glob("*/*.json")
-    original,=(cache.parent/"originals").iterdir()
-    assert original.read_bytes()==content
-    # Cloud deletion before URL expiry and URL expiry before cloud deletion are distinct.
-    objects.clear()
-    second=await resolver.resolve("/media/frame.png")
-    assert second!=refs[0] and len(posts)==2
-    data=json.loads(cache.read_text());data["expires_at"]=0;cache.write_text(json.dumps(data))
-    third=await PublicMediaResolver(team_id=team.id).resolve("data:image/png;base64,"+base64.b64encode(content).decode())
-    assert third!=second and len(posts)==3 and len(objects)==2
-    await StudioMediaLease.filter(object_key=urlsplit(second).path.lstrip("/")).update(expires_epoch=int(datetime.now(timezone.utc).timestamp())-1)
-    await expire_uploads()
-    assert urlsplit(second).path not in objects and objects[urlsplit(third).path]==content
-    assert original.read_bytes()==content
+    # Exercise signed URLs issued to older workstations by the bundled platform.
+    async with httpx.AsyncClient(base_url="https://platform.example") as http:
+        async def upload():
+            reply = await http.post(route, headers={"Authorization": "Bearer " + key},
+                json={"content_md5": check64, "content_type": "image/png", "byte_length": len(content)})
+            reply.raise_for_status()
+            ticket = reply.json()
+            assert parse_qs(urlsplit(ticket["read_url"]).query)["x-oss-expires"] == ["172800"]
+            uploaded = await http.put(ticket["upload_url"], headers=ticket["headers"], content=content)
+            uploaded.raise_for_status()
+            return ticket["read_url"]
+
+        first = await upload()
+        second = await upload()
+        assert first != second and len(posts) == 2
+        assert list(objects.values()) == [content, content]
+        assert (await http.get(first, headers={"Range": "bytes=0-0"})).status_code == 206
+        await StudioMediaLease.filter(object_key=urlsplit(first).path.lstrip("/")).update(
+            expires_epoch=int(datetime.now(timezone.utc).timestamp()) - 1)
+        await expire_uploads()
+        assert (await http.get(first, headers={"Range": "bytes=0-0"})).status_code == 404
+        assert objects[urlsplit(second).path] == content
 
 
 async def test_expiry_retries_storage_failure_without_deleting_other_objects(monkeypatch):
@@ -163,10 +163,11 @@ async def test_expiry_retries_storage_failure_without_deleting_other_objects(mon
     assert not await StudioMediaLease.filter(id=past.id).exists() and await StudioMediaLease.filter(id=future.id).exists()
 
 
-def test_signed_query_is_not_written_to_http_log():
+@pytest.mark.parametrize("query", ["x-oss-signature=private-read-permission", "token=source-token", "signature=signed-put"])
+def test_signed_query_is_not_written_to_http_log(query):
     import logging
     from services.oss.temporary import redact_signed_urls
-    url=httpx.URL("https://bucket.example/file?x-oss-signature=private-read-permission")
+    url=httpx.URL("https://bucket.example/file?" + query)
     record=logging.LogRecord("httpx", logging.INFO, "", 0, "HTTP Request: %s %s", ("GET",url),None)
     assert redact_signed_urls(record)
     assert record.getMessage()=="HTTP Request: GET https://bucket.example/file"
@@ -192,7 +193,7 @@ async def test_direct_image_model_forwards_inline_without_platform_upload(monkey
 
 
 @pytest.mark.parametrize("use_oss", [False, True])
-async def test_studio_sends_provider_file_to_selected_backend_only(tmp_path, monkeypatch, use_oss):
+async def test_cat_upload_accepts_only_matching_oss_tickets(tmp_path, monkeypatch, use_oss):
     from services.oss.studio_client import StudioMediaClient
     monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path/"projects"))
     monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path/"cache"))
@@ -221,51 +222,255 @@ async def test_studio_sends_provider_file_to_selected_backend_only(tmp_path, mon
     from services.video.base import VideoProviderError
     with pytest.raises(VideoProviderError):
         await client.resolve("/media/novel.txt")
-    assert await client.resolve("https://user.example/image") == "https://user.example/image"
+    assert await client.resolve(ref) == ref
+    if not use_oss:
+        with pytest.raises(VideoProviderError, match="OSS"):
+            await client.resolve("/media/frame.png")
+        assert sent == ["POST"]
+        return
     assert await client.resolve("/media/frame.png") == ref
     assert await client.resolve("/media/frame.png") == ref
     assert sent == ["POST", "PUT"] and (root/"novel.txt").exists()
 
 
-@pytest.mark.parametrize("backend", ["legacy_oss", "oss", "local", "legacy_without_schema"])
-async def test_inline_input_selects_wire_contract_before_generation(tmp_path, monkeypatch, backend):
+@pytest.mark.parametrize(("mime", "extension"), [
+    ("image/png", "png"), ("video/mp4", "mp4"), ("audio/mp3", "mp3"),
+])
+async def test_cat_uploads_media_once_and_renews_expired_reference(tmp_path, monkeypatch, mime, extension):
     from services.oss.studio_client import StudioMediaClient
 
     monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
     client = StudioMediaClient("https://cat.example/v1", "nv_test", 1)
-    private = backend in {"oss", "local"}
-    object_key = "studio-temporary/v1/1/" + "a"*32 + ".png"
-    oss_url = "https://example.oss-cn-guangzhou.aliyuncs.com/" + object_key
-    put = ("https://cat.example/v1/media/temporary/1/" + "a"*32 + ".png" if backend == "local" else oss_url) + "?write=1"
-    read = "https://cat-media.invalid/" + object_key if private else oss_url + "?read=1"
+    content = b"reference" * 160_000
+    uri = f"data:{mime};base64," + base64.b64encode(content).decode()
     calls = []
-    pixels = b"\x89PNG\r\n\x1a\nexample"
-    uri = "data:image/png;base64," + base64.b64encode(pixels).decode()
+    refs = []
+    puts = []
 
     def dispatch(request):
         calls.append(request.method)
-        if request.url.path == "/v1/openapi.json":
-            assert "authorization" not in request.headers
-            if backend == "legacy_without_schema":
-                return httpx.Response(404)
-            fields = {"media_ref" if private else "read_url": {"type":"string"}}
-            return httpx.Response(200, json={"components":{"schemas":{"UploadTicket":{"properties":fields}}}})
-        if request.url.path == "/v1/studio/media-lease":
+        if request.method == "POST":
+            assert request.url.path == "/v1/media/uploads"
             assert request.headers["authorization"] == "Bearer nv_test"
-            return httpx.Response(200, json={"upload_url":put, "media_ref" if private else "read_url":read,
-                                            "headers":{"content-type":"image/png"}, "expires_at":4102444800})
-        assert str(request.url) == put and request.content == pixels and "authorization" not in request.headers
+            assert json.loads(request.content) == {
+                "byte_length": len(content),
+                "content_type": "audio/mpeg" if extension == "mp3" else mime,
+                "content_md5": base64.b64encode(md5(content, usedforsecurity=False).digest()).decode(),
+            }
+            key = f"studio-temporary/v1/1/{len(refs):032x}.{extension}"
+            refs.append("https://cat-media.invalid/" + key)
+            puts.append("https://example.oss-cn-guangzhou.aliyuncs.com/" + key + "?write=1")
+            return httpx.Response(200, json={"upload_url": puts[-1], "media_ref": refs[-1],
+                                            "headers": {}, "expires_at": 4102444800})
+        assert request.method == "PUT" and str(request.url) == puts[-1]
+        assert request.content == content and "authorization" not in request.headers
         return httpx.Response(204)
 
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
-    assert await client.resolve_for_generation("https://user.example/image.png") == "https://user.example/image.png"
-    assert not calls
-    assert await client.resolve_for_generation(uri) == (uri if private else read)
-    if private:
-        assert calls == ["GET"]
-        assert not (tmp_path / "cache").exists()
-        # After spending the request's inline budget the same input travels by ticket.
-        client._inline_remaining = 0
-        assert await client.resolve_for_generation(uri) == read
-    assert calls == ["GET", "POST", "PUT"]
+    results = await asyncio.gather(client.resolve(uri), client.resolve(uri))
+    assert results == [refs[0], refs[0]]
+    assert await client.resolve(refs[0]) == refs[0]
+    assert calls == ["POST", "PUT"]
+    cache, = client.directory.glob("*.json")
+    cached = json.loads(cache.read_text())
+    cached["expires_at"] = 0
+    cache.write_text(json.dumps(cached))
+    assert await client.resolve(uri) == refs[1]
+    assert refs[1] != refs[0] and calls == ["POST", "PUT", "POST", "PUT"]
+    # Old workstations may have cached a signed read URL with time left on its lease.
+    cache.write_text(json.dumps({"url": puts[0].partition("?")[0] + "?read=1", "expires_at": 4102444800}))
+    assert await client.resolve(uri) == refs[2]
+    assert calls[-2:] == ["POST", "PUT"]
+
+
+async def test_remote_reference_is_downloaded_then_uploaded_without_forwarding_credentials(tmp_path, monkeypatch):
+    from services.oss.studio_client import StudioMediaClient
+
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    client = StudioMediaClient("https://cat.example/v1", "nv_test", 1)
+    ref_key = "studio-temporary/v1/1/" + "f" * 32 + ".mp4"
+    ref = "https://cat-media.invalid/" + ref_key
+    calls = []
+
+    def dispatch(request):
+        calls.append(request.method)
+        if request.method == "GET":
+            assert "authorization" not in request.headers
+            if request.url.path == "/redirect":
+                return httpx.Response(302, headers={"location": "/clip"})
+            return httpx.Response(200, content=b"video", headers={"content-type": "video/mp4"})
+        if request.method == "POST":
+            assert request.url.path == "/v1/media/uploads"
+            assert json.loads(request.content)["content_type"] == "video/mp4"
+            return httpx.Response(200, json={"upload_url": "https://bucket.oss-cn-hangzhou.aliyuncs.com/" + ref_key,
+                "media_ref": ref, "headers": {}, "expires_at": 4102444800})
+        assert request.method == "PUT" and request.content == b"video" and "authorization" not in request.headers
+        return httpx.Response(204)
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
+    assert await client.resolve("https://8.8.8.8/redirect") == ref
+    assert calls == ["GET", "GET", "POST", "PUT"]
+
+
+@pytest.mark.parametrize("status", ["legacy", "put_failed"])
+async def test_cat_requires_successful_upload_and_private_ref(tmp_path, monkeypatch, status):
+    from services.oss.studio_client import StudioMediaClient
+    from services.video.base import VideoProviderError
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    client = StudioMediaClient("https://cat.example/v1", "nv_test", 1)
+    key = "studio-temporary/v1/1/" + "a" * 32 + ".png"
+    put = "https://bucket.oss-cn-hangzhou.aliyuncs.com/" + key
+    ref = {"read_url": put + "?read=1"} if status == "legacy" else {"media_ref": "https://cat-media.invalid/" + key}
+    calls = []
+    def dispatch(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            return httpx.Response(200, json={"upload_url": put, "headers": {}, "expires_at": 4102444800, **ref})
+        return httpx.Response(503)
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
+    with pytest.raises(VideoProviderError):
+        await client.resolve("data:image/png;base64,YQ==")
+    assert calls == (["POST"] if status == "legacy" else ["POST", "PUT"])
+    assert not list(client.directory.glob("*.json"))
+
+
+@pytest.mark.parametrize("base", [
+    "https://cat.example/workspace", "https://cat.example/workspace/v1/",
+    "https://cat.example/workspace/v1/api/v3/auc/bigmodel",
+    "https://cat.example/workspace/api/v3/contents/generations/tasks",
+    "https://cat.example/workspace/v2/video_generation",
+    "https://cat.example/workspace/api/v1/services/aigc/video-generation/video-synthesis",
+])
+def test_native_cat_models_upload_at_the_same_api_root(base):
+    from services.oss.studio_client import cat_api_base_url
+    assert cat_api_base_url(base) == "https://cat.example/workspace/v1"
+
+@pytest.mark.parametrize("redirect", [False, True])
+async def test_private_remote_reference_never_reaches_storage(monkeypatch, tmp_path, redirect):
+    from services.oss.studio_client import StudioMediaClient
+    from services.video.base import VideoProviderError
+
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    client = StudioMediaClient("https://cat.example/v1", "nv_test", 1)
+    calls = []
+    def dispatch(request):
+        calls.append((request.method, request.url.host))
+        return httpx.Response(302, headers={"location": "https://127.0.0.1/video.mp4"})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
+    with pytest.raises(VideoProviderError, match="远程参考素材读取失败"):
+        await client.resolve("https://8.8.8.8/start" if redirect else "https://127.0.0.1/video.mp4")
+    assert calls == ([("GET", "8.8.8.8")] if redirect else [])
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize("failure", [None, "lease", "upload", "missing_ref", "disk_ticket", "different_object"])
+async def test_cat_generation_sends_only_uploaded_references(tmp_path, monkeypatch, kind, failure):
+    from services.image_generation.gateway import generate_images, ImageGenerationError
+    from services.video.base import VideoProviderError
+    from services.video.unified import UnifiedVideoGenerator
+
+    root = tmp_path / "media"
+    root.mkdir()
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(root))
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "studio")
+    local_image = b"x" * (1024**2 + 1)
+    (root / "second.png").write_bytes(local_image)
+    public = "https://8.8.8.8/reference.png"
+    images = ["data:image/png;base64,YQ==", public, "/media/second.png"]
+    media = [("image/png", b"a"), ("image/png", b"public"), ("image/png", local_image)]
+    if kind == "video":
+        media.extend([("video/mp4", b"video"), ("audio/mpeg", b"audio")])
+
+    refs, uploads, submissions = [], [], []
+    def dispatch(request):
+        if request.method == "GET" and request.url.host == "8.8.8.8":
+            assert "authorization" not in request.headers
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"public")
+        if request.url.path == "/v1/openapi.json":
+            pytest.fail("Cat generation must not infer inline support from the ticket schema")
+        if request.url.path == "/v1/media/uploads":
+            index = len(refs)
+            mime, content = media[index]
+            assert request.headers["authorization"] == "Bearer nv_test"
+            assert json.loads(request.content) == {
+                "byte_length": len(content), "content_type": mime,
+                "content_md5": base64.b64encode(md5(content, usedforsecurity=False).digest()).decode(),
+            }
+            extension = {"image/png":"png", "audio/mpeg":"mp3", "video/mp4":"mp4"}[mime]
+            key = f"studio-temporary/v1/1/{index:032x}.{extension}"
+            ref = "https://cat-media.invalid/" + key
+            put = "https://test-bucket.oss-cn-guangzhou.aliyuncs.com/" + key
+            refs.append(ref)
+            if index == 1 and failure == "lease":
+                return httpx.Response(503)
+            ticket = {"upload_url": put + "?write=test", "headers": {"content-type": mime},
+                      "media_ref": ref, "expires_at": 4102444800}
+            if index == 1 and failure == "disk_ticket":
+                ticket["upload_url"] = "https://cat.example/v1/media/temporary/" + key.split("/", 2)[2]
+            if index == 1 and failure == "different_object":
+                ticket["upload_url"] = put.replace("/v1/1/", "/v1/2/")
+            if index == 1 and failure == "missing_ref":
+                del ticket["media_ref"]
+                ticket["read_url"] = put + "?read=test"
+            return httpx.Response(200, json=ticket)
+        if request.method == "PUT":
+            assert request.url.host == "test-bucket.oss-cn-guangzhou.aliyuncs.com"
+            assert "authorization" not in request.headers
+            assert request.content == media[len(uploads)][1]
+            uploads.append(request.content)
+            return httpx.Response(503 if failure == "upload" and len(uploads) == 2 else 204)
+        assert request.url.path == ("/v1/images/generations" if kind == "image" else "/v1/videos")
+        submissions.append(request.content)
+        assert request.headers["content-type"] == "application/json"
+        assert b"data:" not in request.content and len(request.content) < 1024**2
+        body = json.loads(request.content)
+        expected = refs
+        if kind == "image":
+            assert body["image"] == expected
+            return httpx.Response(200, json={"data":[{"url":"https://cdn.example/result.png"}]})
+        assert [ref["url"] for ref in body["references"]] == expected
+        assert [ref["type"] for ref in body["references"]] == ["image"] * 3 + ["video", "audio"]
+        return httpx.Response(200, json={"id":"video-task"})
+
+    original = httpx.AsyncClient
+    def mock_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(dispatch)
+        return original(**kwargs)
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+    config = dict(api_protocol="novelvids", base_url="https://cat.example/v1", api_key="nv_test", model="nv-test")
+    if kind == "image":
+        submit = generate_images(**config, prompt="test", extra_body={"image": images})
+    else:
+        generator = UnifiedVideoGenerator(AiModelConfig(**config, video_model_type="seedance_2"))
+        submit = generator.submit(prompt="test", reference_images=images,
+            reference_videos=["data:video/mp4;base64,dmlkZW8="], reference_audios=["data:audio/mp3;base64,YXVkaW8="])
+    if failure:
+        with pytest.raises(ImageGenerationError if kind == "image" else VideoProviderError) as caught:
+            await submit
+        assert not caught.value.submission_uncertain
+        assert len(refs) == 2 and len(uploads) == (2 if failure == "upload" else 1)
+        assert not submissions
+    else:
+        await submit
+        assert len(uploads) == len(media) and len(submissions) == 1
+
+
+async def test_local_reference_read_error_precedes_generation(monkeypatch, tmp_path):
+    from services.image_generation.gateway import ImageGenerationError, generate_images
+    from services.oss import studio_client
+    def fail_read(*args):
+        raise OSError("private file name")
+    monkeypatch.setattr(studio_client, "retain_original", fail_read)
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    monkeypatch.setattr(httpx.AsyncClient, "post", lambda *a, **kw: pytest.fail("unexpected POST"))
+    with pytest.raises(ImageGenerationError) as error:
+        await generate_images(api_protocol="novelvids", base_url="https://cat.example/v1", api_key="nv_test",
+                              model="nv-test", prompt="test", extra_body={"image":["/media/frame.png"]})
+    assert not error.value.submission_uncertain
+    assert "private file name" not in str(error.value)

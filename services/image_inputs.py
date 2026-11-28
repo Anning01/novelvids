@@ -47,13 +47,9 @@ def resolve_image_source(raw: str) -> str:
     return image_to_base64(resolved)
 
 
-def resolve_reference_images(values: list[str]) -> list[str]:
-    """Resolve and de-duplicate reference images while preserving their order."""
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        result.append(resolve_image_source(value))
-    return result
+def resolve_reference_images(values: list[str], *, cat_api: bool = False) -> list[str]:
+    """Keep CAT upload sources intact and preserve reference order for each provider."""
+    sources = dict.fromkeys(values)
+    if cat_api:
+        return [resolve_media_url(value) or value for value in sources]
+    return [resolve_image_source(value) for value in sources]
