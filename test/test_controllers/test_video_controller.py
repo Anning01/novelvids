@@ -310,7 +310,8 @@ async def test_生成视频_传递并记录参考图片和视频():
     ("wan_3", "dashscope", "https://workspace.cn-beijing.maas.aliyuncs.com"),
     ("seedance_2", "volcengine_ark", "https://cat.example/v1"),
 ])
-async def test_本地参考视频交给适配器临时上传而不依赖媒体公网地址(model_type, protocol, base):
+async def test_本地参考视频交给适配器临时上传而不依赖媒体公网地址(monkeypatch, model_type, protocol, base):
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     local_url = "/media/video-references/motion.mp4"
     scene, config = await _create_scene_with_config(
         prompt=f"使用 {reference_mention_syntax('video', local_url)} 作为动作参考",

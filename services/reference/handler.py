@@ -23,7 +23,7 @@ from services.cover_derivatives import (
 from services.image_inputs import resolve_reference_images
 from services.reference.generator import generate_for_sora_consistency
 from utils.enums import AssetTypeEnum, ImageSourceEnum
-from utils.image_protocol import is_cat_api
+from utils.image_protocol import is_cat_media_api
 
 logger = logging.getLogger(__name__)
 
@@ -226,7 +226,7 @@ class AssetReferenceHandler(BaseTaskHandler):
         prompt_language = request_params.get("prompt_language", "en")
         raw_reference_images = request_params.get("reference_images") or []
         try:
-            reference_images = resolve_reference_images(raw_reference_images, cat_api=is_cat_api(api_protocol, model, api_key, base_url))
+            reference_images = resolve_reference_images(raw_reference_images, cat_api=is_cat_media_api(api_protocol, api_key, base_url))
         except FileNotFoundError as error:
             raise RuntimeError(localized_message('参考图片不存在或已失效')) from error
 

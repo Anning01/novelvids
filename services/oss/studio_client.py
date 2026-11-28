@@ -164,10 +164,14 @@ async def file_chunks(path):
             yield chunk
 
 
-def trusted_object(url):
+def trusted_oss_upload(url, media_ref):
     parts = urlsplit(url)
-    return (parts.scheme == "https" and parts.hostname and re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname) and parts.port in (443, None)
-            and parts.path.startswith("/studio-temporary/v1/") and not parts.username and not parts.password)
+    return (
+        parts.scheme == "https" and parts.hostname
+        and re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname)
+        and parts.port in (443, None) and not parts.username and not parts.password and not parts.fragment
+        and parts.path == urlsplit(media_ref).path
+    )
 
 
 def cat_api_base_url(base_url: str) -> str:
@@ -193,15 +197,6 @@ class StudioMediaClient:
         account = sha256(f"{self.base_url}/studio/media-lease\0{api_key}\0{team_id}".encode()).hexdigest()
         self.directory = root / account
 
-    def trusted_upload(self, url):
-        if trusted_object(url):
-            return True
-        origin, target = urlsplit(self.endpoint), urlsplit(url)
-        return (target.scheme == origin.scheme and target.netloc == origin.netloc
-                and not target.fragment and re.fullmatch(
-                    re.escape(origin.path.removesuffix("/media/uploads")) +
-                    r"/media/temporary/[1-9][0-9]*/[a-f0-9]{32}\.[a-z0-9]{2,5}", target.path))
-
     @staticmethod
     def private_ref(value):
         return isinstance(value, str) and re.fullmatch(
@@ -217,7 +212,10 @@ class StudioMediaClient:
             except (httpx.HTTPError, ValueError, OSError):
                 raise VideoProviderError("远程参考素材读取失败") from None
         else:
-            obj = await asyncio.to_thread(retain_original, source, originals)
+            try:
+                obj = await asyncio.to_thread(retain_original, source, originals)
+            except OSError:
+                raise VideoProviderError("本地参考素材读取或暂存失败") from None
         identity = sha256((obj.path.name + "\0" + obj.content_type).encode()).hexdigest()
         cache = self.directory / (identity + ".json")
         lock = _locks.setdefault(str(cache), asyncio.Lock())
@@ -242,9 +240,8 @@ class StudioMediaClient:
                 ref = ticket.get("media_ref")
                 if not self.private_ref(ref):
                     raise VideoProviderError("平台上传票据缺少有效的 media_ref")
-                key = urlsplit(ref).path.removeprefix("/studio-temporary/v1/")
-                if not self.trusted_upload(put) or not urlsplit(put).path.endswith("/" + key):
-                    raise VideoProviderError("平台返回的临时素材地址无效")
+                if not trusted_oss_upload(put, ref):
+                    raise VideoProviderError("平台上传票据的 OSS 地址与 media_ref 不匹配")
                 response = await http.put(put, headers=ticket["headers"], content=file_chunks(obj.path))
                 if response.status_code not in (200, 201, 204):
                     raise VideoProviderError(f"参考素材直传失败（HTTP {response.status_code}）")
@@ -257,7 +254,7 @@ class StudioMediaClient:
                     finally:
                         temporary.unlink(missing_ok=True)
                 return ref
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
             raise VideoProviderError("本地参考素材直传失败") from None
 
 

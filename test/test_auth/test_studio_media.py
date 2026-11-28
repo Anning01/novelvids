@@ -193,7 +193,7 @@ async def test_direct_image_model_forwards_inline_without_platform_upload(monkey
 
 
 @pytest.mark.parametrize("use_oss", [False, True])
-async def test_studio_sends_provider_file_to_selected_backend_only(tmp_path, monkeypatch, use_oss):
+async def test_cat_upload_accepts_only_matching_oss_tickets(tmp_path, monkeypatch, use_oss):
     from services.oss.studio_client import StudioMediaClient
     monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path/"projects"))
     monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path/"cache"))
@@ -223,6 +223,11 @@ async def test_studio_sends_provider_file_to_selected_backend_only(tmp_path, mon
     with pytest.raises(VideoProviderError):
         await client.resolve("/media/novel.txt")
     assert await client.resolve(ref) == ref
+    if not use_oss:
+        with pytest.raises(VideoProviderError, match="OSS"):
+            await client.resolve("/media/frame.png")
+        assert sent == ["POST"]
+        return
     assert await client.resolve("/media/frame.png") == ref
     assert await client.resolve("/media/frame.png") == ref
     assert sent == ["POST", "PUT"] and (root/"novel.txt").exists()
@@ -360,3 +365,112 @@ async def test_private_remote_reference_never_reaches_storage(monkeypatch, tmp_p
     with pytest.raises(VideoProviderError, match="远程参考素材读取失败"):
         await client.resolve("https://8.8.8.8/start" if redirect else "https://127.0.0.1/video.mp4")
     assert calls == ([("GET", "8.8.8.8")] if redirect else [])
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+@pytest.mark.parametrize("failure", [None, "lease", "upload", "missing_ref", "disk_ticket", "different_object"])
+async def test_cat_generation_sends_only_uploaded_references(tmp_path, monkeypatch, kind, failure):
+    from services.image_generation.gateway import generate_images, ImageGenerationError
+    from services.video.base import VideoProviderError
+    from services.video.unified import UnifiedVideoGenerator
+
+    root = tmp_path / "media"
+    root.mkdir()
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(root))
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "studio")
+    local_image = b"x" * (1024**2 + 1)
+    (root / "second.png").write_bytes(local_image)
+    public = "https://8.8.8.8/reference.png"
+    images = ["data:image/png;base64,YQ==", public, "/media/second.png"]
+    media = [("image/png", b"a"), ("image/png", b"public"), ("image/png", local_image)]
+    if kind == "video":
+        media.extend([("video/mp4", b"video"), ("audio/mpeg", b"audio")])
+
+    refs, uploads, submissions = [], [], []
+    def dispatch(request):
+        if request.method == "GET" and request.url.host == "8.8.8.8":
+            assert "authorization" not in request.headers
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"public")
+        if request.url.path == "/v1/openapi.json":
+            pytest.fail("Cat generation must not infer inline support from the ticket schema")
+        if request.url.path == "/v1/media/uploads":
+            index = len(refs)
+            mime, content = media[index]
+            assert request.headers["authorization"] == "Bearer nv_test"
+            assert json.loads(request.content) == {
+                "byte_length": len(content), "content_type": mime,
+                "content_md5": base64.b64encode(md5(content, usedforsecurity=False).digest()).decode(),
+            }
+            extension = {"image/png":"png", "audio/mpeg":"mp3", "video/mp4":"mp4"}[mime]
+            key = f"studio-temporary/v1/1/{index:032x}.{extension}"
+            ref = "https://cat-media.invalid/" + key
+            put = "https://test-bucket.oss-cn-guangzhou.aliyuncs.com/" + key
+            refs.append(ref)
+            if index == 1 and failure == "lease":
+                return httpx.Response(503)
+            ticket = {"upload_url": put + "?write=test", "headers": {"content-type": mime},
+                      "media_ref": ref, "expires_at": 4102444800}
+            if index == 1 and failure == "disk_ticket":
+                ticket["upload_url"] = "https://cat.example/v1/media/temporary/" + key.split("/", 2)[2]
+            if index == 1 and failure == "different_object":
+                ticket["upload_url"] = put.replace("/v1/1/", "/v1/2/")
+            if index == 1 and failure == "missing_ref":
+                del ticket["media_ref"]
+                ticket["read_url"] = put + "?read=test"
+            return httpx.Response(200, json=ticket)
+        if request.method == "PUT":
+            assert request.url.host == "test-bucket.oss-cn-guangzhou.aliyuncs.com"
+            assert "authorization" not in request.headers
+            assert request.content == media[len(uploads)][1]
+            uploads.append(request.content)
+            return httpx.Response(503 if failure == "upload" and len(uploads) == 2 else 204)
+        assert request.url.path == ("/v1/images/generations" if kind == "image" else "/v1/videos")
+        submissions.append(request.content)
+        assert request.headers["content-type"] == "application/json"
+        assert b"data:" not in request.content and len(request.content) < 1024**2
+        body = json.loads(request.content)
+        expected = refs
+        if kind == "image":
+            assert body["image"] == expected
+            return httpx.Response(200, json={"data":[{"url":"https://cdn.example/result.png"}]})
+        assert [ref["url"] for ref in body["references"]] == expected
+        assert [ref["type"] for ref in body["references"]] == ["image"] * 3 + ["video", "audio"]
+        return httpx.Response(200, json={"id":"video-task"})
+
+    original = httpx.AsyncClient
+    def mock_client(**kwargs):
+        kwargs["transport"] = httpx.MockTransport(dispatch)
+        return original(**kwargs)
+    monkeypatch.setattr(httpx, "AsyncClient", mock_client)
+    config = dict(api_protocol="novelvids", base_url="https://cat.example/v1", api_key="nv_test", model="nv-test")
+    if kind == "image":
+        submit = generate_images(**config, prompt="test", extra_body={"image": images})
+    else:
+        generator = UnifiedVideoGenerator(AiModelConfig(**config, video_model_type="seedance_2"))
+        submit = generator.submit(prompt="test", reference_images=images,
+            reference_videos=["data:video/mp4;base64,dmlkZW8="], reference_audios=["data:audio/mp3;base64,YXVkaW8="])
+    if failure:
+        with pytest.raises(ImageGenerationError if kind == "image" else VideoProviderError) as caught:
+            await submit
+        assert not caught.value.submission_uncertain
+        assert len(refs) == 2 and len(uploads) == (2 if failure == "upload" else 1)
+        assert not submissions
+    else:
+        await submit
+        assert len(uploads) == len(media) and len(submissions) == 1
+
+
+async def test_local_reference_read_error_precedes_generation(monkeypatch, tmp_path):
+    from services.image_generation.gateway import ImageGenerationError, generate_images
+    from services.oss import studio_client
+    def fail_read(*args):
+        raise OSError("private file name")
+    monkeypatch.setattr(studio_client, "retain_original", fail_read)
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    monkeypatch.setattr(httpx.AsyncClient, "post", lambda *a, **kw: pytest.fail("unexpected POST"))
+    with pytest.raises(ImageGenerationError) as error:
+        await generate_images(api_protocol="novelvids", base_url="https://cat.example/v1", api_key="nv_test",
+                              model="nv-test", prompt="test", extra_body={"image":["/media/frame.png"]})
+    assert not error.value.submission_uncertain
+    assert "private file name" not in str(error.value)

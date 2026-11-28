@@ -132,6 +132,7 @@ async def test_volc_client_submit_error():
 @pytest.mark.parametrize(("protocol", "endpoint"), [
     ("novelvids", "https://cat.example/v1"), ("volcengine_openspeech", "https://cat.example/v1/api/v3/auc/bigmodel")])
 async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint):
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     novel = await Novel.create(name="CAT subtitles")
     chapter = await Chapter.create(novel=novel, number=1, name="Chapter", content="")
     config = await AiModelConfig.create(task_type=9, name="CAT ASR", scope="studio_platform",

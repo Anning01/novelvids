@@ -13,7 +13,7 @@ from services.image_generation.adapters import (
     image_protocol_adapter,
 )
 from services.image_generation.uploads import image_uploads
-from utils.image_protocol import ImageApiProtocol, is_cat_api
+from utils.image_protocol import ImageApiProtocol, is_cat_media_api
 
 logger = logging.getLogger(__name__)
 
@@ -156,7 +156,7 @@ async def generate_images(
     """Generate images through a backend-configured provider protocol."""
     # Only media used by a model leaves the workstation.
     images = (extra_body or {}).get("image")
-    cat_api = is_cat_api(api_protocol, model, api_key, base_url)
+    cat_api = is_cat_media_api(api_protocol, api_key, base_url)
     if images and cat_api:
         from services.oss.studio_client import studio_client
         from services.video.base import VideoProviderError
