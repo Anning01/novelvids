@@ -120,6 +120,19 @@ async def test_local_upload_voice_uses_lowercase_audio_base64(monkeypatch, tmp_p
     assert references[0].url == (
         "data:audio/wav;base64," + base64.b64encode(b"voice-bytes").decode("ascii")
     )
+    cat_refs = await resolve_voice_references(
+        scene=scene, novel=novel, subjects=[{"name": "羽宁", "voice_reference_id": voice.id}],
+        capabilities=capabilities_for("minimax_h3", "novelvids"),
+    )
+    assert cat_refs[0].url == voice.audio_url
+    for source in (voice.audio_url, "data:audio/wav;base64,YQ=="):
+        voice.audio_url = source
+        await voice.save()
+        cat_refs = await resolve_voice_references(
+            scene=scene, novel=novel, subjects=[{"name": "羽宁", "voice_reference_id": voice.id}],
+            capabilities=capabilities_for("minimax_h3_autodl"), cat_media=True,
+        )
+        assert cat_refs[0].url == source
 
 
 @pytest.mark.asyncio
@@ -130,7 +143,7 @@ async def test_cat_local_voice_uses_ticket_even_when_model_requires_urls():
     caps = replace(capabilities_for("minimax_h3", "novelvids"),
                    supports_audio_data_uri=False, supports_temporary_file_upload=False)
     source = "/media/audio-references/voice.mp3"
-    assert await _provider_audio_url(AudioReference(audio_url=source), caps, team_id=None) == source
+    assert await _provider_audio_url(AudioReference(audio_url=source), caps, team_id=None, cat_media=True) == source
 
 
 @pytest.mark.asyncio

@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import httpx
 import pytest
@@ -55,3 +56,24 @@ async def test_rejection_after_an_earlier_image_does_not_allow_replaying_the_who
         await generate_for_sora_consistency({'base_traits': 'design'}, base_url='https://example.invalid',
             api_key='test', count=2)
     assert raised.value.submission_uncertain
+
+
+@pytest.mark.parametrize("first_generated", [False, True])
+async def test_cat_upload_failure_only_marks_prior_image_submissions_uncertain(monkeypatch, first_generated):
+    from services.reference.generator import generate_for_sora_consistency
+    from services.video.base import VideoProviderError
+
+    upload_error = VideoProviderError("参考素材直传失败")
+    media_ref = "https://cat-media.invalid/studio-temporary/v1/1/" + "a" * 32 + ".png"
+    uploads = [media_ref, upload_error] if first_generated else [upload_error]
+    studio = SimpleNamespace(resolve=AsyncMock(side_effect=uploads))
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kwargs: studio)
+    original = httpx.AsyncClient
+    provider = AsyncMock(return_value=httpx.Response(200, json={"data": [{"url": "https://example.invalid/image.png"}]}))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(provider), **kw))
+
+    with pytest.raises(ImageGenerationError, match="参考素材直传失败") as raised:
+        await generate_for_sora_consistency({"base_traits": "design"}, base_url="https://example.invalid",
+            api_key="test", api_protocol="novelvids", count=2, reference_images=["/media/input.png"])
+    assert raised.value.submission_uncertain is first_generated
+    assert provider.await_count == int(first_generated)

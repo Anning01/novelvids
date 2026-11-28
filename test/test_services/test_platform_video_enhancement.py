@@ -38,9 +38,15 @@ async def platform_export():
     return task, export, config
 
 
+MEDIA_REF = 'https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.mp4'
+
+
 def route_http(monkeypatch, respond):
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
+    resolve = AsyncMock(return_value=MEDIA_REF)
+    monkeypatch.setattr('services.oss.studio_client.studio_client', lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    return resolve
 
 
 @pytest.mark.asyncio
@@ -64,7 +70,7 @@ async def test_private_export_upload_uses_platform_lease_without_public_copy(tmp
     path = tmp_path / 'private-exports' / 'source.mp4'
     path.parent.mkdir(); path.write_bytes(b'private-video')
     resolve = AsyncMock(return_value='https://media.example/temporary.mp4')
-    factory = lambda team, **kw: SimpleNamespace(resolve_for_generation=resolve)
+    factory = lambda team, **kw: SimpleNamespace(resolve=resolve)
     monkeypatch.setattr('services.oss.studio_client.studio_client', factory)
     client = MediaKitClient.for_snapshot(task.request_params['config_snapshot'], config, http=None)
     assert isinstance(client, PlatformMediaKitClient)
@@ -78,6 +84,24 @@ async def test_private_export_upload_uses_platform_lease_without_public_copy(tmp
         await client.upload(path, max_bytes=1)
 
 
+async def test_manually_configured_cat_enhancement_uses_upload_ticket(monkeypatch):
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
+    config = SimpleNamespace(api_protocol="volcengine_mediakit", model="enhance-video-generative",
+                             api_key="nv_fixture", base_url="https://cat.example/v1/api/v1/tools/enhance-video-generative")
+    source = "https://cdn.example/input.mp4"
+    resolve = AsyncMock(return_value=MEDIA_REF)
+    monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kw: SimpleNamespace(resolve=resolve))
+    def respond(request):
+        assert request.url.path == "/v1/api/v1/tools/enhance-video-generative"
+        assert request.headers["X-Cat-Model"] == config.model
+        assert json.loads(request.content)["video_url"] == MEDIA_REF
+        return httpx.Response(200, json={"success":True,"task_id":"processing"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        client = MediaKitClient.for_snapshot(vars(config), config, http=http)
+        assert await client.submit(source, "attempt") == "processing"
+    resolve.assert_awaited_once_with(source)
+
+
 @pytest.mark.asyncio
 async def test_remote_submission_replay_and_restart_never_submit_twice(monkeypatch):
     task, export, config = await platform_export()
@@ -87,15 +111,16 @@ async def test_remote_submission_replay_and_restart_never_submit_twice(monkeypat
         assert request.url.path == '/v1/api/v1/tools/enhance-video-generative'
         assert request.headers['X-Cat-Model'] == 'nv-13'
         assert request.headers['Idempotency-Key'] == str(request_key(task.id))
-        assert json.loads(request.content) == {'video_url': export.source_media_ref,
+        assert json.loads(request.content) == {'video_url': MEDIA_REF,
             'resolution': '1080p', 'client_token': export.identity_key}
         return httpx.Response(200, headers={'X-Cat-Request-Id': str(public_id)},
             json={'success': True, 'task_id': 'remote-task'})
-    route_http(monkeypatch, respond)
+    resolve = route_http(monkeypatch, respond)
     for _ in range(2):
         with pytest.raises(WaitingForMedia):
             await EnhanceExportHandler().execute(task.request_params)
     assert len(seen) == 1
+    resolve.assert_awaited_once_with(export.source_media_ref)
     await export.refresh_from_db()
     assert export.provider_task_id == 'remote-task'
     assert await recover_export(task) is False  # Only enhance_export operations are recoverable.

@@ -306,20 +306,21 @@ async def test_生成视频_传递并记录参考图片和视频():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("protocol", ["dashscope", "novelvids"])
-async def test_local_reference_video_is_passed_to_upload_adapter(protocol):
-    from services.video.capabilities import capabilities_for
-
+@pytest.mark.parametrize(("model_type", "protocol", "base"), [
+    ("wan_3", "dashscope", "https://workspace.cn-beijing.maas.aliyuncs.com"),
+    ("seedance_2", "volcengine_ark", "https://cat.example/v1"),
+])
+async def test_本地参考视频交给适配器临时上传而不依赖媒体公网地址(monkeypatch, model_type, protocol, base):
+    monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     local_url = "/media/video-references/motion.mp4"
     scene, config = await _create_scene_with_config(
         prompt=f"使用 {reference_mention_syntax('video', local_url)} 作为动作参考",
-        model_name="wan3", video_model_type="wan_3", api_protocol=protocol,
+        video_model_type=model_type,
+        api_protocol=protocol,
+        base_url=base,
     )
-    if protocol == "novelvids":
-        catalog = capabilities_for("wan_3", protocol).public_dict()
-        catalog["supports_temporary_file_upload"] = False
-        config.scope = "studio_platform"
-        config.processing_options = {"video_capabilities": catalog}
+    if model_type == "seedance_2":
+        config.model, config.api_key = "nv-10", "nv_fixture"
         await config.save()
     req = VideoGenerateRequest(
         scene_id=scene.id,

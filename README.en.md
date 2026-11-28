@@ -134,7 +134,7 @@ This repository runs the creative workspace with `NOVELVIDS_ROLE=studio` by defa
 
 Create a key for **Local Cat Shadow Studio** in the platform console. As a studio super administrator, open **Model configuration → Connect to the platform**, enter the key, and sync the models. The studio uses `https://shortdramas.xiazq.com/v1` by default. Set `STUDIO_PLATFORM_BASE_URL` to use a different platform address. The studio downloads completed videos directly to local storage.
 
-For Cat API generation, the studio uploads local files and Base64 inputs directly to OSS with an upload ticket, then sends the ticket’s `media_ref` in the generation request. User-provided public HTTPS URLs pass through. The studio needs no OSS credentials. Novels and project originals stay on the workstation.
+For direct Cat API calls, the studio sends images, videos, and audio as `media_ref` values. It requests an upload ticket from `POST /v1/media/uploads` and uploads the file using the URL and headers from the ticket. This covers local files, Base64 input, and public media URLs. The studio reuses valid references. Configure OSS on Cat API. The studio uploads with the signed ticket and needs no OSS credentials. Custom providers use their own media protocols. Novels and project originals stay on the workstation.
 
 ## Creative workflow
 

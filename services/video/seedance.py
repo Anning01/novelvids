@@ -14,6 +14,7 @@ from services.platform.http_contract import check_upstream_response, public_task
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import prepare_video_content, process_subject_prompt
+from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error as _http_provider_error,
     last_frame_url as _last_frame_url,
@@ -98,7 +99,7 @@ class SeedanceGenerator(BaseVideoGenerator):
 
         payload: dict[str, Any] = {
             "model": self.config.model,
-            "content": prepared.items,
+            "content": (await native_video_content(self.config, kwargs.get("team_id"), prepared)).items,
             "duration": int(duration),
             "resolution": resolution,
             "ratio": aspect_ratio,

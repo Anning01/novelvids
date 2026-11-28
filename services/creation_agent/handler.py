@@ -54,6 +54,7 @@ async def authorize_run(params: dict) -> AuthContext:
 
 def configured_model(config, limits: AgentConfiguration, *, structured_output=True, output_contract=None, http_client=None):
     from services.billing.platform import is_platform_model, platform_text_client
+    from utils.image_protocol import is_cat_media_model
     if http_client is None and is_platform_model(config):
         http_client = platform_text_client(config)
     client_options = {"http_client": http_client} if http_client is not None else {}
@@ -80,10 +81,16 @@ def configured_model(config, limits: AgentConfiguration, *, structured_output=Tr
         OpenAIModelProfile(openai_supports_tool_choice_required=False)
     )
     from services.creation_agent.model_usage import UsagePreservingResponsesModel
-    model_type = UsagePreservingResponsesModel if text_api == "responses" else UsagePreservingChatModel
-    return model_type(config.model, provider=provider, profile=profile,
-                                   settings={**limits.output_model_settings(getattr(config, 'max_tokens', None)),
-                                             'extra_body': extra_body})
+    media_options = {}
+    if is_cat_media_model(config):
+        from services.creation_agent.platform_media import PlatformChatModel, PlatformResponsesModel
+        model_type = PlatformResponsesModel if text_api == "responses" else PlatformChatModel
+        media_options["media_config"] = config
+    else:
+        model_type = UsagePreservingResponsesModel if text_api == "responses" else UsagePreservingChatModel
+    return model_type(config.model, provider=provider, profile=profile, **media_options,
+                      settings={**limits.output_model_settings(getattr(config, 'max_tokens', None)),
+                                'extra_body': extra_body})
 
 
 def public_run_error(message: str, calls: list[dict], *, turn_limited: bool = False) -> str:

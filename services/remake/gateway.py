@@ -16,6 +16,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
+from utils.image_protocol import is_cat_media_model
 from services.llm.usage import completion_usage
 
 MAX_MODEL_VIDEO_BYTES = 35_000_000
@@ -59,6 +60,7 @@ class RemakeVideoAnalysisGateway:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.config = config
+        self.platform = is_cat_media_model(config)
         self.client = client or client_factory(
             base_url=str(config.base_url).rstrip("/"),
             api_key=config.api_key,
@@ -260,7 +262,7 @@ class RemakeVideoAnalysisGateway:
                 schema = remake_asset_schema(getattr(execution, "params", {}))
 
             async def source_media(media_path):
-                if getattr(self.config, "api_protocol", None) == "novelvids":
+                if self.platform:
                     mime = self._video_mime(media_path)
                     url = await self._platform_video_url(media_path, execution.params.get("team_id"))
                     return VideoUrl(url=url, media_type=mime, vendor_metadata={"fps": VIDEO_INPUT_FPS})
@@ -387,7 +389,7 @@ class RemakeVideoAnalysisGateway:
                 data.update(shot_index=index, file=path.name)
             self._record_timing(index=index, schema_name=schema_name, started_at=started_at, attempts=1, status='completed', draft=draft)
             return data
-        if getattr(self.config, "api_protocol", None) == "novelvids":
+        if self.platform:
             self._video_mime(path)
             url = await self._platform_video_url(path, None)
             video_input = {"type": "video_url", "video_url": {"url": url, "fps": VIDEO_INPUT_FPS}}
@@ -518,7 +520,7 @@ class RemakeVideoAnalysisGateway:
         client = studio_client(team_id, base_url=self.config.base_url, api_key=self.config.api_key)
         if client is None:
             raise RemakeVideoAnalysisError(localized_message("本地猫影的平台密钥尚未配置"))
-        return await client.resolve_for_generation(path)
+        return await client.resolve(path)
 
     def _build_video_input(self, path: Path) -> dict[str, Any]:
         data, mime = self._read_video(path)

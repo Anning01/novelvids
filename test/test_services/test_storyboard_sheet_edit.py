@@ -31,7 +31,7 @@ async def fixture(monkeypatch):
     await scene.save()
     generate=AsyncMock(return_value=[SimpleNamespace(url='https://example.invalid/result.png')])
     monkeypatch.setattr('services.reference.generator.generate_for_sora_consistency', generate)
-    monkeypatch.setattr('services.image_inputs.resolve_reference_images', lambda values: ['resolved:'+value for value in values])
+    monkeypatch.setattr('services.image_inputs.resolve_image_source', lambda value: 'resolved:'+value)
     monkeypatch.setattr('services.reference.handler._persist_generated_image', AsyncMock(return_value='/media/new.png'))
     return scene, config, old, generate, request
 

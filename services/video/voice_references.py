@@ -92,10 +92,11 @@ async def _provider_audio_url(
     capabilities: VideoModelCapabilities,
     *,
     team_id: int | None,
+    cat_media: bool,
 ) -> str:
     url = resolve_media_url(reference.audio_url) or reference.audio_url
-    if capabilities.api_protocol == "novelvids" and url.startswith(("/media/", "data:audio/")):
-        return url  # The Cat client uploads the original before submitting the video.
+    if cat_media and url.startswith(("/media/", "data:audio/")):
+        return url
     if url.startswith("/media/"):
         if not capabilities.supports_audio_data_uri:
             if not oss.enabled and capabilities.supports_temporary_file_upload:
@@ -136,6 +137,7 @@ async def resolve_voice_references(
     novel: Novel,
     subjects: list[dict[str, Any]],
     capabilities: VideoModelCapabilities,
+    cat_media: bool = False,
 ) -> list[ResolvedVoiceReference]:
     """Resolve only voices actually used by this shot, deduplicated by audio asset."""
     assignments: list[tuple[int, str, str]] = []
@@ -286,6 +288,7 @@ async def resolve_voice_references(
                 reference,
                 capabilities,
                 team_id=novel.team_id,
+                cat_media=cat_media or capabilities.api_protocol == "novelvids",
             ),
             source=reference.source,
             duration=reference.duration,

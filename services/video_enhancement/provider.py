@@ -38,9 +38,11 @@ class MediaKitClient:
         if any(str(getattr(config, key)).rstrip('/') != str(snapshot[key]).rstrip('/')
                for key in ('base_url', 'api_protocol', 'model')):
             raise MediaKitError(localized_message('增强服务地址或协议已变化，请恢复该任务原配置后继续'), definite_rejection=True)
-        if snapshot['api_protocol'] == 'novelvids':
-            from services.video_enhancement.platform import PlatformMediaKitClient
-            return PlatformMediaKitClient(snapshot, config, http=http, task_id=task_id)
+        from utils.image_protocol import is_cat_media_model
+        if is_cat_media_model(config):
+            from services.video_enhancement.platform import CatMediaKitClient, PlatformMediaKitClient
+            client = PlatformMediaKitClient if snapshot['api_protocol'] == 'novelvids' else CatMediaKitClient
+            return client(snapshot, config, http=http, task_id=task_id)
         return cls(snapshot['base_url'], config.api_key, http=http)
 
     async def _request(self, method: str, path: str, **kwargs) -> dict:

@@ -17,29 +17,41 @@ def request_key(task_id):
     return uuid5(UUID(str(task_id)), 'media:enhance_export')
 
 
-class PlatformMediaKitClient(MediaKitClient):
+class CatMediaKitClient(MediaKitClient):
     def __init__(self, snapshot, config, *, http, task_id=None):
-        super().__init__(snapshot['base_url'], config.api_key, http=http)
+        from services.oss.studio_client import cat_api_base_url
+        super().__init__(cat_api_base_url(snapshot['base_url']), config.api_key, http=http)
         self.snapshot = snapshot
         self.task_id = task_id
         self.headers['X-Cat-Model'] = config.model
 
     async def upload(self, path: Path, *, max_bytes: int) -> str:
-        from services.oss.studio_client import studio_client
-        from services.video.base import VideoProviderError
         if path.stat().st_size > max_bytes:
             raise MediaKitError(localized_message('原片超过配置的临时上传大小上限'), definite_rejection=True)
+        return await self._media_reference(path)
+
+    async def _media_reference(self, source: Path | str) -> str:
+        from services.oss.studio_client import studio_client
+        from services.video.base import VideoProviderError
         try:
             client = studio_client(self.snapshot.get('team_id'), base_url=self.base_url, api_key=self.api_key)
             if client is None:
                 raise MediaKitError(localized_message('增强服务不可用'), definite_rejection=True)
-            return await client.resolve_for_generation(path)
+            return await client.resolve(source)
         except VideoProviderError:
-            raise MediaKitError(localized_message('MediaKit 原片临时上传失败')) from None
+            raise MediaKitError(localized_message('MediaKit 原片临时上传失败'), definite_rejection=True) from None
+
+    async def submit(self, video_url, client_token, *, queue_id=None, resolution='1080p'):
+        return await super().submit(await self._media_reference(video_url), client_token,
+                                    queue_id=queue_id, resolution=resolution)
+
+
+class PlatformMediaKitClient(CatMediaKitClient):
 
     async def submit(self, video_url, client_token, *, queue_id=None, resolution='1080p'):
         if self.task_id is None:
             raise ValueError('Platform enhancement requires an attributed task')
+        video_url = await self._media_reference(video_url)
         # Freeze the admitted pricing, not an administrator's later changes.
         try:
             row = await begin_platform_call(AiModelConfig(**self.snapshot), billing_type='media_processing',

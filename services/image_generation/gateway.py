@@ -13,7 +13,7 @@ from services.image_generation.adapters import (
     image_protocol_adapter,
 )
 from services.image_generation.uploads import image_uploads
-from utils.image_protocol import ImageApiProtocol
+from utils.image_protocol import ImageApiProtocol, is_cat_media_api
 
 logger = logging.getLogger(__name__)
 
@@ -156,19 +156,19 @@ async def generate_images(
     """Generate images through a backend-configured provider protocol."""
     # Only media used by a model leaves the workstation.
     images = (extra_body or {}).get("image")
-    if images and api_protocol == ImageApiProtocol.novelvids.value:
+    cat_api = is_cat_media_api(api_protocol, api_key, base_url)
+    if images and cat_api:
         from services.oss.studio_client import studio_client
         from services.video.base import VideoProviderError
 
-        studio = studio_client(None, base_url=base_url, api_key=api_key)
-        if not studio:
-            raise ImageGenerationError("本地猫影的平台密钥尚未配置", submission_uncertain=False)
         refs = [images] if isinstance(images, str) else images
         try:
-            resolved = [await studio.resolve_for_generation(ref) for ref in refs]
+            studio = studio_client(None, base_url=base_url, api_key=api_key)
+            if not studio:
+                raise ImageGenerationError("本地猫影的平台密钥尚未配置", submission_uncertain=False)
+            extra_body = {**extra_body, "image": [await studio.resolve(ref) for ref in refs]}
         except VideoProviderError as exc:
             raise ImageGenerationError(str(exc), submission_uncertain=False) from exc
-        extra_body = {**extra_body, "image":resolved[0] if isinstance(images, str) else resolved}
     elif images and api_protocol in {ImageApiProtocol.openrouter_compatible.value, ImageApiProtocol.volcengine_ark.value}:
         # A directly configured provider cannot resolve Cat account-private references.
         from services.oss.studio_client import inline_local_image
@@ -185,6 +185,7 @@ async def generate_images(
             output_format=output_format,
             quality=quality,
             extra_body=extra_body,
+            cat_api=cat_api,
         )
     )
     endpoint = _endpoint(base_url, prepared.path)
@@ -203,9 +204,9 @@ async def generate_images(
         if api_protocol == ImageApiProtocol.novelvids.value:
             from services.billing.platform import begin_platform_image
             platform_call = await begin_platform_image(base_url, model, api_key)
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=api_protocol != ImageApiProtocol.novelvids.value) as client:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=not cat_api) as client:
             headers = {"Authorization": f"Bearer {api_key}"}
-            if api_protocol == ImageApiProtocol.novelvids.value:
+            if cat_api:
                 from uuid import uuid4
                 headers["X-NovelVids-Capabilities"] = "pixel_tier_images"
                 headers["Idempotency-Key"] = str(platform_call.request_key if platform_call else uuid4())

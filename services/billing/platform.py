@@ -27,7 +27,10 @@ logger = logging.getLogger(__name__)
 
 
 def is_platform_model(config):
-    return config.api_protocol == "novelvids" or (config.model.startswith("nv-") and config.api_key.startswith("nv_"))
+    return getattr(config, "api_protocol", None) == "novelvids" or (
+        (getattr(config, "model", None) or "").startswith("nv-")
+        and (getattr(config, "api_key", None) or "").startswith("nv_")
+    )
 
 
 async def begin_platform_call(config, *, billing_type, task_id=None, video_id=None, message_id=None, request_key=None, attribution=None, task_type=None):
