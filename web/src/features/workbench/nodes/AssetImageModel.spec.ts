@@ -3,7 +3,8 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import { unref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import type { Asset, ImageGenerationModel } from '@/types'
-import { AssetTypeEnum } from '@/types'
+import { api } from '@/api'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { createWorkbenchPromptActionRegistry, workbenchPromptActionRegistryKey } from '../prompt/promptActionRegistry'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import AssetNode from './AssetNode.vue'
@@ -14,10 +15,12 @@ it('uses one available model for parameters, price and generation after reloadin
   const store = useWorkbenchStore()
   vi.spyOn(store, 'assetGenerationReferenceImages').mockReturnValue(['/shared.png', '/additional.png'])
   const save = vi.spyOn(store, 'saveAsset').mockResolvedValue(undefined)
-  const generate = vi.spyOn(store, 'generateAsset').mockResolvedValue(undefined)
   const registry = createWorkbenchPromptActionRegistry()
   const asset: Asset = { id: 9, novel_id: 1, canonical_name: '角色', asset_type: AssetTypeEnum.PERSON,
     metadata: { model_config_id: 999, generation_reference_images: ['/shared.png'] }, created_at: '', updated_at: '' }
+  const generate = vi.spyOn(api, 'generateAsset').mockResolvedValue({ code: 0, message: 'ok',
+    data: { id: 'task-1', task_type: 1, status: TaskStatusEnum.COMPLETED, created_at: '' } })
+  vi.spyOn(api, 'asset').mockResolvedValue({ code: 0, message: 'ok', data: asset })
   const model: ImageGenerationModel = {
     config_id: 2, name: '生图模型', model: 'image', model_type: 'seedream_5_5', concurrency: 1,
     pricing: { type: 'image', currency: 'CNY', billing_unit: 'pixel_tier', prices: {low: .13, high_capped: .23},
@@ -42,7 +45,7 @@ it('uses one available model for parameters, price and generation after reloadin
     await action.run()
     expect(save).toHaveBeenCalledWith(9, expect.objectContaining({ metadata: expect.objectContaining(
       { model_config_id: 2, aspect_ratio: '9:16', clarity: '2K', output_format: 'jpeg' }) }))
-    expect(generate).toHaveBeenCalledWith(9, undefined)
+    expect(generate).toHaveBeenCalledWith(9, undefined, ['/shared.png', '/additional.png'])
     await wrapper.setProps({ data: { ...data, imageModelOptions: [] } })
     expect(unref(action.enabled)).toBe(false)
     expect(unref(action.cost)).toBeNaN()

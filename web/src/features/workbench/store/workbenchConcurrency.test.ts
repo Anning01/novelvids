@@ -1,15 +1,20 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { expect, it, vi } from 'vitest'
 import { api } from '@/api'
-import type { Chapter, SingleResponse, WorkbenchBootstrap } from '@/types'
+import { flushPromises } from '@vue/test-utils'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
+import type { AiTask, Chapter, SingleResponse, WorkbenchBootstrap } from '@/types'
 import { useWorkbenchStore } from './workbenchStore'
 
 vi.mock('@/api', () => ({
   api: {
     workbenchBootstrap: vi.fn(),
+    activeAssetGenerations: vi.fn().mockResolvedValue({ data: [] }),
+    task: vi.fn(), generateAsset: vi.fn(), asset: vi.fn(),
     videoGenerationModels: vi.fn().mockResolvedValue({ data: [] }),
     imageGenerationModels: vi.fn().mockResolvedValue({ data: [] }),
   },
+  retryableStatusError: () => false,
   sleep: vi.fn(),
 }))
 
@@ -69,7 +74,7 @@ it('aborts owned work without erasing successful canvas nodes', () => {
     createdAt: '',
     updatedAt: '',
   }]
-  store.busyAssetIds = [1]
+  store.assetGenerations = { 'asset-1': { assetId: 1 } }
   store.busySceneIds = [2]
   const controller = store.beginPendingWork()
 
@@ -92,4 +97,55 @@ it('uses the chapter request already started by the workflow page', async () => 
   await loading
   expect(api.workbenchBootstrap).not.toHaveBeenCalled()
   expect(store.chapter?.name).toBe('共享章节')
+})
+
+it('resumes a queued variant on load and retrieves its result without submitting another task', async () => {
+  setActivePinia(createPinia())
+  const store = useWorkbenchStore()
+  const variant = { id: 2, asset_id: 1, name: '青年', images: [], created_at: '', updated_at: '' }
+  const asset = { id: 1, novel_id: 9, canonical_name: '角色', asset_type: AssetTypeEnum.PERSON,
+    created_at: '', updated_at: '', variants: [variant] }
+  const bootstrap = { data: { chapter: chapter(10, '当前章'), assets: [asset], scenes: [], videos: {} }, code: 0, message: '' }
+  const pending = deferred<SingleResponse<AiTask>>()
+  const key = 'asset-1-variant-2'
+  vi.mocked(api.activeAssetGenerations).mockResolvedValueOnce({ code: 0, message: '', data: [
+    { asset_id: 1, variant_id: 2, task_id: 'task-2', status: TaskStatusEnum.QUEUED },
+    { asset_id: 5, task_id: 'other-chapter', status: TaskStatusEnum.PROCESSING },
+  ] })
+  vi.mocked(api.task).mockReturnValueOnce(pending.promise)
+  vi.mocked(api.asset).mockResolvedValueOnce({ code: 0, message: '', data: { ...asset, variants: [{ ...variant, images: ['/young.png'] }] } })
+  await store.load(9, 10, Promise.resolve(bootstrap))
+  expect(store.assetGenerations[key]?.status).toBe(TaskStatusEnum.QUEUED)
+  expect(store.assetGenerations['asset-1']).toBeUndefined()
+  expect(api.task).toHaveBeenCalledTimes(1)
+  await store.generateAsset(1, 2)
+  expect(api.generateAsset).not.toHaveBeenCalled()
+  pending.resolve({ code: 0, message: '', data: { id: 'task-2', task_type: 1, status: TaskStatusEnum.COMPLETED, created_at: '' } })
+  await flushPromises()
+  expect(store.assets[0]?.variants?.[0]?.images).toEqual(['/young.png'])
+  expect(store.assetGenerations).toEqual({})
+})
+
+it('recovers the failure of a submitted task that finished while the canvas was closed', async () => {
+  setActivePinia(createPinia())
+  const store = useWorkbenchStore()
+  const asset = { id: 1, novel_id: 9, canonical_name: '角色', asset_type: AssetTypeEnum.PERSON, created_at: '', updated_at: '' }
+  const bootstrap = { code: 0, message: '', data: { chapter: chapter(12, '当前章'), assets: [asset], scenes: [], videos: {} } }
+  await store.load(9, 12, Promise.resolve(bootstrap))
+  const task = { id: 'accepted', task_type: 1, status: TaskStatusEnum.PROCESSING, created_at: '' }
+  const firstPoll = deferred<SingleResponse<AiTask>>()
+  vi.mocked(api.generateAsset).mockResolvedValueOnce({ code: 0, message: '', data: task })
+  vi.mocked(api.task).mockReturnValueOnce(firstPoll.promise)
+  const generating = store.generateAsset(1)
+  await flushPromises()
+  store.cancelPendingWork()
+  const finished = { code: 0, message: '', data: { ...task, status: TaskStatusEnum.FAILED, error_message: '图片被拒绝' } }
+  firstPoll.resolve(finished)
+  await generating
+  vi.mocked(api.task).mockResolvedValueOnce(finished)
+  await store.load(9, 12, Promise.resolve(bootstrap))
+  await flushPromises()
+  expect(store.assetGenerationErrors['asset-1']).toBe('图片被拒绝')
+  expect(store.assetGenerations).toEqual({})
+  expect(api.generateAsset).toHaveBeenCalledTimes(1)
 })

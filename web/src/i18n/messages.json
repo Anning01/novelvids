@@ -2781,6 +2781,7 @@
     "资产图片已更新": "Asset image updated",
     "已新增形态「{p0}」": "Variant “{p0}” added",
     "资产形态已删除": "Asset variant deleted",
+    "当前资产暂时无法生成图片": "Image generation is currently unavailable for this asset",
     "资产图片生成失败": "Asset image generation failed",
     "资产图片生成完成": "Asset image generation completed",
     "新镜头": "New shot",

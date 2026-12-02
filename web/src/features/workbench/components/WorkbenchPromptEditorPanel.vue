@@ -51,6 +51,12 @@ function actionEnabled(action: WorkbenchPromptAction) {
   return unref(action.enabled);
 }
 
+function onActionFocusOut(event: FocusEvent) {
+  // Disabling the focused run button fires focusout during its own save.
+  if (event.currentTarget instanceof HTMLButtonElement && event.currentTarget.disabled)
+    event.stopPropagation();
+}
+
 function actionProgress(action: WorkbenchPromptAction) {
   return action.progress ? unref(action.progress) : null;
 }
@@ -254,6 +260,7 @@ onBeforeUnmount(() => {
             :aria-label="action.label"
             :aria-busy="actionBusy(action)"
             :title="action.label"
+            @focusout="onActionFocusOut"
             @click="action.run"
           >
             <LoaderCircle v-if="actionBusy(action)" class="workbench-prompt-panel__action-spinner" :size="15" aria-hidden="true" />

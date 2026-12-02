@@ -4,10 +4,10 @@ import { tr } from '@/i18n'
 import type { NodeProps } from '@vue-flow/core'
 import type { MaterialMention, MaterialMentionOption } from '../components/materialMentionTypes'
 import type { ImageAnnotation, WorkbenchNode } from '../types/workbenchTypes'
-import { CheckCircle2, Download, ImageUp, Layers3, Library, LoaderCircle, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import { CheckCircle2, CircleAlert, Download, ImageUp, Layers3, Library, LoaderCircle, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 import { computed, inject, markRaw, nextTick, ref, watch } from 'vue'
 import type { Asset, DigitalHuman, ImageGenerationModel } from '@/types'
-import { AssetTypeEnum } from '@/types'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { downloadFile } from '@/shared/downloadFile'
 import { notice } from '@/shared/notice'
 import { imageReferenceCount } from '@/shared/assetImageDependencies'
@@ -99,7 +99,16 @@ watch(() => projectDefaults.value?.aspectRatio, (aspectRatio, previous) => {
   }
 })
 
-const busy = computed(() => store.busyAssetIds.includes(asset.value.id))
+const generation = computed(() => store.assetGenerations[props.id])
+const busy = computed(() => Boolean(generation.value))
+const generationLabel = computed(() => {
+  const run = generation.value
+  if (!run?.taskId) return tr('正在提交生成请求')
+  if (run.status === TaskStatusEnum.QUEUED || run.status === TaskStatusEnum.PENDING) return tr('排队中')
+  if (run.status === TaskStatusEnum.PROCESSING) return tr('图片生成中')
+  return tr('更新中')
+})
+const generationError = computed(() => store.assetGenerationErrors[props.id])
 const promptEditorConfig = computed(() => promptEditorFromData(props.data.prompt_editor))
 const promptEditorOpen = computed(() => props.data.prompt_editor_open === true && Boolean(promptEditorConfig.value))
 const imageMetadata = computed(() => assetImageMediaMetadata(activeAsset.value))
@@ -263,7 +272,7 @@ const materialMentions = computed<MaterialMention[]>(() => {
 const personAsset = computed(() => assetType.value === AssetTypeEnum.PERSON)
 const backendCanGenerate = computed(() => props.data.generate_capability === true)
 const generatorSupportsType = computed(() => ![AssetTypeEnum.PRODUCT, AssetTypeEnum.STYLE].includes(assetType.value))
-const canGenerate = computed(() => backendCanGenerate.value && generatorSupportsType.value && Boolean(selectedImageModel.value) && !busy.value && !saving.value)
+const canGenerate = computed(() => backendCanGenerate.value && generatorSupportsType.value && Boolean(selectedImageModel.value) && !store.busyAssetIds.includes(asset.value.id) && !saving.value)
 const assetTypeOptions = editableAssetTypeOptions
 const assetTypeValue = computed({
   get: () => imageMetadata.value.source === 'upload' && !assetTypeExplicit.value ? 'image' : String(assetType.value),
@@ -352,8 +361,7 @@ async function save() {
 async function generate() {
   if (!canGenerate.value) return
   const variantId = selectedVariantId.value
-  await save()
-  await store.generateAsset(asset.value.id, variantId)
+  await store.generateAsset(asset.value.id, variantId, save)
 }
 
 async function createVariant() {
@@ -625,7 +633,7 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
         ...data,
         kind: 'asset',
         title: nodeTitle,
-        status: busy ? 'running' : 'ready',
+        status: generationError ? 'failed' : busy ? 'running' : 'ready',
         body_flush: hasImagePreview || showDefaultVisualImage,
         body_draggable: true,
         floating_header: hasImagePreview || showDefaultVisualImage,
@@ -722,7 +730,7 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
           <small>{{ tr('选择当前生成形态，或新增人物变装、场景升级和道具形态。') }}</small>
         </section>
       </template>
-      <div class="workbench-node-content">
+      <div class="workbench-node-content workbench-asset-content">
         <div
           v-if="hasImagePreview"
           class="workbench-asset-image-stage"
@@ -804,15 +812,28 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
           </section>
         </div>
         <AssetDefaultImage
-          v-if="showDefaultVisualImage"
+          v-if="showDefaultVisualImage && (!generationError || (selectedVariantId === undefined && config.digitalHumanPreviewUrl))"
           :icon="assetTypeIconFor(assetTypeValue)"
           :preview-url="selectedVariantId === undefined ? config.digitalHumanPreviewUrl : undefined"
           :preview-label="selectedVariantId === undefined && config.digitalHumanPreviewUrl ? tr('数字人参考') : undefined"
           :title="selectedVariant ? `${assetName} · ${selectedVariant.name}` : assetName"
           :type-label="assetTypeLabel"
+          :generating="busy"
           :style="defaultVisualImageStyle"
         />
+        <div v-if="busy" class="workbench-asset-progress" role="status">
+          <LoaderCircle :size="18" aria-hidden="true" />
+          {{ generationLabel }}
+        </div>
       </div>
+      <section
+        v-if="generationError"
+        class="workbench-asset-error"
+        :aria-label="tr('资产图片生成失败')"
+      >
+        <strong><CircleAlert :size="16" aria-hidden="true" />{{ tr('资产图片生成失败') }}</strong>
+        <p class="workbench-asset-error__message nodrag nowheel" tabindex="0" @pointerdown.stop>{{ generationError }}</p>
+      </section>
     </WorkbenchNodeFrame>
 
     <ProjectAssetPicker
@@ -858,6 +879,61 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
 </template>
 
 <style scoped>
+.workbench-asset-content { position: relative; }
+.workbench-asset-content > .workbench-asset-progress {
+  position: absolute;
+  z-index: 3;
+  top: 12px;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.workbench-asset-progress svg { color: var(--app-accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-asset-progress svg { animation: workbench-spin 1s linear infinite; }
+}
+.workbench-asset-error {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 14px;
+  background: var(--app-surface);
+  cursor: auto;
+  user-select: text;
+}
+.workbench-asset-error > strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--creation-danger);
+  font-size: 14px;
+}
+.workbench-asset-error__message {
+  max-height: 10rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 6px 0 0;
+  color: var(--app-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.workbench-asset-error__message:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
 .workbench-asset-variant-popover {
   display: grid;
   width: 330px;

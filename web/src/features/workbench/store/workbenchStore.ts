@@ -14,7 +14,7 @@ import { disambiguateMaterialMentionNames } from '../components/materialMentionT
 import type { VideoReferenceMedia } from '@/types'
 import { notice } from '@/shared/notice'
 import { confirmAssetDeletion } from '@/shared/confirmCreativeDeletion'
-import type { AiTask, Asset, AssetVariant, AudioReference, Chapter, DigitalHuman, EnumItem, ImageGenerationModel, Scene, Video, VideoGenerationModel, WorkbenchBootstrap, WorkbenchProjectConfig, WorkbenchRemakeSource, WorkbenchRemakeTask } from '@/types'
+import type { AiTask, Asset, AssetActiveGeneration, AssetVariant, AudioReference, Chapter, DigitalHuman, EnumItem, ImageGenerationModel, Scene, Video, VideoGenerationModel, WorkbenchBootstrap, WorkbenchProjectConfig, WorkbenchRemakeSource, WorkbenchRemakeTask } from '@/types'
 import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import type { ImageAnnotation, NodeSize, Point, UploadedMediaData, WorkbenchEdge, WorkbenchNode, WorkbenchViewport } from '../types/workbenchTypes'
 import { sceneAssetIds } from '../graph/sceneAssets'
@@ -24,7 +24,14 @@ import { normalizeWatermarkConfig, type WatermarkConfig } from '../config/waterm
 import { moveOrder, normalizeComposerConfig, orderedComposerInputs, type ComposerConfig, type ComposerMoveDirection } from '../config/composerConfig'
 import { nodeCapabilities } from '../config/nodeCapabilities'
 import { isAbortError, pollUntilTerminal, WorkbenchLoadEpoch } from '../execution/workbenchAsync'
-import { isManualNodeKind, parseWorkbenchState, serializeWorkbenchState, WORKBENCH_LAYOUT_VERSION } from './workbenchPersistence'
+import { isManualNodeKind, parseWorkbenchState, type SavedNodeLayout, serializeWorkbenchState, WORKBENCH_LAYOUT_VERSION } from './workbenchPersistence'
+
+type AssetTask = Pick<AiTask, 'id' | 'error_message'> & { status?: TaskStatusEnum }
+interface AssetGeneration {
+  assetId: number
+  taskId?: string
+  status?: TaskStatusEnum
+}
 
 interface HistorySnapshot {
   nodes: Record<string, { position: Point; size: NodeSize | null; zIndex: number; ui: Record<string, unknown> }>
@@ -111,7 +118,8 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     history: [] as HistorySnapshot[],
     future: [] as HistorySnapshot[],
     busySceneIds: [] as number[],
-    busyAssetIds: [] as number[],
+    assetGenerations: {} as Record<string, AssetGeneration>,
+    assetGenerationErrors: {} as Record<string, string>,
     busyComposerKeys: [] as string[],
     manualNodes: [] as WorkbenchNode[],
     mediaEdges: [] as WorkbenchEdge[],
@@ -123,6 +131,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     pollingRemakeTaskId: null as string | null,
   }),
   getters: {
+    busyAssetIds: state => Object.values(state.assetGenerations).map(item => item.assetId),
     nodesByKey: state => new Map(state.nodes.map(item => [item.key, item])),
     canUndo: state => state.history.length > 0,
     canRedo: state => state.future.length > 0,
@@ -143,7 +152,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.pendingControllers = []
       this.pollingVideoIds = []
       this.pollingRemakeTaskId = null
-      this.busyAssetIds = []
+      this.assetGenerations = {}
       this.busySceneIds = []
       this.busyComposerKeys = []
       this.loading = false
@@ -203,7 +212,11 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
           version: WORKBENCH_LAYOUT_VERSION,
           viewport: this.viewport,
           canvasSize: { width: 0, height: 0 },
-          nodes: Object.fromEntries(this.nodes.map(item => [item.key, { position: item.position, size: item.size, zIndex: item.zIndex, ui: item.data.ui || {} }])),
+          nodes: Object.fromEntries(this.nodes.map(item => [item.key, {
+            position: item.position, size: item.size, zIndex: item.zIndex, ui: item.data.ui || {},
+            assetGenerationTaskId: this.assetGenerations[item.key]?.taskId,
+            assetGenerationError: this.assetGenerationErrors[item.key],
+          }])),
           manualNodes: this.nodes.filter(item => isManualNodeKind(item.kind)),
           manualEdges: this.mediaEdges,
         }))
@@ -223,23 +236,29 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.edges.push(...this.mediaEdges.filter(item => !this.edges.some(current => current.key === item.key)))
         this.nodes.forEach((item) => {
           const value = saved.nodes[item.key]
+          if (item.kind === 'asset' && typeof value?.assetGenerationError === 'string') {
+            this.assetGenerationErrors[item.key] = value.assetGenerationError
+          }
           if (value) { item.position = value.position; if (value.size !== undefined) item.size = value.size; item.zIndex = value.zIndex; item.data.ui = value.ui }
         })
         placeNewMediaNodes(this.nodes, new Set(Object.keys(saved.nodes)))
         if (!current && legacy) localStorage.setItem(this.layoutKey(), serializeWorkbenchState(saved))
+        if (current || legacy) return saved.nodes
       } catch { /* ignore invalid local layout */ }
     },
     async load(novelId: number, chapterId: number, bootstrap?: ReturnType<typeof api.workbenchBootstrap>) {
       const epoch = this.loadEpoch.begin()
       this.loadedLayoutSize = null
       this.loading = true; this.novelId = novelId; this.chapterId = chapterId
+      this.assetGenerationErrors = {}
       this.removedAgentDrafts = {}
-      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.busyAssetIds = []; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.videoModelOptions = []; this.imageModelOptions = []; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
+      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.assetGenerations = {}; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.videoModelOptions = []; this.imageModelOptions = []; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
       try {
-        const [bootstrapResponse, videoConfigResponse, imageConfigResponse] = await Promise.all([
+        const [bootstrapResponse, videoConfigResponse, imageConfigResponse, activeGenerations] = await Promise.all([
           bootstrap ?? api.workbenchBootstrap(novelId, chapterId),
           api.videoGenerationModels(),
           api.imageGenerationModels(),
+          api.activeAssetGenerations(novelId),
         ])
         if (!this.loadEpoch.isCurrent(epoch)) return
         this.chapter = bootstrapResponse.data.chapter
@@ -252,7 +271,8 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.imageModelOptions = imageConfigResponse.data
         this.videos = bootstrapResponse.data.videos
         this.rebuildGraph()
-        this.loadSavedLayout(bootstrapResponse.data.canvas_layout)
+        const savedNodes = this.loadSavedLayout(bootstrapResponse.data.canvas_layout)
+        this.resumeAssetGenerations(activeGenerations.data, savedNodes)
         Object.entries(this.videos).forEach(([sceneId, videos]) => videos
           .filter(video => !isTerminalVideo(video))
           .forEach(video => { void this.resumeVideoPolling(Number(sceneId), video.id) }))
@@ -1429,29 +1449,65 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         })
       return [...new Set(urls.filter(Boolean))].slice(0, 10)
     },
-    async generateAsset(assetId: number, variantId?: number) {
-      const controller = this.beginPendingWork()
-      if (!this.busyAssetIds.includes(assetId)) this.busyAssetIds.push(assetId)
-      try {
-        const referenceImages = this.assetGenerationReferenceImages(assetId, variantId)
-        let task = (await api.generateAsset(assetId, variantId, referenceImages)).data
-        if (!terminal.has(task.status)) {
-          task = await pollUntilTerminal(
-            async () => (await api.task(task.id)).data,
-            { signal: controller.signal, intervalMs: 2500, terminalStatuses: terminal },
-          )
+    resumeAssetGenerations(active: AssetActiveGeneration[], savedNodes?: Record<string, SavedNodeLayout>) {
+      const byNode = new Map(active.map(item => [assetNodeKey(item.asset_id, item.variant_id ?? undefined), item]))
+      for (const node of this.nodes) {
+        if (node.kind !== 'asset') continue
+        const current = byNode.get(node.key)
+        const id = current?.task_id ?? savedNodes?.[node.key]?.assetGenerationTaskId
+        if (typeof id === 'string' && id) {
+          void this.trackAssetGeneration(node.id, node.key, { id, status: current?.status })
         }
+      }
+    },
+    async generateAsset(assetId: number, variantId?: number, saveDraft?: () => Promise<void>) {
+      if (this.busyAssetIds.includes(assetId)) return
+      const epoch = this.loadEpoch.snapshot()
+      await this.trackAssetGeneration(assetId, assetNodeKey(assetId, variantId), async () => {
+        if (saveDraft) await saveDraft()
+        this.loadEpoch.assertCurrent(epoch)
+        const references = this.assetGenerationReferenceImages(assetId, variantId)
+        return (await api.generateAsset(assetId, variantId, references)).data
+      })
+    },
+    async trackAssetGeneration(assetId: number, key: string, source: AssetTask | (() => Promise<AiTask>)) {
+      if (this.assetGenerations[key]) return
+      const epoch = this.loadEpoch.snapshot()
+      const controller = this.beginPendingWork()
+      this.assetGenerations[key] = { assetId }
+      delete this.assetGenerationErrors[key]
+      try {
+        const initial = typeof source === 'function' ? await source() : source
+        this.loadEpoch.assertCurrent(epoch)
+        const taskId = initial.id
+        this.assetGenerations[key] = { assetId, taskId, status: initial.status }
+        this.persistLayout()
+        const task = initial.status !== undefined && terminal.has(initial.status) ? initial
+          : await pollUntilTerminal(async signal => {
+            const current = (await api.task(taskId, signal)).data
+            this.loadEpoch.assertCurrent(epoch)
+            this.assetGenerations[key] = { assetId, taskId, status: current.status }
+            return current
+          }, { signal: controller.signal, intervalMs: 2500, terminalStatuses: terminal,
+            retryOnError: retryableStatusError, requestTimeoutMs: 45_000 })
+        this.loadEpoch.assertCurrent(epoch)
         if (task.status !== TaskStatusEnum.COMPLETED) throw new Error(task.error_message || tr('资产图片生成失败'))
         const updated = (await api.asset(assetId)).data
-        if (controller.signal.aborted) return
+        this.loadEpoch.assertCurrent(epoch)
         this.assets = this.assets.map(item => item.id === updated.id ? updated : item)
         this.rebuildGraph()
         notice.success(tr('资产图片生成完成'))
       } catch (error) {
-        if (!isAbortError(error)) notice.error(error instanceof Error ? error.message : tr('资产图片生成失败'))
+        if (isAbortError(error) || !this.loadEpoch.isCurrent(epoch)) return
+        const message = error instanceof Error && error.message ? error.message : tr('资产图片生成失败')
+        this.assetGenerationErrors[key] = message
+        notice.error(message)
       } finally {
         this.finishPendingWork(controller)
-        this.busyAssetIds = this.busyAssetIds.filter(id => id !== assetId)
+        if (this.loadEpoch.isCurrent(epoch)) {
+          delete this.assetGenerations[key]
+          this.persistLayout()
+        }
       }
     },
     async addShot(position?: Point) {

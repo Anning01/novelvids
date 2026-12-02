@@ -4,6 +4,7 @@ import { tr } from '@/i18n'
 import type { Component } from 'vue'
 
 defineProps<{
+  generating?: boolean
   icon: Component
   previewLabel?: string
   previewUrl?: string
@@ -53,7 +54,8 @@ defineProps<{
       </span>
       <div>
         <strong>{{ title }}</strong>
-        <small>{{ typeLabel }}{{ tr('资产 ·') }} {{ previewUrl ? (previewLabel || tr('已选参考图片')) : tr('等待生成图片') }}</small>
+        <small v-if="generating && !previewUrl">{{ typeLabel }}{{ tr('资产') }}</small>
+        <small v-else>{{ typeLabel }}{{ tr('资产 ·') }} {{ previewUrl ? (previewLabel || tr('已选参考图片')) : tr('等待生成图片') }}</small>
       </div>
     </div>
   </div>
