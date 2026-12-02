@@ -38,6 +38,7 @@ class VideoModelCapabilities:
     reference_audio_total_duration_max: int
     reference_audio_duration_min: int
     max_request_size_mb: int | None
+    reference_audio_without_output_toggle: bool = False
     supports_return_last_frame: bool = True
     system_audio_asset_scheme: str | None = None
     supports_audio_data_uri: bool = True
@@ -86,6 +87,7 @@ class VideoModelCapabilities:
             "max_reference_images": self.max_reference_images,
             "max_reference_videos": self.max_reference_videos,
             "max_reference_audios": self.max_reference_audios,
+            "reference_audio_without_output_toggle": self.reference_audio_without_output_toggle,
             "reference_video_duration_max": self.reference_video_duration_max,
             "reference_video_total_duration_max": self.reference_video_total_duration_max,
             "reference_audio_duration_max": self.reference_audio_duration_max,

@@ -388,8 +388,10 @@ export const api = {
   recordAssetImageEdit: (id: number, data: { image_url: string; source_image_url?: string; output_format?: string }) => request<SingleResponse<Asset>>(`/asset/${id}/generation-history/edit`, { method: 'POST', body: JSON.stringify(data) }),
   restoreAssetGeneration: (assetId: number, taskId: string) => request<SingleResponse<Asset>>(`/asset/${assetId}/generation-history/${taskId}/restore`, { method: 'POST' }),
   assetLibrary: (assetType: number, page = 1, pageSize = 24) => request<PaginationResponse<Asset>>(`/asset${qs({ asset_type: assetType, page, page_size: pageSize, sort: '-id' })}`),
-  createAsset: (data: Partial<Asset> & { novel_id: number; chapter_id?: number; asset_type: number; canonical_name: string }) => request<SingleResponse<Asset>>('/asset', { method: 'POST', body: JSON.stringify(data) }),
+  createAsset: (data: Partial<Asset> & { novel_id: number; chapter_id?: number; asset_type: number; canonical_name: string }, numberIfTaken = false) => request<SingleResponse<Asset>>(numberIfTaken ? '/asset?number_if_taken=true' : '/asset', { method: 'POST', body: JSON.stringify(data) }),
   updateAsset: (id: number, data: Partial<Asset>, expectedPrompt?: string | null) => request<SingleResponse<Asset>>(`/asset/${id}`, { method: 'PATCH', body: JSON.stringify({ ...data, expected_prompt: expectedPrompt }) }),
+  archiveAsset: (id: number) => request<SingleResponse<null>>(`/asset/${id}/archive`, { method: 'POST' }),
+  restoreAsset: (id: number) => request<SingleResponse<Asset>>(`/asset/${id}/restore`, { method: 'POST' }),
   deleteAsset: (id: number) => request<SingleResponse<null>>(`/asset/${id}`, { method: 'DELETE' }),
   assetDeletionImpact: (id: number, variantId?: number) => request<SingleResponse<{ chapter_number: number; sequence: number }[]>>(
     `/asset/${id}/deletion-impact${variantId === undefined ? '' : `?variant_id=${variantId}`}`,
@@ -412,6 +414,10 @@ export const api = {
   createScene: (data: Partial<Scene> & { chapter_id: number; sequence: number; prompt: string }) => request<SingleResponse<Scene>>('/scene/', { method: 'POST', body: JSON.stringify(data) }),
   insertSceneAfter: (sceneId: number) => request<SingleResponse<Scene>>(`/scene/${sceneId}/insert-after`, { method: 'POST' }),
   updateScene: (id: number, data: Partial<Scene>, expectedPrompt?: string | null) => request<SingleResponse<Scene>>(`/scene/${id}`, { method: 'PATCH', body: JSON.stringify({ ...data, expected_prompt: expectedPrompt }) }),
+  changeSceneArchive: (chapterId: number, sceneIds: number[], action: 'archive' | 'restore') =>
+    request<SingleResponse<Scene[]>>(`/scene/chapter/${chapterId}/archive-history`, {
+      method: 'POST', body: JSON.stringify({ scene_ids: sceneIds, action }),
+    }),
   deleteScene: (id: number) => request<SingleResponse<null>>(`/scene/${id}`, { method: 'DELETE' }),
   storyboardSheetHistory: (sceneId: number) => request<SingleResponse<SheetHistory>>(`/scene/${sceneId}/storyboard-sheet/history`),
   restoreStoryboardSheet: (sceneId: number, payload: {task_id: string; source: boolean; expected_revision: string}) => request<SingleResponse<Scene>>(`/scene/${sceneId}/storyboard-sheet/restore`, {method:'POST', body:JSON.stringify(payload)}),

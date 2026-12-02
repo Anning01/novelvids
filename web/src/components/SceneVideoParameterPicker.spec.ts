@@ -213,3 +213,27 @@ describe('SceneVideoParameterPicker', () => {
     surface.remove()
   })
 })
+
+it('dismisses on a press in the surrounding editor even when it stops pointer events', async () => {
+  const editor = document.createElement('section')
+  const prompt = document.createElement('textarea')
+  editor.append(prompt)
+  document.body.append(editor)
+  editor.addEventListener('pointerdown', event => event.stopPropagation())
+  const wrapper = mount(SceneVideoParameterPicker, {
+    attachTo: editor, props: { model, mode: 'reference', duration: 6, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false },
+  })
+  try {
+    const trigger = wrapper.get('button')
+    await trigger.trigger('click')
+    const panel = document.querySelector('.video-parameter-panel')!
+    panel.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    prompt.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+  } finally {
+    wrapper.unmount()
+    editor.remove()
+  }
+})

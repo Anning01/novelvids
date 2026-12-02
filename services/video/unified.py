@@ -164,7 +164,10 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             return self._build_result(TaskStatusEnum.completed, progress=100, url=url,
                                       **task.metadata.model_dump(exclude_none=True,exclude=exclude))
         if task.status == "failed":
-            message = data.get("error") or localized_message('视频生成失败，请检查生成内容或联系管理员')
+            message = data.get("error")
+            if not message and self.config.api_protocol == "novelvids" and data.get("billing_status") == "review":
+                message = localized_message('CAT API 返回生成失败，费用待核对。请求号：{p0}', p0=task.id)
+            message = message or localized_message('视频生成失败，请检查生成内容或联系管理员')
             return self._build_result(TaskStatusEnum.failed, error=message)
         status = TaskStatusEnum.queued if task.status == "queued" else TaskStatusEnum.running
         return self._build_result(status, progress=task.progress)

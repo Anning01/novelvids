@@ -31,6 +31,8 @@ def public_tariff(raw):
         data["type"] = raw["type"]
     if raw.get("billing_unit") in {"token", "second", "per_video", "minute", "pixel_tier"}:
         data["billing_unit"] = raw["billing_unit"]
+    if raw.get("reference_video_rounding") == "nearest_second":
+        data["reference_video_rounding"] = "nearest_second"
     for k in ("prices","video_reference_prices"):
         if isinstance(raw.get(k), dict):
             data[k] = {str(tier):v for tier,v in raw[k].items() if number(v)}

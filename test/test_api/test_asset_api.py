@@ -28,6 +28,39 @@ async def test_api_create_asset(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_repeated_asset_paste_numbers_copies_within_project(client: AsyncClient):
+    novel = await Novel.create(name="Copies", author="Author")
+    chapter = await Chapter.create(novel=novel, number=1, name="当前章", content="")
+    name = "长" * 96 + "（副本）"
+    payload = {"novel_id": novel.id, "chapter_id": chapter.id, "asset_type": 1,
+               "canonical_name": name, "base_traits": "原卡提示词"}
+    first = await client.post("/api/asset?number_if_taken=true", json=payload)
+    second = await client.post("/api/asset?number_if_taken=true", json=payload)
+    assert first.status_code == second.status_code == 200
+    a, b = first.json()["data"], second.json()["data"]
+    assert a["id"] != b["id"]
+    assert a["canonical_name"] == name
+    assert b["canonical_name"] == name[:98] + " 2"
+    assert b["source_chapters"] == [1] and b["base_traits"] == "原卡提示词"
+    edited = await client.patch(f"/api/asset/{b['id']}", json={"base_traits": "只改第二张"})
+    assert edited.json()["data"]["base_traits"] == "只改第二张"
+    original = await client.get(f"/api/asset/{a['id']}")
+    assert original.json()["data"]["base_traits"] == "原卡提示词"
+    assert (await client.post("/api/asset", json=payload)).json()["code"] == 409
+    archived = await client.post(f"/api/asset/{b['id']}/archive")
+    assert archived.json()["code"] == 0
+    canvas_url = f"/api/workbench/bootstrap?novel_id={novel.id}&chapter_id={chapter.id}"
+    canvas = await client.get(canvas_url)
+    assert [item["id"] for item in canvas.json()["data"]["assets"]] == [a["id"]]
+    restored = await client.post(f"/api/asset/{b['id']}/restore")
+    assert restored.json()["data"]["id"] == b["id"]
+    assert restored.json()["data"]["base_traits"] == "只改第二张"
+    canvas = await client.get(canvas_url)
+    assert [item["id"] for item in canvas.json()["data"]["assets"]] == [a["id"], b["id"]]
+
+
+
+@pytest.mark.asyncio
 async def test_api_create_product_asset(client: AsyncClient):
     """商品资产使用稳定的扩展枚举值。"""
     novel = await Novel.create(name="Product Asset Novel", author="Author")

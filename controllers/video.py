@@ -455,13 +455,14 @@ class VideoController(CRUDBase[Video, dict, dict]):
         referenced_media = select_referenced_media(asset_prompt, references)
         novel = await Novel.get_or_none(id=novel_id)
         cat_media = is_cat_media_model(config)
+        use_reference_audio = selection.generate_audio or capabilities.reference_audio_without_output_toggle
         voice_references = await resolve_voice_references(
             scene=scene,
             novel=novel,
             subjects=subjects,
             capabilities=capabilities,
             cat_media=cat_media,
-        ) if novel and req.generation_mode == "reference" and selection.generate_audio else []
+        ) if novel and req.generation_mode == "reference" and use_reference_audio else []
         from services.creation_agent.skill_execution import current_execution
         logger.info(
             "Video reference filter: scene_id=%s, supplied=%d, referenced=%d",
@@ -567,7 +568,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
         else:
             voice_instruction = render_voice_reference_instruction(
                 voice_bindings, language=prompt_language
-            ) if selection.generate_audio else ""
+            ) if use_reference_audio else ""
         if voice_instruction:
             provider_prompt += "\n\n" + voice_instruction
         video_metadata = {

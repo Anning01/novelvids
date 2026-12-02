@@ -59,7 +59,11 @@ class VideoGeneratorFactory:
             raise HTTPException(status_code=400, detail=localized_message('该视频模型尚未配置请求适配器')) from exc
 
     def create(self, config: AiModelConfig) -> BaseVideoGenerator:
-        if getattr(config, "scope", None) == "studio_platform" and config.api_protocol == ImageApiProtocol.novelvids:
+        if config.api_protocol and config.api_protocol not in ImageApiProtocol:
+            raise HTTPException(400, localized_message('该视频配置未选择受支持的视频模型类型'))
+        if getattr(config, "scope", None) == "studio_platform":
+            if config.api_protocol != ImageApiProtocol.novelvids:
+                raise HTTPException(400, localized_message('平台视频能力无效，请重新同步目录'))
             capabilities_for_config(config)
             return UnifiedVideoGenerator(config)
         capabilities_for(config.video_model_type, config.api_protocol)

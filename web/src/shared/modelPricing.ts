@@ -83,8 +83,9 @@ export function estimateVideoCost(
     : 0
   if (pricing.billing_unit === 'second') {
     const outputCost = Number(outputPrice || 0) * Number(durationSeconds || 0)
+    const billedInputSeconds = pricing.reference_video_rounding === 'nearest_second' ? Math.round(inputVideoSeconds) : inputVideoSeconds
     const inputVideoCost = hasVideoReference
-      ? Number(referencePrice || 0) * Number(inputVideoSeconds || 0)
+      ? Number(referencePrice || 0) * Number(billedInputSeconds || 0)
       : 0
     return outputCost + inputVideoCost + imageFee
   }

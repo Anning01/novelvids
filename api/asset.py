@@ -54,7 +54,16 @@ router = APIRouter(dependencies=[Depends(production_request)])
 _EDITOR = Depends(require_roles("admin", "creator"))
 
 
-@router.post('/{asset_id}/restore', summary='恢复已移除设定', response_model=ResponseSchema[AssetOut])
+@router.post('/{asset_id}/archive', summary='可恢复地移除资产', response_model=ResponseSchema[None])
+async def archive_asset(asset_id: int, ctx: AuthContext = Depends(require_asset_access), _: AuthContext = _EDITOR):
+    asset = await asset_controller.get(asset_id)
+    await ensure_resource_write(ctx, [asset])
+    async with creation_write(asset.novel_id):
+        await CreationObjects(asset.novel_id).archive('asset', asset_id)
+    return ResponseSchema(data=None)
+
+
+@router.post('/{asset_id}/restore', summary='恢复已移除设定', response_model=ResponseSchema[AssetWithVariantsOut])
 async def restore_asset(asset_id: int, ctx: AuthContext = Depends(get_auth_context), _: AuthContext = _EDITOR):
     asset = await Asset.with_deleted().filter(id=asset_id).first()
     if asset is None:
@@ -62,6 +71,7 @@ async def restore_asset(asset_id: int, ctx: AuthContext = Depends(get_auth_conte
     await ensure_novel_access(asset.novel_id, ctx)
     async with creation_write(asset.novel_id):
         restored = await CreationObjects(asset.novel_id).restore('asset', asset.id)
+        await restored.fetch_related('variants')
     return ResponseSchema(data=restored)
 
 
@@ -83,11 +93,12 @@ async def restore_asset_variant(asset_id: int, variant_id: int, ctx: AuthContext
 @router.post("", summary="创建资产", response_model=ResponseSchema[AssetOut])
 async def create_asset(
     asset: AssetCreate,
+    number_if_taken: bool = False,
     ctx: AuthContext = Depends(get_auth_context),
     _: AuthContext = _EDITOR,
 ):
     await ensure_novel_access(asset.novel_id, ctx)
-    assets = await asset_controller.create(asset)
+    assets = await asset_controller.create(asset, number_if_taken=number_if_taken)
     return ResponseSchema(data=assets)
 
 

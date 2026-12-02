@@ -12,7 +12,7 @@ export const NODE_CAPABILITIES: Record<WorkbenchNodeKind, WorkbenchNodeCapabilit
   chapter: { deletable: false, copyable: false, runnable: false, target: false, source: false },
   source_video: { deletable: false, copyable: false, runnable: false, target: false, source: false },
   ai_decomposition: { deletable: false, copyable: false, runnable: false, target: false, source: false },
-  asset: { deletable: true, copyable: false, runnable: true, target: true, source: true },
+  asset: { deletable: true, copyable: true, runnable: true, target: true, source: true },
   audio_reference: { deletable: true, copyable: false, runnable: false, target: false, source: true },
   digital_human: { deletable: true, copyable: false, runnable: false, target: false, source: true },
   image_media: { deletable: true, copyable: false, runnable: false, target: false, source: true },

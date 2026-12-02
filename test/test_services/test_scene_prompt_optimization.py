@@ -26,15 +26,19 @@ async def test_selected_models_and_retries_keep_the_original(configured_creation
     from config import settings
     monkeypatch.setattr(settings, "CREATION_AGENT_OPTIONAL_SKILLS_PATH", str(tmp_path))
     profiles = [("minimax_h3", "h3-prompt-writing", "minimax"), ("seedance_2_5", "sd25-pe", "volcengine_ark"),
+                ("seedance_2_5", "sd25-pe", "novelvids"), ("seedance_2_5_flash", "sd25-pe", "novelvids"),
                 ("seedance_2_fast", "sd2-pe", "volcengine_ark"), ("wan_3", "wan3-pe", "dashscope")]
-    for model_type, skill, protocol in profiles:
-        (tmp_path / skill).mkdir()
+    task_ids_by_family = {}
+    for index, (model_type, skill, protocol) in enumerate(profiles, start=100):
+        (tmp_path / skill).mkdir(exist_ok=True)
         (tmp_path / skill / "SKILL.md").write_text(skill)
-        config = await AiModelConfig.create(task_type=4, name=model_type, model=model_type,
+        config = await AiModelConfig.create(task_type=4, name=f"{model_type}-{protocol}",
+            model=f"nv-{index}" if protocol == "novelvids" else model_type,
             video_model_type=model_type, api_protocol=protocol, base_url="https://example.invalid", api_key="test", is_active=True)
         body = ScenePromptOptimization(model_config_id=config.id, generic_prompt=scene.prompt, duration=15,
             generation_mode="reference", aspect_ratio="16:9", submitted_media=[dict(type="image", label="王家牛棚")])
         task = await submit_prompt_optimization(scene.id, body, AuthContext())
+        assert task_ids_by_family.setdefault(model_type, task.id) == task.id
         assert (await submit_prompt_optimization(scene.id, body, AuthContext())).id == task.id
         public = AiTaskOut.model_validate(task).model_dump()["request_params"]
         assert "video_optimizer" not in public and "prompt_inputs" not in public
@@ -50,7 +54,7 @@ async def test_selected_models_and_retries_keep_the_original(configured_creation
         assert (await submit_prompt_optimization(scene.id, body, AuthContext())).id == task.id
     await scene.refresh_from_db()
     assert scene.prompt == "王许氏从门外喊话"
-    assert generate.await_count == len(profiles)
+    assert generate.await_count == len(task_ids_by_family)
     monkeypatch.setattr("services.storyboard.prompt_optimization.snapshot_optimizer", lambda *_: {"mode": "missing"})
     with pytest.raises(HTTPException, match="优化技能"):
         await submit_prompt_optimization(scene.id, body, AuthContext())

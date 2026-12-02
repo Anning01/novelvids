@@ -221,6 +221,7 @@ onBeforeUnmount(() => {
       />
 
       <MaterialMentionInput
+        menu-boundary="viewport"
         :model-value="modelValue"
         :materials="materials"
         :mentions="mentions"

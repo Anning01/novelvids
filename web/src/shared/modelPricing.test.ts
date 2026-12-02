@@ -77,3 +77,11 @@ it('charges one video at the same price for all supported durations', () => {
     expect(estimateVideoCost(pricing, '720p', duration, true, 10, 3)).toBe(5)
   }
 })
+
+it('rounds the total reference duration once when the video tariff requires whole seconds', () => {
+  const pricing: ModelPricing = { type: 'video', billing_unit: 'second', prices: { '720p': 0.25 }, currency: 'CNY' }
+  const jm: ModelPricing = { ...pricing, reference_video_rounding: 'nearest_second' }
+  expect(estimateVideoCost(jm, '720p', 4, true, 2.4 + 2.4)).toBe(2.25)
+  expect(estimateVideoCost(jm, '720p', 4, true, 4.5)).toBe(2.25)
+  expect(estimateVideoCost(pricing, '720p', 4, true, 4.8)).toBe(2.2)
+})

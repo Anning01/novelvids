@@ -601,11 +601,11 @@
   gap: 10px;
   color: var(--app-text-secondary);
 }
-.workbench-node-frame__body--flush .workbench-node-content > :not(.workbench-asset-image-stage, .workbench-asset-gallery, .workbench-asset-default-image) {
+.workbench-node-frame__body--flush .workbench-node-content > :not(.workbench-asset-image-stage, .workbench-asset-gallery, .workbench-asset-default-image, .workbench-asset-progress) {
   margin-right: 14px;
   margin-left: 14px;
 }
-.workbench-node-frame__body--flush .workbench-node-content > :last-child:not(.workbench-asset-image-stage, .workbench-asset-gallery, .workbench-asset-default-image) {
+.workbench-node-frame__body--flush .workbench-node-content > :last-child:not(.workbench-asset-image-stage, .workbench-asset-gallery, .workbench-asset-default-image, .workbench-asset-progress) {
   margin-bottom: 14px;
 }
 .viral-workbench-canvas .vue-flow__node-shot .workbench-node-frame__body--flush .workbench-video-production > .workbench-video-result {

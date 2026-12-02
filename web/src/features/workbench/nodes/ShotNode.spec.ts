@@ -2,7 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { api } from '@/api'
-import type { Scene } from '@/types'
+import type { Scene, VideoGenerationModel } from '@/types'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import WorkbenchPromptEditorPanel from '../components/WorkbenchPromptEditorPanel.vue'
 import { TaskStatusEnum } from '@/types'
@@ -183,4 +183,35 @@ it.each(['light', 'dark'])('switches the editable prompt and binds a generated s
   } finally {
     wrapper.unmount(); vi.restoreAllMocks(); delete document.documentElement.dataset.appTheme
   }
+})
+
+
+it('creates the next shot with the selected model, model-specific resolution, ratio and duration after reload', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const registry = createWorkbenchPromptActionRegistry()
+  const scene: Scene = { id: 40, chapter_id: 1, sequence: 1, duration: 5, prompt: '上一张卡的提示词',
+    created_at: '', updated_at: '', metadata: { workbench: { firstFrameUrl: '/frame.png' } } }
+  const caps = { resolutions: ['768P', '2K'], default_resolution: '768P', aspect_ratios: ['1:1', '9:16'],
+    aspect_ratios_by_mode: {}, default_aspect_ratio: '9:16', generation_modes: ['reference'],
+    duration_min: 4, duration_max: 12, output_formats: ['mp4'], default_output_format: 'mp4' }
+  const models = [7, 8].map(config_id => ({ config_id, name: '视频模型', capabilities: caps })) as VideoGenerationModel[]
+  const wrapper = mount(ShotNode, { props: { id: 'shot-40', type: 'shot', data: { scene, videoModelOptions: models } } as never,
+    global: { plugins: [pinia], provide: { [workbenchPromptActionRegistryKey as symbol]: registry },
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub } } })
+  const [model, params] = registry.actions.get('shot-40')![0]!.controls!
+  model!.updateModelValue(8)
+  params!.events!['update:duration']!(9)
+  params!.events!['update:aspectRatio']!('1:1')
+  params!.events!['update:resolution']!('2K')
+  wrapper.unmount()
+  const fresh = useWorkbenchStore(createPinia())
+  fresh.videoModelOptions = models
+  const create = vi.spyOn(api, 'createScene').mockResolvedValue({ code: 0, message: '', data: scene })
+  await fresh.addShot()
+  const draft = create.mock.lastCall![0]
+  expect(draft).toMatchObject({ prompt: '', duration: 9, metadata: {
+    workbench: { modelType: 8, aspectRatio: '1:1', resolution: '2K' },
+  } })
+  expect(draft.metadata?.workbench).not.toHaveProperty('firstFrameUrl')
 })

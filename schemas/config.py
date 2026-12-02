@@ -121,7 +121,7 @@ class AiModelConfigOut(AiModelConfigProperties, BaseResponse):
         description="四层业务消息允许的最大总字符数",
         ge=1,
     )
-    api_protocol: ImageApiProtocol = Field(
+    api_protocol: str = Field(
         ImageApiProtocol.openai_compatible,
         description="模型接口协议",
     )
@@ -169,6 +169,7 @@ class VideoGenerationCapabilitiesOut(BaseModel):
     supports_audio: bool = Field(..., description="是否支持生成同步音频")
     max_reference_images: int = Field(..., description="最多参考图片数量")
     max_reference_videos: int = Field(..., description="最多参考视频数量")
+    reference_audio_without_output_toggle: bool = False
     max_reference_audios: int = Field(..., description="最多参考音频数量")
     reference_video_duration_max: int = Field(..., description="单个参考视频最长时长（秒）")
     reference_video_total_duration_max: int = Field(..., description="参考视频总时长上限（秒）")

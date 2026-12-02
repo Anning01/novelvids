@@ -82,6 +82,38 @@ describe('material mention input', () => {
     }
   });
 
+  it.each([80, 620])('uses the viewport around a compact prompt editor at y=%i', async (y) => {
+    const materials = Array.from({ length: 12 }, (_, i) => mention(String(i), `资产 ${i + 1}`));
+    const view = render(MaterialMentionInput, {
+      props: { modelValue: '@', materials, mentions: [], label: '视频 Prompt', menuBoundary: 'viewport' },
+    });
+    const editor = view.getByRole('textbox');
+    const host = editor.parentElement!;
+    Object.defineProperty(host, 'offsetHeight', { value: 100 });
+    host.getBoundingClientRect = () => new DOMRect(20, y, 500, 100);
+    const previousGeometry = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
+    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
+      configurable: true, value: () => new DOMRect(40, y + 40, 1, 20),
+    });
+    try {
+      editor.focus();
+      await waitFor(() => expect(editor.textContent).toBe('@'));
+      window.getSelection()!.selectAllChildren(editor);
+      window.getSelection()!.collapseToEnd();
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true, data: '@' }));
+      const menu = await view.findByRole('listbox');
+      await waitFor(() => {
+        expect(parseFloat(menu.style.getPropertyValue('--workbench-mention-options-height'))).toBeGreaterThanOrEqual(6 * 44);
+        expect(parseFloat(y < 100 ? menu.style.top : menu.style.bottom)).toBeGreaterThan(0);
+      });
+    }
+    finally {
+      view.unmount();
+      if (previousGeometry) Object.defineProperty(Range.prototype, 'getBoundingClientRect', previousGeometry);
+      else delete (Range.prototype as Partial<Range>).getBoundingClientRect;
+    }
+  });
+
   it('pastes clipboard HTML as plain text without carrying source styles', async () => {
     const { container, emitted } = render(MaterialMentionInput, {
       props: {

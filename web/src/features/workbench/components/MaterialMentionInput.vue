@@ -18,6 +18,7 @@ const props = defineProps<{
   placeholder?: string;
   showHint?: boolean;
   showReferenceCounts?: boolean;
+  menuBoundary?: 'editor' | 'viewport';
 }>();
 const emit = defineEmits<{
   'update:modelValue': [value: string];
@@ -501,19 +502,23 @@ function updateMentionMenuPosition() {
   const scaleY = host.offsetHeight > 0 ? hostRect.height / host.offsetHeight : 1;
   const caretTop = (caretRect.top - hostRect.top) / scaleY;
   const caretBottom = (caretRect.bottom - hostRect.top) / scaleY;
-  const spaceAbove = Math.max(0, caretTop);
-  const spaceBelow = Math.max(0, host.offsetHeight - caretBottom);
-  const optionHeight = Math.min(filteredMaterials.value.length * 44 + 10, 216);
-  const menuHeight = 36 + (filteredMaterials.value.length ? optionHeight : 55);
+  const useViewport = props.menuBoundary === 'viewport';
+  const edgePadding = 8;
+  const gap = 6;
+  const headerAndBorder = 38;
+  const maxOptionsHeight = useViewport ? 318 : 216;
+  const upperBound = useViewport ? (edgePadding - hostRect.top) / scaleY : 0;
+  const lowerBound = useViewport ? (window.innerHeight - edgePadding - hostRect.top) / scaleY : host.offsetHeight;
+  const spaceAbove = Math.max(0, caretTop - gap - upperBound);
+  const spaceBelow = Math.max(0, lowerBound - caretBottom - gap);
+  const optionHeight = Math.min(filteredMaterials.value.length * 44 + 10, maxOptionsHeight);
+  const menuHeight = headerAndBorder + (filteredMaterials.value.length ? optionHeight : 55);
   const openAbove = spaceBelow < menuHeight && spaceAbove > spaceBelow;
-  const top = openAbove
-    ? Math.max(4, caretTop - menuHeight - 6)
-    : Math.max(4, caretBottom + 6);
-  const availableOptionsHeight = Math.max(44, (openAbove ? spaceAbove : spaceBelow) - 48);
+  const availableOptionsHeight = (openAbove ? spaceAbove : spaceBelow) - headerAndBorder;
   menuStyle.value = {
-    top: `${Math.round(top)}px`,
-    bottom: 'auto',
-    '--workbench-mention-options-height': `${Math.round(Math.min(216, availableOptionsHeight))}px`,
+    top: openAbove ? 'auto' : `${Math.round(caretBottom + gap)}px`,
+    bottom: openAbove ? `${Math.round(host.offsetHeight - caretTop + gap)}px` : 'auto',
+    '--workbench-mention-options-height': `${Math.min(maxOptionsHeight, Math.max(44, availableOptionsHeight))}px`,
   };
 }
 

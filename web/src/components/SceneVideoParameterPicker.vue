@@ -139,7 +139,7 @@ async function toggle() {
   positionPanel()
   window.addEventListener('resize', positionPanel)
   window.addEventListener('scroll', positionPanel, true)
-  window.addEventListener('pointerdown', closeFromOutside)
+  window.addEventListener('pointerdown', closeFromOutside, true)
   window.addEventListener('keydown', closeFromEscape)
 }
 
@@ -149,7 +149,7 @@ function close() {
   releaseExclusive = null
   window.removeEventListener('resize', positionPanel)
   window.removeEventListener('scroll', positionPanel, true)
-  window.removeEventListener('pointerdown', closeFromOutside)
+  window.removeEventListener('pointerdown', closeFromOutside, true)
   window.removeEventListener('keydown', closeFromEscape)
 }
 

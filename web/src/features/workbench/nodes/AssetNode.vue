@@ -34,10 +34,12 @@ import {
   assetNodeKey,
   isReusableAssetPlaceholder,
   normalizeAssetConfig,
+  imageGenerationParameters,
   patchAssetImageMediaMetadata,
   patchAssetWorkbenchConfig,
   type AssetWorkbenchConfig,
 } from '../config/assetConfig'
+import { rememberImageSettings } from '../config/generationPreferences'
 import { registerWorkbenchPromptAction } from '../prompt/promptActionRegistry'
 import { registerWorkbenchNodeRun } from '../run/nodeRunRegistry'
 import { promptEditorFromData, workbenchPromptEditorKey } from '../prompt/promptEditor'
@@ -90,7 +92,6 @@ watch(activeAsset, value => {
   prompt.value = value.base_traits || ''
   config.value = normalizeAssetConfig(value, projectDefaults.value)
 }, { immediate: true })
-watch(prompt, value => store.updateNodeDraft(props.id, { prompt_dirty: value !== (activeAsset.value.base_traits || '') }))
 
 watch(() => projectDefaults.value?.aspectRatio, (aspectRatio, previous) => {
   const oldDefaults = normalizeAssetConfig(activeAsset.value, { aspectRatio: previous })
@@ -288,20 +289,7 @@ const assetTypeValue = computed({
   },
 })
 const imageParameterValue = computed<ImageGenerationParameters>({
-  get() {
-    const { clarity, aspectRatio, outputFormat, generationCount } = config.value
-    const caps = selectedImageModel.value?.capabilities
-    if (!caps) return { clarity, aspectRatio, outputFormat, generationCount }
-    const format = caps.output_formats.includes(outputFormat) ? outputFormat : caps.default_output_format
-    const clarities = caps.clarities_by_format?.[format] ?? caps.clarities
-    const defaultClarity = clarities.includes(caps.default_clarity) ? caps.default_clarity : clarities[0]!
-    return {
-      clarity: clarities.includes(clarity) ? clarity : defaultClarity,
-      aspectRatio: caps.aspect_ratios.includes(aspectRatio) ? aspectRatio : caps.default_aspect_ratio,
-      outputFormat: format,
-      generationCount: caps.generation_counts.includes(generationCount) ? generationCount : caps.default_generation_count,
-    }
-  },
+  get: () => imageGenerationParameters(config.value, selectedImageModel.value?.capabilities),
   set: value => {
     config.value = {
       ...config.value,
@@ -331,6 +319,26 @@ function normalizedDraftConfig(): AssetWorkbenchConfig {
   }
 }
 
+function draftAssetPatch(nextConfig: AssetWorkbenchConfig) {
+  return {
+    asset_type: assetType.value,
+    canonical_name: nickname.value.trim() || asset.value.canonical_name,
+    description: description.value,
+    base_traits: prompt.value,
+    metadata: patchAssetImageMediaMetadata(
+      patchAssetWorkbenchConfig(activeAsset.value.metadata, nextConfig),
+      { assetTypeExplicit: assetTypeExplicit.value },
+    ),
+  }
+}
+
+watch([prompt, nickname, description, assetType, assetTypeExplicit, config], () => {
+  store.updateNodeDraft(props.id, {
+    prompt_dirty: prompt.value !== (activeAsset.value.base_traits || ''),
+    assetCopyDraft: draftAssetPatch(normalizedDraftConfig()),
+  })
+}, { deep: true })
+
 async function save() {
   saving.value = true
   try {
@@ -343,16 +351,7 @@ async function save() {
       })
       return
     }
-    await store.saveAsset(asset.value.id, {
-      asset_type: assetType.value,
-      canonical_name: nickname.value.trim() || asset.value.canonical_name,
-      description: description.value,
-      base_traits: prompt.value,
-      metadata: patchAssetImageMediaMetadata(
-        patchAssetWorkbenchConfig(asset.value.metadata, nextConfig),
-        { assetTypeExplicit: assetTypeExplicit.value },
-      ),
-    })
+    await store.saveAsset(asset.value.id, draftAssetPatch(nextConfig))
   } finally {
     saving.value = false
   }
@@ -361,6 +360,7 @@ async function save() {
 async function generate() {
   if (!canGenerate.value) return
   const variantId = selectedVariantId.value
+  rememberImageSettings(normalizedDraftConfig())
   await store.generateAsset(asset.value.id, variantId, save)
 }
 
@@ -426,7 +426,9 @@ registerWorkbenchPromptAction(props.id, {
       modelValue: computed(() => selectedImageModel.value?.config_id ?? null),
       updateModelValue(value) {
         const modelConfigId = Number(value)
-        if (Number.isFinite(modelConfigId)) config.value.modelConfigId = modelConfigId
+        if (!Number.isFinite(modelConfigId)) return
+        config.value.modelConfigId = modelConfigId
+        rememberImageSettings(normalizedDraftConfig())
       },
     },
     {
@@ -440,6 +442,7 @@ registerWorkbenchPromptAction(props.id, {
       updateModelValue(value) {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
           imageParameterValue.value = value as ImageGenerationParameters
+          rememberImageSettings(normalizedDraftConfig())
         }
       },
     },
@@ -821,9 +824,13 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
           :generating="busy"
           :style="defaultVisualImageStyle"
         />
-        <div v-if="busy" class="workbench-asset-progress" role="status">
-          <LoaderCircle :size="18" aria-hidden="true" />
-          {{ generationLabel }}
+        <div
+          v-if="busy"
+          class="workbench-asset-progress"
+          :class="{ 'has-preview': hasImagePreview || (selectedVariantId === undefined && config.digitalHumanPreviewUrl) }"
+          role="status"
+        >
+          <span>{{ generationLabel }}</span>
         </div>
       </div>
       <section
@@ -880,26 +887,49 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
 
 <style scoped>
 .workbench-asset-content { position: relative; }
-.workbench-asset-content > .workbench-asset-progress {
+.workbench-asset-progress {
   position: absolute;
-  z-index: 3;
-  top: 12px;
-  left: 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
-  border: 1px solid var(--app-border);
-  border-radius: 999px;
-  background: var(--app-surface);
-  color: var(--app-text);
-  font-size: 14px;
-  font-weight: 600;
+  inset: 0;
+  z-index: 1;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  align-items: end;
+  padding: 16px 20px;
+  border-radius: 15px;
+  background: radial-gradient(ellipse at 88% 4%, #514975, #302e50 52%, #1a1d32);
+  color: white;
   pointer-events: none;
 }
-.workbench-asset-progress svg { color: var(--app-accent); }
+.workbench-asset-progress::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -30% -45%;
+  background:
+    radial-gradient(ellipse 78% 78% at 62% -22%, transparent 67%, rgb(161 153 246 / 22%) 93%, rgb(215 220 255 / 78%) 99%, rgb(144 139 246 / 48%) 100%, transparent 129%),
+    radial-gradient(ellipse 69% 82% at 49% -29%, transparent 81%, rgb(163 189 255 / 28%) 98%, transparent 102%);
+  transform: rotate(-13deg);
+}
+.workbench-asset-progress.has-preview {
+  background: linear-gradient(0deg, rgb(15 16 33 / 85%), transparent 40%);
+}
+.workbench-asset-progress.has-preview::before { opacity: .55; }
+.workbench-asset-progress > span {
+  position: relative;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-shadow: 0 1px 3px rgb(10 11 20 / 65%);
+}
 @media (prefers-reduced-motion: no-preference) {
-  .workbench-asset-progress svg { animation: workbench-spin 1s linear infinite; }
+  .workbench-asset-progress::before {
+    animation: asset-generation-light 3.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes asset-generation-light {
+  from { transform: translate(-13%, -13%) rotate(-19deg); }
+  to { transform: translate(13%, 13%) rotate(-7deg); }
 }
 .workbench-asset-error {
   box-sizing: border-box;

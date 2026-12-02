@@ -2,7 +2,7 @@
 from utils.messages import localized_message
 # 生成视频分镜
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, Field, PositiveInt, ConfigDict, field_validator, model_validator
 from typing import Any, Literal, Optional
 from math import isclose
 from schemas._base import BaseResponse
@@ -351,6 +351,11 @@ class SceneGenerateCreate(BaseModel):
     chapter_id: int = Field(..., description="所属章节")
 
 # --- 输入 Schema (In-bound) ---
+
+class SceneArchiveChange(BaseModel):
+    scene_ids: list[PositiveInt] = Field(min_length=1)
+    action: Literal['archive', 'restore']
+
 
 class SceneCreate(SceneFullProperties):
     """创建请求：chapter_id 必填"""

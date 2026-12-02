@@ -682,6 +682,7 @@
     "基准价由后台提供，DeepSeek 固定使用高峰价；填入基准价不改变收费倍率。": "Base prices come from the server. DeepSeek uses peak prices. Applying base prices keeps your billing multiplier.",
     "收费倍率（1=原价，0.9=9折，大于 1=加价倍数）": "Billing multiplier (1 = base price, 0.9 = 10% off, above 1 = markup)",
     "收费倍率": "Billing multiplier",
+    "请输入大于 0 的收费倍率，例如 1.2。": "Enter a billing multiplier greater than zero, such as 1.2.",
     "系统中文黑体": "Default Chinese sans",
     "字幕字体加载失败，请稍后重试": "The caption font could not be loaded. Please try again.",
     "正在加载字幕字体…": "Loading subtitle font…",

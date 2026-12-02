@@ -911,6 +911,7 @@
   "视频接口未返回任务 ID": "The video API did not return a task ID",
   "视频接口返回了无效任务状态": "The video API returned an invalid task status",
   "视频任务已完成但未返回成片地址": "The video task completed without a result URL",
+  "CAT API 返回生成失败，费用待核对。请求号：{p0}": "CAT API reported a failed generation. The charge is under review. Request ID: {p0}",
   "视频生成失败，请检查生成内容或联系管理员": "Video generation failed. Check the content or contact an administrator.",
   "参考素材上传失败，请检查对象存储配置": "Reference media upload failed. Check the object storage configuration.",
   "按当前参数估算，最终按实际用量结算。": "Estimated from the current settings; settled using actual usage.",

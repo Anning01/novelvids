@@ -4,6 +4,7 @@ import { unref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import type { Asset, ImageGenerationModel } from '@/types'
 import { api } from '@/api'
+import { useAuthStore } from '@/features/auth/authStore'
 import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { createWorkbenchPromptActionRegistry, workbenchPromptActionRegistryKey } from '../prompt/promptActionRegistry'
 import { useWorkbenchStore } from '../store/workbenchStore'
@@ -42,6 +43,25 @@ it('uses one available model for parameters, price and generation after reloadin
     parameters!.updateModelValue({ aspectRatio: '9:16', clarity: '2K', outputFormat: 'jpeg', generationCount: 1 })
     await flushPromises()
     expect(unref(action.cost)).toBeCloseTo(.33)
+    const fresh = useWorkbenchStore(createPinia())
+    fresh.imageModelOptions = [{ ...model, config_id: 10 }, model]
+    const create = vi.spyOn(api, 'createAsset').mockResolvedValue({ code: 0, message: '', data: asset })
+    await fresh.addEmptyAsset()
+    expect(create.mock.lastCall?.[0].metadata).toMatchObject({
+      model_config_id: 2, clarity: '2K', aspect_ratio: '9:16', output_format: 'jpeg',
+    })
+    expect(create.mock.lastCall?.[0].metadata).not.toHaveProperty('generation_reference_images')
+
+    fresh.imageModelOptions = [{ ...model, config_id: 10, capabilities: {
+      ...model.capabilities, clarities: ['1K'], output_formats: ['png'],
+    } }]
+    await fresh.addEmptyAsset()
+    expect(create.mock.lastCall?.[0].metadata).toMatchObject({
+      model_config_id: 10, clarity: '1K', aspect_ratio: '9:16', output_format: 'png',
+    })
+    useAuthStore().activeTeamId = 12
+    await fresh.addEmptyAsset()
+    expect(create.mock.lastCall?.[0].metadata).not.toHaveProperty('model_config_id')
     await action.run()
     expect(save).toHaveBeenCalledWith(9, expect.objectContaining({ metadata: expect.objectContaining(
       { model_config_id: 2, aspect_ratio: '9:16', clarity: '2K', output_format: 'jpeg' }) }))

@@ -1,5 +1,5 @@
 import { modelDuration } from '@/shared/videoDuration'
-import type { Scene, VideoGenerationCapabilities } from '@/types'
+import type { Scene, VideoGenerationCapabilities, VideoGenerationModel } from '@/types'
 
 export const SHOT_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'] as const
 export const SHOT_RESOLUTIONS = ['480p', '720p', '1080p', '4k'] as const
@@ -15,8 +15,8 @@ export interface ShotProjectDefaults {
 
 export interface ShotWorkbenchConfig {
   duration: number
-  aspectRatio: ShotAspectRatio
-  resolution: ShotResolution
+  aspectRatio: string
+  resolution: string
   outputFormat: string
   generateAudio: boolean
   useLastFrame: boolean
@@ -48,16 +48,25 @@ function referenceModes(value: unknown): Record<string, ShotReferenceMode> {
   )
 }
 
-export function normalizeShotConfig(scene: Scene, projectDefaults: ShotProjectDefaults): ShotWorkbenchConfig {
+export function normalizeShotConfig(
+  scene: Pick<Scene, 'duration' | 'metadata'>,
+  projectDefaults: { aspectRatio: string; resolution: string },
+  models: VideoGenerationModel[] = [],
+): ShotWorkbenchConfig {
   const workbench = recordValue(recordValue(scene.metadata).workbench)
   const rawDuration = scene.duration === undefined || scene.duration === null ? 6 : Number(scene.duration)
   const duration = Math.max(1, Math.min(30, Number.isFinite(rawDuration) ? rawDuration : 6))
-  const aspectRatio = SHOT_ASPECT_RATIOS.includes(workbench.aspectRatio as ShotAspectRatio)
-    ? workbench.aspectRatio as ShotAspectRatio
-    : SHOT_ASPECT_RATIOS.includes(projectDefaults.aspectRatio) ? projectDefaults.aspectRatio : '9:16'
-  const resolution = SHOT_RESOLUTIONS.includes(workbench.resolution as ShotResolution)
-    ? workbench.resolution as ShotResolution
-    : SHOT_RESOLUTIONS.includes(projectDefaults.resolution) ? projectDefaults.resolution : '720p'
+  const modelType = numberOrNull(workbench.modelType)
+  const caps = (models.find(model => model.config_id === modelType) ?? models[0])?.capabilities
+  const ratios: readonly string[] = caps?.aspect_ratios_by_mode?.[workbench.useLastFrame === true ? 'keyframes' : 'reference']
+    ?? caps?.aspect_ratios ?? SHOT_ASPECT_RATIOS
+  const resolutions: readonly string[] = caps?.resolutions ?? SHOT_RESOLUTIONS
+  const savedRatio = stringValue(workbench.aspectRatio)
+  const savedResolution = stringValue(workbench.resolution)
+  const aspectRatio = ratios.includes(savedRatio) ? savedRatio
+    : ratios.includes(projectDefaults.aspectRatio) ? projectDefaults.aspectRatio : caps?.default_aspect_ratio ?? '9:16'
+  const resolution = resolutions.includes(savedResolution) ? savedResolution
+    : resolutions.includes(projectDefaults.resolution) ? projectDefaults.resolution : caps?.default_resolution ?? '720p'
   return {
     duration,
     aspectRatio,
@@ -70,7 +79,7 @@ export function normalizeShotConfig(scene: Scene, projectDefaults: ShotProjectDe
     firstFrameUrl: stringValue(workbench.firstFrameUrl),
     lastFrameUrl: stringValue(workbench.lastFrameUrl),
     activeVideoId: numberOrNull(workbench.activeVideoId),
-    modelType: numberOrNull(workbench.modelType),
+    modelType,
   }
 }
 

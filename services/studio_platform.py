@@ -130,10 +130,11 @@ async def validate_model_activation(row: AiModelConfig) -> None:
     entry = next((entry for entry in catalog.data if entry.id == row.model), None)
     if entry and entry.video_capabilities is not None:
         try:
-            current = platform_video_capabilities(entry.video_capabilities).public_dict()
+            current = platform_video_capabilities(entry.video_capabilities)
+            saved = platform_video_capabilities((row.processing_options or {}).get("video_capabilities"))
         except ValueError:
             raise HTTPException(409, "平台视频能力无效，请重新同步目录") from None
-        if (row.processing_options or {}).get("video_capabilities") != current:
+        if saved != current:
             raise HTTPException(409, "平台视频能力已变更，请重新同步目录")
     elif entry and (row.processing_options or {}).get("video_capabilities"):
         raise HTTPException(409, "平台视频能力已变更，请重新同步目录")

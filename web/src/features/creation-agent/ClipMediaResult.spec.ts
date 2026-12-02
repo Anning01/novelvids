@@ -99,3 +99,10 @@ it('plays the original GIF and identifies an actual PNG fallback honestly', asyn
   expect(wrapper.findAll('dd').some(item => item.text()==='PNG')).toBe(true)
   wrapper.unmount()
 })
+
+it('shows a failed video receipt in review without showing its estimate as a charge', () => {
+  const wrapper = mount(ClipMediaResult, { props: { ...props, kind: 'video', status: 4,
+    estimatedCost: '1.25', records: [{ ...record, cost: 0, settlement_status: 'review' }] } })
+  expect(wrapper.get('.clip-media-result__cost').text()).toBe('费用待核对')
+  expect(wrapper.text()).toContain('1.25')
+})

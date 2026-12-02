@@ -771,13 +771,13 @@ async function autoArrange() {
   notice.success(tr('画布布局已自动整理'))
 }
 async function undoCanvasAction() {
-  if (!store.undo()) return
+  if (!await store.undo()) return
   await nextTick()
   await setViewport(store.viewport)
   saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
 }
 async function redoCanvasAction() {
-  if (!store.redo()) return
+  if (!await store.redo()) return
   await nextTick()
   await setViewport(store.viewport)
   saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
@@ -810,7 +810,7 @@ async function runSelected() {
       if (node?.kind === 'asset') await store.generateAsset(node.id, typeof node.data.variant_id === 'number' ? node.data.variant_id : undefined)
       if (node?.kind === 'shot') {
         const scene = node.data.scene as import('@/types').Scene
-        const config = normalizeShotConfig(scene, projectDefaults.value)
+        const config = normalizeShotConfig(scene, projectDefaults.value, store.videoModelOptions)
         const modelType = Number(config.modelType ?? store.modelOptions[0]?.value)
         if (!Number.isFinite(modelType)) throw new Error(tr('当前没有可用的视频模型'))
         const model = store.videoModelOptions.find(item => item.config_id === modelType)
@@ -833,8 +833,11 @@ function handleKeydown(event: KeyboardEvent) {
     if (!event.repeat) createSection()
     return
   }
-  if (command && event.key.toLowerCase() === 'c') { event.preventDefault(); store.copySelection() }
-  if (command && event.key.toLowerCase() === 'v') { event.preventDefault(); store.paste() }
+  if (command && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c' && canCopy.value && !window.getSelection()?.toString()) { event.preventDefault(); store.copySelection() }
+  if (command && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'v' && store.clipboardNode) {
+    event.preventDefault()
+    if (!event.repeat) void store.paste()
+  }
   if (command && event.key.toLowerCase() === 'z') { event.preventDefault(); event.shiftKey ? void redoCanvasAction() : void undoCanvasAction() }
   if ((event.key === 'Delete' || event.key === 'Backspace') && hasDeletableSelection.value) {
     event.preventDefault()
