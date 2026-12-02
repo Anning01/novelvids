@@ -56,6 +56,28 @@ describe('workbenchPromptEditorPanel positioning', () => {
     anchor.remove();
   });
 
+  it('forwards normal focus exits but skips the blur caused by disabling the running action', async () => {
+    const busy = ref(false);
+    const registry = createWorkbenchPromptActionRegistry();
+    registry.register('asset-1', {
+      id: 'asset-image-generation', label: '生成资产图片', enabled: ref(true), busy,
+      run: () => { busy.value = true; },
+    });
+    const onFocusout = vi.fn();
+    const view = render(WorkbenchPromptEditorPanel, {
+      props: { open: true, nodeKey: 'asset-1', config, modelValue: '', materials: [], mentions: [], onFocusout },
+      global: { provide: { [workbenchPromptActionRegistryKey as symbol]: registry } },
+    });
+    const button = await view.findByRole('button', { name: '生成资产图片' });
+    await fireEvent.focusOut(button);
+    expect(onFocusout).toHaveBeenCalledTimes(1);
+    await fireEvent.click(button);
+    expect(button).toBeDisabled();
+    await fireEvent.focusOut(button);
+    expect(onFocusout).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
   it('renders registered node actions in the extensible bottom action bar', async () => {
     const registry = createWorkbenchPromptActionRegistry();
     const run = vi.fn();

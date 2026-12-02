@@ -183,7 +183,7 @@ const editingSyncedPricing = ref(false)
 const editedBillingUnit = ref<ModelPricing['billing_unit']>()
 const showApiKey = ref(false)
 const selectedCategoryId = ref<ModelCategoryId>('llm')
-const form = ref({ task_types: ['1'], name: '', base_url: '', api_key: '', model: '', api_protocol: 'openai_compatible' as ImageApiProtocol, image_model_type: '' as ImageModelType | '', video_model_type: '' as VideoGenerationModelType | '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, schema_in_prompt: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' })
+const form = ref({ task_types: ['1'], name: '', base_url: '', api_key: '', model: '', api_protocol: 'openai_compatible', image_model_type: '' as ImageModelType | '', video_model_type: '' as VideoGenerationModelType | '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, schema_in_prompt: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' })
 const outputMode = computed({
   get: () => {
     if (!form.value.supports_strict_output) return 'text'
@@ -255,7 +255,7 @@ function applyTextPricingPreset() {
 const tierPrices = ref<Record<string, number>>({})
 const inputImagePricing = ref({ first_free: 1, price_per_image: 0 })
 const videoRefPrices = ref<Record<string, number>>({})
-const discountPricing = ref({ discount: 1, description: '' })
+const discountPricing = ref({ discount: '1', description: '' })
 const pixelTierLabels: Record<string, string> = {
   low: '不超过 261 万像素', high_capped: '超过 261 万至 463 万像素',
   single_low: '单图 · 不超过 261 万像素', single_high: '单图 · 超过 261 万像素',
@@ -318,7 +318,7 @@ function taskLabel(value: number) {
   return tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解') }, get 2() { return tr('参考图生成') }, get 3() { return tr('分镜规划') }, get 4() { return tr('视频生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') } }[value] ?? tr('任务 {p0}', { p0: value }))
 }
 
-function protocolLabel(value: ImageApiProtocol) {
+function protocolLabel(value: string) {
   if (value === 'novelvids') return tr('猫影开放平台')
   if (value === 'volcengine_mediakit') return 'AI MediaKit'
   if (value === 'guangying') return tr('光影')
@@ -404,7 +404,7 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
     enhancementPricing.value = (preset.pricing.tiers || []).map(tier => ({ ...tier }))
     processingOptions.value = { ...preset.processing_options }
   }
-  discountPricing.value = { discount: 1, description: '' }
+  discountPricing.value = { discount: '1', description: '' }
   editingConfigId.value = null
   showApiKey.value = false
   showCreate.value = true
@@ -454,7 +454,7 @@ function openEdit(item: AiModelConfig) {
   enhancementPricing.value = (item.pricing?.tiers || []).map(tier => ({ ...tier }))
   processingOptions.value = { ...(item.processing_options || {}) }
   discountPricing.value = {
-    discount: item.pricing?.discount ?? 1,
+    discount: String(item.pricing?.discount ?? 1),
     description: item.pricing?.discount_description ?? '',
   }
   showCreate.value = true
@@ -469,7 +469,7 @@ async function importPlatformImageTariff() {
     editedBillingUnit.value = data.billing_unit
     tierPrices.value = { ...data.prices }
     inputImagePricing.value = data.input_image ?? { first_free: 0, price_per_image: 0 }
-    discountPricing.value = { discount: data.discount ?? 1, description: data.discount_description ?? '' }
+    discountPricing.value = { discount: String(data.discount ?? 1), description: data.discount_description ?? '' }
   } catch (error) {
     notice.error((error as Error).message)
   }
@@ -543,6 +543,13 @@ async function saveConfig() {
     notice.error(tr('请填写有效的音色设计每秒价格'))
     return
   }
+  const multiplierText = discountPricing.value.discount.trim().normalize('NFKC').replace(/。/g, '.')
+  const multiplier = Number(multiplierText)
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(multiplierText) || !Number.isFinite(multiplier) || multiplier <= 0) {
+    notice.error(tr('请输入大于 0 的收费倍率，例如 1.2。'))
+    modelDialog.value?.querySelector<HTMLInputElement>('[name="billing-multiplier"]')?.focus()
+    return
+  }
   creating.value = true
   try {
     const taskTypes = form.value.task_types.map(Number)
@@ -595,7 +602,7 @@ async function saveConfig() {
         }
       }
     }
-    pricing.discount = Number(discountPricing.value.discount) || 1
+    pricing.discount = multiplier
     const discountDescription = discountPricing.value.description.trim()
     if (discountDescription) pricing.discount_description = discountDescription
     const payload = {
@@ -1070,7 +1077,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
         <section class="pricing-editor">
           <span class="pricing-title">{{ tr('收费倍率（1=原价，0.9=9折，大于 1=加价倍数）') }}</span>
           <div class="pricing-grid">
-            <label><span>{{ tr('收费倍率') }}</span><input v-model.number="discountPricing.discount" type="number" min="0.01" step="0.01" required /></label>
+            <label><span>{{ tr('收费倍率') }}</span><input v-model="discountPricing.discount" name="billing-multiplier" type="text" inputmode="decimal" required /></label>
             <label><span>{{ tr('折扣描述（可选）') }}</span><input v-model="discountPricing.description" type="text" :placeholder="tr('例如：限时9折')" /></label>
           </div>
         </section>

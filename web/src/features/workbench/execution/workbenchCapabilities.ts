@@ -33,6 +33,8 @@ export function selectedRunState(
     const capabilityKey = typeof node.data.capability_key === 'string' ? node.data.capability_key : ''
     if (node.kind === 'asset') {
       if (!capabilities.generate_asset) return { enabled: false, get label() { return tr('运行所选配置') }, get reason() { return tr('当前服务不支持资产生成') }, runnableKeys }
+      const command = commands?.get(node.key)
+      if (command && !command.enabled.value) return { enabled: false, get label() { return tr('运行所选配置') }, get reason() { return tr('当前资产暂时无法生成图片') }, runnableKeys }
       if (!node.data.asset) return { enabled: false, get label() { return tr('运行所选配置') }, reason: tr('{p0}缺少资产配置', { p0: node.title }), runnableKeys }
     } else if (node.kind === 'shot') {
       if (!capabilities.generate_video) return { enabled: false, get label() { return tr('运行所选配置') }, get reason() { return tr('当前服务不支持视频生成') }, runnableKeys }

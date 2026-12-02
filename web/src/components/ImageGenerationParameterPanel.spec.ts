@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { expect, it } from 'vitest'
 import ImageGenerationParameterPanel from './ImageGenerationParameterPanel.vue'
@@ -149,4 +149,28 @@ it('carries the workflow theme into the teleported image parameter panel', async
   expect(panelStyle).toContain('color-scheme: dark')
   wrapper.unmount()
   surface.remove()
+})
+
+it('dismisses on a press in the surrounding editor even when it stops pointer events', async () => {
+  const editor = document.createElement('section')
+  const prompt = document.createElement('textarea')
+  editor.append(prompt)
+  document.body.append(editor)
+  editor.addEventListener('pointerdown', event => event.stopPropagation())
+  const wrapper = mount(ImageGenerationParameterPanel, {
+    attachTo: editor, props: { modelValue: { clarity: '1K', aspectRatio: '1:1', outputFormat: 'png', generationCount: 1 }, capabilities: gptCapabilities },
+  })
+  try {
+    const trigger = wrapper.get('button')
+    await trigger.trigger('click')
+    const panel = document.querySelector('.image-parameters__panel')!
+    panel.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    expect(trigger.attributes('aria-expanded')).toBe('true')
+    prompt.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushPromises()
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+  } finally {
+    wrapper.unmount()
+    editor.remove()
+  }
 })

@@ -30,6 +30,7 @@ import {
   type ShotProjectDefaults,
   type ShotWorkbenchConfig,
 } from '../config/shotConfig'
+import { rememberVideoSettings } from '../config/generationPreferences'
 import { registerWorkbenchPromptAction } from '../prompt/promptActionRegistry'
 import { registerWorkbenchNodeRun } from '../run/nodeRunRegistry'
 import { promptEditorFromData, workbenchPromptEditorKey } from '../prompt/promptEditor'
@@ -53,7 +54,7 @@ const projectDefaults = computed<ShotProjectDefaults>(() => (
 ) || { aspectRatio: '9:16', resolution: '720p' })
 const description = ref('')
 const prompt = ref('')
-const config = ref<ShotWorkbenchConfig>(normalizeShotConfig(scene.value, projectDefaults.value))
+const config = ref<ShotWorkbenchConfig>(normalizeShotConfig(scene.value, projectDefaults.value, videoModels.value))
 const saving = ref(false)
 const optimizing = ref(false)
 let optimization: AbortController | undefined
@@ -79,7 +80,7 @@ watch([scene, projectDefaults], ([value, defaults], [previous]) => {
   const preserveInput = previous?.id === value.id && previous.prompt === value.prompt &&
     previous.metadata?.video_prompt_model === value.metadata?.video_prompt_model
   description.value = value.description || ''
-  const next = normalizeShotConfig(value, defaults)
+  const next = normalizeShotConfig(value, defaults, videoModels.value)
   if (!videoModels.value.some(item => item.config_id === next.modelType)) next.modelType = videoModels.value[0]?.config_id || null
   config.value = next
   if (!preserveInput) prompt.value = renderPrompt(value.prompt || '', activePromptModel.value, value)
@@ -390,6 +391,7 @@ async function addLibraryReferences(items: VideoResource[]) {
 
 async function generate() {
   if (!canGenerate.value || config.value.modelType === null) return
+  rememberVideoSettings(config.value, selectedModel.value?.capabilities)
   await save()
   await store.generateVideo(
     scene.value.id,
@@ -427,6 +429,7 @@ registerWorkbenchPromptAction(props.id, {
         if (!Number.isFinite(modelType) || config.value.modelType === modelType) return
         optimization?.abort()
         config.value.modelType = modelType
+        rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         if (activePromptModel.value && activePromptModel.value !== selectedModel.value?.model_type && genericPrompt(scene.value)) {
           void restoreGeneric().catch(error => notice.error(error.message))
         }
@@ -453,13 +456,19 @@ registerWorkbenchPromptAction(props.id, {
       events: {
         'update:duration': (value) => {
           const duration = Number(value)
-          if (Number.isFinite(duration)) config.value.duration = duration
+          if (!Number.isFinite(duration)) return
+          config.value.duration = duration
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
         'update:aspectRatio': (value) => {
-          if (typeof value === 'string') config.value.aspectRatio = value as ShotWorkbenchConfig['aspectRatio']
+          if (typeof value !== 'string') return
+          config.value.aspectRatio = value
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
         'update:resolution': (value) => {
-          if (typeof value === 'string') config.value.resolution = value as ShotWorkbenchConfig['resolution']
+          if (typeof value !== 'string') return
+          config.value.resolution = value
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
       },
     },

@@ -5,6 +5,7 @@ from httpx import AsyncClient
 from models.novel import Novel
 from models.chapter import Chapter
 from models.scene import Scene
+from models.video import Video
 from models.asset import Asset
 from models.ai_task import AiTask
 from models.config import AiModelConfig
@@ -466,3 +467,29 @@ async def test_generate_freezes_blocking_map_option_without_starting_models(clie
         conflict = (await client.post('/api/scene/generate/', json={
             'chapter_id': chapter.id, 'generate_blocking_maps': not (enabled is True)})).json()
     assert conflict['code'] == 409
+
+
+@pytest.mark.asyncio
+async def test_canvas_archive_history_preserves_scene_order_videos_and_atomicity(client: AsyncClient):
+    novel = await Novel.create(name="画布撤销", author="test")
+    chapter = await Chapter.create(novel=novel, number=1, name="第一集", content="")
+    scenes = [await Scene.create(chapter=chapter, sequence=i, prompt=f"提示词{i}", duration=6) for i in range(1, 5)]
+    first, second, third, fourth = scenes
+    video = await Video.create(scene=second, model_type=1, status=TaskStatusEnum.completed.value, url="/media/result.mp4")
+    asset = await Asset.create(novel=novel, asset_type=1, canonical_name="角色")
+    await second.assets.add(asset)
+    route = f"/api/scene/chapter/{chapter.id}/archive-history"
+    ids = [second.id, third.id]
+    archived = (await client.post(route, json={"scene_ids": ids, "action": "archive"})).json()
+    assert [row["id"] for row in archived["data"]] == [first.id, fourth.id]
+    restored = (await client.post(route, json={"scene_ids": ids, "action": "restore"})).json()
+    assert [(row["id"], row["sequence"]) for row in restored["data"]] == [(s.id, n) for n, s in enumerate(scenes, 1)]
+    assert restored["data"][1]["prompt"] == "提示词2"
+    assert [a["id"] for a in restored["data"][1]["assets"]] == [asset.id]
+    result = await Video.get(id=video.id)
+    assert result.scene_id == second.id and result.url == "/media/result.mp4"
+    # The third scene would be archived first; an active video on the second must roll back both.
+    await Video.filter(id=video.id).update(status=TaskStatusEnum.running.value)
+    rejected = (await client.post(route, json={"scene_ids": ids, "action": "archive"})).json()
+    assert rejected["code"] == 409
+    assert await Scene.filter(chapter=chapter).order_by("sequence").values_list("id", flat=True) == [s.id for s in scenes]

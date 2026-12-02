@@ -4,6 +4,7 @@ import { tr } from '@/i18n'
 import type { Component } from 'vue'
 
 defineProps<{
+  generating?: boolean
   icon: Component
   previewLabel?: string
   previewUrl?: string
@@ -16,13 +17,14 @@ defineProps<{
   <div
     class="workbench-asset-default-image"
     role="img"
+    :aria-hidden="generating && !previewUrl ? true : undefined"
     :aria-label="previewUrl ? tr('{p0}{p1}预览', { p0: title, p1: previewLabel || '参考图片' }) : tr('{p0}默认图片', { p0: title })"
   >
     <template v-if="previewUrl">
       <img class="workbench-asset-default-image__preview-backdrop" :src="previewUrl" alt="" aria-hidden="true">
       <img class="workbench-asset-default-image__preview" :src="previewUrl" :alt="tr('{p0}{p1}', { p0: title, p1: previewLabel || '参考图片' })">
     </template>
-    <svg v-else viewBox="0 0 800 450" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <svg v-else-if="!generating" viewBox="0 0 800 450" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
         <linearGradient id="asset-default-surface" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stop-color="#26221f" />
@@ -47,7 +49,7 @@ defineProps<{
       <path d="M0 354c133-54 248-50 361 10 111 59 251 61 439-5" fill="none" stroke="#cbbbe4" stroke-opacity="0.1" stroke-width="2" />
       <path d="M0 374c139-46 263-38 373 24 112 62 254 59 427-16" fill="none" stroke="#d6cbc0" stroke-opacity="0.07" />
     </svg>
-    <div class="workbench-asset-default-image__identity">
+    <div v-if="!generating" class="workbench-asset-default-image__identity">
       <span>
         <component :is="icon" :size="22" aria-hidden="true" />
       </span>

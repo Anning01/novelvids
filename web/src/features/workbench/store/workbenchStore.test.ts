@@ -6,7 +6,7 @@ import { useWorkbenchStore } from './workbenchStore'
 
 vi.mock('@/api', async importOriginal => ({
   ...await importOriginal<typeof import('@/api')>(),
-  api: { createAsset: vi.fn(), createScene: vi.fn(), deleteAsset: vi.fn(), generateVideo: vi.fn(), mergeAssets: vi.fn(), queryVideo: vi.fn(), reuseAsset: vi.fn(), updateAsset: vi.fn(), updateChapter: vi.fn(), updateScene: vi.fn(), scene: vi.fn(), workbenchBootstrap: vi.fn() },
+  api: { changeSceneArchive: vi.fn(), archiveAsset: vi.fn(), restoreAsset: vi.fn(), createAsset: vi.fn(), createScene: vi.fn(), deleteAsset: vi.fn(), generateVideo: vi.fn(), mergeAssets: vi.fn(), queryVideo: vi.fn(), reuseAsset: vi.fn(), updateAsset: vi.fn(), updateChapter: vi.fn(), updateScene: vi.fn(), scene: vi.fn(), workbenchBootstrap: vi.fn() },
   sleep: vi.fn(),
 }))
 
@@ -146,6 +146,39 @@ it('deletes an explicit note key and restores selection through undo and redo', 
   expect(store.nodeByKey(first.key)).toBeUndefined()
 })
 
+it('undoes and redoes deleting video nodes with their layout, original video and reference edges', async () => {
+  store.chapter = { id: store.chapterId, novel_id: 9, number: 1, name: '本章', created_at: '', updated_at: '' }
+  const scenes = [1, 2, 3].map(id => ({ id, chapter_id: store.chapterId, sequence: id, prompt: '提示词 ' + id, created_at: '', updated_at: '' }))
+  store.scenes = scenes
+  store.videos = { 2: [{ id: 91, scene_id: 2, model_type: 1, url: '/result.mp4', status: TaskStatusEnum.COMPLETED, created_at: '', updated_at: '' }] }
+  store.rebuildGraph()
+  store.connectMediaNode('shot-1', 'shot-2')
+  const position = { x: 123, y: 456 }
+  store.updateNodeLayout('shot-2', position)
+  const note = store.addNote({ x: 600, y: 400 })
+  const group = store.addSection(['shot-2', note.key], { x: 80, y: 110 }, { width: 800, height: 600 }, '#70a98a')
+  store.selectNodes(['shot-2', 'shot-3', note.key])
+  vi.mocked(api.changeSceneArchive).mockImplementation(async (_, ids, action) => ({
+    code: 0, message: '', data: action === 'restore' ? scenes : scenes.filter(s => !ids.includes(s.id)),
+  }))
+  expect(await store.deleteSelection()).toBe(3)
+  expect(store.nodeByKey(note.key)).toBeUndefined()
+  expect(store.nodeByKey('shot-2')).toBeUndefined()
+  expect(store.nodeByKey('video-91')).toBeUndefined()
+  vi.mocked(api.changeSceneArchive).mockRejectedValueOnce(new Error('暂时无法恢复'))
+  expect(await store.undo()).toBe(false)
+  expect(await store.undo()).toBe(true)
+  expect(store.nodeByKey('shot-2')?.position).toEqual(position)
+  expect(store.nodeByKey('video-91')?.data.video).toMatchObject({ id: 91, url: '/result.mp4' })
+  expect(store.selectedNodeKeys).toEqual(['shot-2', 'shot-3', note.key])
+  expect(store.nodeByKey(group.key)?.data.node_keys).toEqual(['shot-2', note.key])
+  expect(store.edges.some(e => e.source === 'shot-1' && e.target === 'shot-2')).toBe(true)
+  expect(await store.redo()).toBe(true)
+  expect(store.scenes.map(s => s.id)).toEqual([1])
+  expect(store.nodeByKey(note.key)).toBeUndefined()
+  expect(store.mediaEdges.some(e => e.target === 'shot-2')).toBe(false)
+})
+
 it('copies and pastes a note with the copied content selected', async () => {
   vi.spyOn(Date, 'now')
     .mockReturnValueOnce(2001)
@@ -160,6 +193,54 @@ it('copies and pastes a note with the copied content selected', async () => {
   expect(notes).toHaveLength(2)
   expect(notes[1]?.data.content).toBe('复制内容')
   expect(store.selectedNodeKeys).toEqual([notes[1]!.key])
+})
+
+it('pastes one copied asset repeatedly as independent chapter assets with the original inputs', async () => {
+  store.chapter = { id: store.chapterId, novel_id: 9, number: 4, name: '本章', created_at: '', updated_at: '' }
+  const source = { id: 81, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '资产 9',
+    base_traits: '白衣青年', main_image: '/portrait.png', metadata: { model_config_id: 8 },
+    created_at: '', updated_at: '' }
+  store.assets = [source, { ...source, id: 80, canonical_name: '参考图' }]
+  store.rebuildGraph()
+  store.connectMediaNode('asset-80', 'asset-81')
+  store.updateNodeDraft('asset-81', { assetCopyDraft: { base_traits: '复制时的提示词' } })
+  store.selectNode('asset-81')
+  store.copySelection()
+  let nextId = 82
+  createAssetMock.mockImplementation(async data => ({
+    code: 0, message: '', data: { ...source, ...data, id: nextId++ },
+  }))
+  await Promise.all([store.paste(), store.paste()])
+  expect(createAssetMock).toHaveBeenCalledTimes(2)
+  expect(createAssetMock).toHaveBeenCalledWith(expect.objectContaining({
+    chapter_id: store.chapterId, novel_id: 9, canonical_name: '资产 9（副本）',
+    base_traits: '复制时的提示词', main_image: '/portrait.png', metadata: { model_config_id: 8 },
+  }), true)
+  expect(store.assets[0]?.base_traits).toBe('白衣青年')
+  expect(store.assets.map(a => a.id)).toEqual([81, 80, 82, 83])
+  expect(store.nodeByKey('asset-82')?.position).not.toEqual(store.nodeByKey('asset-83')?.position)
+  expect(store.selectedNodeKeys).toEqual(['asset-83'])
+  for (const id of [82, 83]) expect(store.assetGenerationReferenceImages(id)).toEqual(['/portrait.png'])
+  expect(JSON.parse(localStorage.getItem(store.layoutKey())!).nodes['asset-83'].position)
+    .toEqual(store.nodeByKey('asset-83')?.position)
+  const copies = store.assets.slice(-2)
+  const lastPosition = { ...store.nodeByKey('asset-83')!.position }
+  vi.mocked(api.archiveAsset).mockRejectedValueOnce(new Error('资产正在生成')).mockResolvedValue({ code: 0, message: '', data: null })
+  vi.mocked(api.restoreAsset).mockImplementation(async id => ({ code: 0, message: '', data: copies.find(a => a.id === id)! }))
+  expect(await store.undo()).toBe(false)
+  expect(store.nodeByKey('asset-83')).toBeDefined()
+  expect(store.canRedo).toBe(false)
+  await Promise.all([store.undo(), store.undo()])
+  expect(vi.mocked(api.archiveAsset).mock.calls.map(([id]) => id)).toEqual([83, 83, 82])
+  expect(store.assets.map(a => a.id)).toEqual([81, 80])
+  expect(store.selectedNodeKeys).toEqual(['asset-81'])
+  expect(store.edges.filter(e => e.target === 'asset-81')).toHaveLength(1)
+  await Promise.all([store.redo(), store.redo()])
+  expect(store.assets.map(a => a.id)).toEqual([81, 80, 82, 83])
+  expect(store.nodeByKey('asset-83')?.position).toEqual(lastPosition)
+  expect(store.assetGenerationReferenceImages(83)).toEqual(['/portrait.png'])
+  expect(createAssetMock).toHaveBeenCalledTimes(2)
+
 })
 
 it('creates, positions, selects, and persists an empty asset', async () => {

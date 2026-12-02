@@ -10,8 +10,8 @@ describe('borderless media node spacing', () => {
     expect(css).toMatch(/\.workbench-node-frame__body\.workbench-node-frame__body--flush\s*\{[^}]*padding:\s*0;/s)
   })
 
-  it('does not reserve form spacing below borderless asset media', () => {
-    expect(css).toMatch(/:last-child:not\(\.workbench-asset-image-stage, \.workbench-asset-gallery, \.workbench-asset-default-image\)\s*\{[^}]*margin-bottom:\s*14px;/s)
+  it('does not reserve form spacing below borderless asset media or its generation overlay', () => {
+    expect(css).toMatch(/:last-child:not\(\.workbench-asset-image-stage, \.workbench-asset-gallery, \.workbench-asset-default-image, \.workbench-asset-progress\)\s*\{[^}]*margin-bottom:\s*14px;/s)
   })
 
   it('lets shot video media touch the borderless node on every side', () => {

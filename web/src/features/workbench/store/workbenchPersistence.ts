@@ -3,6 +3,8 @@ import type { NodeSize, Point, WorkbenchEdge, WorkbenchNode, WorkbenchViewport }
 export const WORKBENCH_LAYOUT_VERSION = 2 as const
 
 export interface SavedNodeLayout {
+  assetGenerationTaskId?: string
+  assetGenerationError?: string
   position: Point
   size: NodeSize | null
   zIndex: number

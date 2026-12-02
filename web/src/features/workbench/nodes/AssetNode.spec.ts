@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { unref } from 'vue'
 import type { Asset, AssetVariant, DigitalHuman } from '@/types'
-import { AssetTypeEnum } from '@/types'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { createWorkbenchPromptActionRegistry, workbenchPromptActionRegistryKey } from '../prompt/promptActionRegistry'
 import AssetNode from './AssetNode.vue'
@@ -442,7 +442,7 @@ it.each(['light', 'dark'])('keeps base and independent variant cards visible wit
   delete document.documentElement.dataset.appTheme
 })
 
-it('uses the latest full default visual for an asset without an image', () => {
+it('shows the full failure on the card in place of waiting, and keeps an existing image visible', async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
   const wrapper = mount(AssetNode, {
@@ -478,4 +478,21 @@ it('uses the latest full default visual for an asset without an image', () => {
   expect(wrapper.get('[role="img"]').attributes('aria-label')).toBe('中式室内默认图片')
   expect(wrapper.get<HTMLElement>('.workbench-asset-default-image').element.style.aspectRatio).toBe('16 / 9')
   expect(wrapper.text()).toContain('场景资产 · 等待生成图片')
+  const store = useWorkbenchStore()
+  store.assetGenerations['asset-3'] = { assetId: 3, taskId: 'task-3', status: TaskStatusEnum.QUEUED }
+  await flushPromises()
+  expect(wrapper.get('.workbench-asset-progress').text()).toBe('排队中')
+  expect(wrapper.text()).not.toContain('等待生成图片')
+  store.assetGenerations['asset-3'].status = TaskStatusEnum.PROCESSING
+  await flushPromises()
+  expect(wrapper.get('.workbench-asset-progress').text()).toBe('图片生成中')
+  delete store.assetGenerations['asset-3']
+  const message = '请求失败，参考图片无法读取。\n' + '详细原因'.repeat(100)
+  store.assetGenerationErrors = { 'asset-3': message }
+  await flushPromises()
+  expect(wrapper.get('.workbench-asset-error__message').element.textContent).toBe(message)
+  expect(wrapper.text()).not.toContain('等待生成图片')
+  await wrapper.setProps({ data: { ...wrapper.props('data'), asset: { ...wrapper.props('data').asset, main_image: '/existing.png' } } })
+  expect(wrapper.get('.workbench-uploaded-image-preview').attributes('src')).toBe('/existing.png')
+  expect(wrapper.text()).toContain('资产图片生成失败')
 })

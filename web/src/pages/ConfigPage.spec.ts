@@ -452,6 +452,35 @@ describe('ConfigPage 平台配置仅超管可见', () => {
     delete document.documentElement.dataset.theme
   })
 
+  it.each([['1.125', 1.125], ['１。２５', 1.25], ['0.005', 0.005]] as const)(
+    '按输入的小数倍率保存 %s，并拒绝无效倍率', async (input, expected) => {
+      baseMocks()
+      vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
+      const save = vi.spyOn(api, 'createConfig').mockResolvedValue({ data: {} } as never)
+      const wrapper = mountPage(createPinia())
+      try {
+        await flushPromises()
+        await wrapper.get('.model-config-section button').trigger('click')
+        const multiplier = wrapper.get<HTMLInputElement>('input[name="billing-multiplier"]')
+        const form = wrapper.get('form.model-modal')
+        for (const invalid of ['', '0', '-1', '1..2', '0x10', '1e999']) {
+          await multiplier.setValue(invalid)
+          await form.trigger('submit')
+          expect(save).not.toHaveBeenCalled()
+        }
+        await multiplier.setValue('1.')
+        expect(multiplier.element.value).toBe('1.')
+        await multiplier.setValue(input)
+        await form.trigger('submit')
+        expect(save).toHaveBeenCalledWith(expect.objectContaining({
+          pricing: expect.objectContaining({ discount: expected }),
+        }))
+      } finally {
+        wrapper.unmount()
+      }
+    },
+  )
+
   it.each(['', '0', '0.001'])('任意文本模型保存可选缓存价 %s 并显示失败/加载反馈', async (value) => {
     baseMocks()
     vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [], pagination: { total: 0, page: 1, page_size: 100, pages: 0 } } } as never)

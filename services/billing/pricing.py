@@ -165,10 +165,10 @@ def compute_video_cost(
         output_cost = _as_decimal(output_prices[resolution]) * _as_decimal(seconds)
         input_video_cost = Decimal("0")
         if has_video_reference and resolution in reference_prices:
-            input_video_cost = (
-                _as_decimal(reference_prices[resolution])
-                * _as_decimal(input_video_seconds)
-            )
+            reference_seconds = _as_decimal(input_video_seconds)
+            if pricing.get("reference_video_rounding") == "nearest_second":
+                reference_seconds = reference_seconds.to_integral_value(rounding=ROUND_HALF_UP)
+            input_video_cost = _as_decimal(reference_prices[resolution]) * reference_seconds
         return _money((output_cost + input_video_cost) * _discount(pricing) + image_cost)
 
     prices = reference_prices if has_video_reference else output_prices

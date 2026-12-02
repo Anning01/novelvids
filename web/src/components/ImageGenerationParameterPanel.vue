@@ -132,13 +132,13 @@ function closeFromOutside(event: PointerEvent) {
 }
 
 onMounted(() => {
-  window.addEventListener('pointerdown', closeFromOutside)
+  window.addEventListener('pointerdown', closeFromOutside, true)
   window.addEventListener('resize', updatePlacement)
   window.addEventListener('scroll', updatePlacement, true)
 })
 onUnmounted(() => {
   close()
-  window.removeEventListener('pointerdown', closeFromOutside)
+  window.removeEventListener('pointerdown', closeFromOutside, true)
   window.removeEventListener('resize', updatePlacement)
   window.removeEventListener('scroll', updatePlacement, true)
 })

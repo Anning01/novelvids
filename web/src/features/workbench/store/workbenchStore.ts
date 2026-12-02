@@ -14,17 +14,27 @@ import { disambiguateMaterialMentionNames } from '../components/materialMentionT
 import type { VideoReferenceMedia } from '@/types'
 import { notice } from '@/shared/notice'
 import { confirmAssetDeletion } from '@/shared/confirmCreativeDeletion'
-import type { AiTask, Asset, AssetVariant, AudioReference, Chapter, DigitalHuman, EnumItem, ImageGenerationModel, Scene, Video, VideoGenerationModel, WorkbenchBootstrap, WorkbenchProjectConfig, WorkbenchRemakeSource, WorkbenchRemakeTask } from '@/types'
+import type { AiTask, Asset, AssetActiveGeneration, AssetVariant, AudioReference, Chapter, DigitalHuman, EnumItem, ImageGenerationModel, Scene, Video, VideoGenerationModel, WorkbenchBootstrap, WorkbenchProjectConfig, WorkbenchRemakeSource, WorkbenchRemakeTask } from '@/types'
 import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import type { ImageAnnotation, NodeSize, Point, UploadedMediaData, WorkbenchEdge, WorkbenchNode, WorkbenchViewport } from '../types/workbenchTypes'
 import { sceneAssetIds } from '../graph/sceneAssets'
 import { activeVideoForScene, isTerminalVideo, sceneHasRunningVideo, sceneWithActiveVideo } from '../graph/videoVersions'
-import { assetImageMediaMetadata, assetSelectedImageCandidates, assetForWorkbenchNode, assetNodeKey, assetTypeLabel, DEFAULT_ASSET_ASPECT_RATIO, isReusableAssetPlaceholder, patchAssetImageMediaMetadata, REUSABLE_ASSET_PLACEHOLDER_KEY } from '../config/assetConfig'
+import { assetImageMediaMetadata, assetSelectedImageCandidates, assetForWorkbenchNode, assetNodeKey, assetTypeLabel, isReusableAssetPlaceholder, patchAssetImageMediaMetadata, REUSABLE_ASSET_PLACEHOLDER_KEY } from '../config/assetConfig'
+import { newImageSettings, newVideoSettings } from '../config/generationPreferences'
 import { normalizeWatermarkConfig, type WatermarkConfig } from '../config/watermarkConfig'
 import { moveOrder, normalizeComposerConfig, orderedComposerInputs, type ComposerConfig, type ComposerMoveDirection } from '../config/composerConfig'
 import { nodeCapabilities } from '../config/nodeCapabilities'
 import { isAbortError, pollUntilTerminal, WorkbenchLoadEpoch } from '../execution/workbenchAsync'
-import { isManualNodeKind, parseWorkbenchState, serializeWorkbenchState, WORKBENCH_LAYOUT_VERSION } from './workbenchPersistence'
+import { isManualNodeKind, parseWorkbenchState, type SavedNodeLayout, serializeWorkbenchState, WORKBENCH_LAYOUT_VERSION } from './workbenchPersistence'
+
+type AssetTask = Pick<AiTask, 'id' | 'error_message'> & { status?: TaskStatusEnum }
+interface AssetGeneration {
+  assetId: number
+  taskId?: string
+  status?: TaskStatusEnum
+}
+
+type CopiedNode = WorkbenchNode & { inputs: WorkbenchEdge[] }
 
 interface HistorySnapshot {
   nodes: Record<string, { position: Point; size: NodeSize | null; zIndex: number; ui: Record<string, unknown> }>
@@ -34,6 +44,21 @@ interface HistorySnapshot {
   selectedEdgeKeys: string[]
   viewport: WorkbenchViewport
 }
+interface PastedAssetHistory {
+  pastedAssetId: number
+  previousSelection: string[]
+  previousEdgeSelection: string[]
+  archivedLayout?: Pick<HistorySnapshot, 'nodes' | 'manualEdges'>
+}
+interface DeletedShotsHistory {
+  deletedSceneIds: number[]
+  removedKeys: string[]
+  hiddenKeys: string[]
+  layout: HistorySnapshot
+}
+type HistoryEntry = HistorySnapshot | PastedAssetHistory | DeletedShotsHistory
+type HistoryDirection = 'undo' | 'redo'
+
 const terminal = new Set([TaskStatusEnum.COMPLETED, TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED])
 const uploadedMediaKinds = new Set<WorkbenchNode['kind']>(['image_media', 'video_media', 'audio_media'])
 const defaultProjectConfig = (): WorkbenchProjectConfig => ({ workflow_kind: 'script', aspect_ratio: '9:16', resolution: '720p', style_key: null, custom_style_prompt: null })
@@ -79,6 +104,12 @@ function placeNewMediaNodes(nodes: WorkbenchNode[], existingKeys: Set<string>) {
   }
 }
 
+function nextMediaEdgeStamp(edges: WorkbenchEdge[]) {
+  let stamp = Date.now()
+  while (edges.some(item => item.key === `media-edge-${stamp}`)) stamp++
+  return stamp
+}
+
 function node(id: number, key: string, kind: WorkbenchNode['kind'], title: string, position: Point, data: Record<string, unknown>): WorkbenchNode {
   const timestamp = now()
   return { id, key, kind, backendKind: kind, title, position, size: null, zIndex: 1, activeVersionId: null, status: 'ready', data, createdAt: timestamp, updatedAt: timestamp }
@@ -107,11 +138,13 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     edges: [] as WorkbenchEdge[],
     selectedNodeKeys: [] as string[],
     selectedEdgeKeys: [] as string[],
-    clipboardNode: null as WorkbenchNode | null,
-    history: [] as HistorySnapshot[],
-    future: [] as HistorySnapshot[],
+    clipboardNode: null as CopiedNode | null,
+    history: [] as HistoryEntry[],
+    future: [] as HistoryEntry[],
+    pendingHistory: null as Promise<boolean> | null,
     busySceneIds: [] as number[],
-    busyAssetIds: [] as number[],
+    assetGenerations: {} as Record<string, AssetGeneration>,
+    assetGenerationErrors: {} as Record<string, string>,
     busyComposerKeys: [] as string[],
     manualNodes: [] as WorkbenchNode[],
     mediaEdges: [] as WorkbenchEdge[],
@@ -123,6 +156,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     pollingRemakeTaskId: null as string | null,
   }),
   getters: {
+    busyAssetIds: state => Object.values(state.assetGenerations).map(item => item.assetId),
     nodesByKey: state => new Map(state.nodes.map(item => [item.key, item])),
     canUndo: state => state.history.length > 0,
     canRedo: state => state.future.length > 0,
@@ -143,7 +177,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.pendingControllers = []
       this.pollingVideoIds = []
       this.pollingRemakeTaskId = null
-      this.busyAssetIds = []
+      this.assetGenerations = {}
       this.busySceneIds = []
       this.busyComposerKeys = []
       this.loading = false
@@ -187,23 +221,151 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.viewport = { ...snapshot.viewport }
       this.persistLayout()
     },
+    recordHistory(entry: HistoryEntry) {
+      this.future = []
+      this.history.push(entry)
+      if (this.history.length > 60) this.history.shift()
+    },
     checkpoint() {
       const snapshot = this.capture()
       const previous = this.history.at(-1)
-      this.future = []
-      if (previous && JSON.stringify(previous) === JSON.stringify(snapshot)) return
-      this.history.push(snapshot)
-      if (this.history.length > 60) this.history.shift()
+      if (previous && JSON.stringify(previous) === JSON.stringify(snapshot)) { this.future = []; return }
+      this.recordHistory(snapshot)
     },
-    undo() { const previous = this.history.at(-1); if (!previous) return false; const current = this.capture(); this.restore(previous); this.history.pop(); this.future.push(current); return true },
-    redo() { const next = this.future.at(-1); if (!next) return false; const current = this.capture(); this.restore(next); this.future.pop(); this.history.push(current); return true },
+    queueHistoryAction(action: () => boolean | Promise<boolean>): Promise<boolean> {
+      const epoch = this.loadEpoch.snapshot()
+      const start = () => this.loadEpoch.isCurrent(epoch) ? action() : false
+      const work = (this.pendingHistory ?? Promise.resolve()).then(start).catch(error => {
+        if (this.loadEpoch.isCurrent(epoch)) notice.error(error instanceof Error ? error.message : tr('操作失败'))
+        return false
+      }).finally(() => {
+        if (this.pendingHistory === work) this.pendingHistory = null
+      })
+      this.pendingHistory = markRaw(work)
+      return work
+    },
+    undo() { return this.travelHistory('undo') },
+    redo() { return this.travelHistory('redo') },
+    travelHistory(direction: HistoryDirection): boolean | Promise<boolean> {
+      const from = direction === 'undo' ? 'history' : 'future'
+      const to = direction === 'undo' ? 'future' : 'history'
+      const move = () => {
+        const entry = this[from].at(-1)
+        if (!entry) return false
+        if ('deletedSceneIds' in entry) return this.replayDeletedShots(direction, entry)
+        if ('pastedAssetId' in entry) return this.replayPastedAsset(direction, entry)
+        const current = this.capture()
+        this.restore(entry)
+        this[from].pop()
+        this[to].push(current)
+        return true
+      }
+      const entry = this[from].at(-1)
+      return this.pendingHistory || (entry && ('pastedAssetId' in entry || 'deletedSceneIds' in entry)) ? this.queueHistoryAction(move) : move()
+    },
+    async replayPastedAsset(direction: HistoryDirection, entry: PastedAssetHistory) {
+      const epoch = this.loadEpoch.snapshot()
+      const id = entry.pastedAssetId
+      const key = assetNodeKey(id)
+      const belongs = (nodeKey: string) => nodeKey === key || nodeKey.startsWith(key + '-variant-')
+      const touches = (edge: WorkbenchEdge) => belongs(edge.source) || belongs(edge.target)
+      const undoing = direction === 'undo'
+      if (undoing) {
+        await api.archiveAsset(id)
+        if (!this.loadEpoch.isCurrent(epoch)) return false
+        const layout = this.capture()
+        entry.archivedLayout = {
+          nodes: Object.fromEntries(Object.entries(layout.nodes).filter(([key]) => belongs(key))),
+          manualEdges: layout.manualEdges.filter(touches),
+        }
+        this.assets = this.assets.filter(asset => asset.id !== id)
+        this.mediaEdges = this.mediaEdges.filter(edge => !touches(edge))
+        this.rebuildGraph()
+        this.selectedNodeKeys = entry.previousSelection.filter(k => this.nodesByKey.has(k))
+        this.selectedEdgeKeys = entry.previousEdgeSelection.filter(k => this.edges.some(edge => edge.key === k))
+      } else {
+        const layout = entry.archivedLayout!
+        const restored = (await api.restoreAsset(id)).data
+        if (!this.loadEpoch.isCurrent(epoch)) return false
+        this.assets = [...this.assets.filter(asset => asset.id !== id), restored]
+        this.rebuildGraph()
+        for (const node of this.nodes) {
+          const saved = layout.nodes[node.key]
+          if (!belongs(node.key) || !saved) continue
+          node.position = saved.position; node.size = saved.size; node.zIndex = saved.zIndex
+          node.data.ui = { ...saved.ui }
+        }
+        for (const edge of layout.manualEdges) {
+          if (!this.nodesByKey.has(edge.source) || !this.nodesByKey.has(edge.target)) continue
+          this.mediaEdges.push(edge)
+          this.edges.push(edge)
+        }
+        this.selectNode(key)
+      }
+      this.finishRemoteHistory(direction, entry)
+      this.persistLayout()
+      return true
+    },
+    finishRemoteHistory(direction: HistoryDirection, entry: PastedAssetHistory | DeletedShotsHistory) {
+      const undoing = direction === 'undo'
+      const from = undoing ? this.history : this.future
+      const index = from.indexOf(entry)
+      if (index >= 0) from.splice(index, 1)
+      if (!undoing) this.history.push(entry)
+      else if (index === from.length) this.future.push(entry)
+    },
+    async replayDeletedShots(direction: HistoryDirection, entry: DeletedShotsHistory) {
+      const epoch = this.loadEpoch.snapshot()
+      const restoring = direction === 'undo'
+      const { data } = await api.changeSceneArchive(this.chapterId, entry.deletedSceneIds, restoring ? 'restore' : 'archive')
+      if (!this.loadEpoch.isCurrent(epoch)) return false
+      this.applySceneArchive(data, entry, restoring)
+      this.finishRemoteHistory(direction, entry)
+      return true
+    },
+    applySceneArchive(scenes: Scene[], entry: DeletedShotsHistory, restoring: boolean) {
+      const affected = new Set(entry.removedKeys)
+      const touches = (edge: WorkbenchEdge) => affected.has(edge.source) || affected.has(edge.target)
+      const layout = this.capture()
+      layout.manualNodes = layout.manualNodes.filter(node => !affected.has(node.key))
+      layout.manualEdges = layout.manualEdges.filter(edge => !touches(edge))
+      if (restoring) {
+        layout.manualNodes.push(...entry.layout.manualNodes.filter(node => affected.has(node.key)))
+        for (const key of [...affected, ...entry.hiddenKeys]) {
+          if (entry.layout.nodes[key]) layout.nodes[key] = entry.layout.nodes[key]
+        }
+        layout.manualEdges.push(...entry.layout.manualEdges.filter(touches))
+        layout.selectedNodeKeys = entry.layout.selectedNodeKeys
+        layout.selectedEdgeKeys = entry.layout.selectedEdgeKeys
+      } else {
+        for (const key of entry.hiddenKeys) {
+          if (layout.nodes[key]) layout.nodes[key].ui.hidden = true
+        }
+        layout.selectedNodeKeys = layout.selectedNodeKeys.filter(key => !entry.hiddenKeys.includes(key))
+      }
+      for (const section of layout.manualNodes.filter(node => node.kind === 'section')) {
+        const kept = ((section.data.node_keys ?? []) as string[]).filter(key => !affected.has(key))
+        const original = entry.layout.manualNodes.find(node => node.key === section.key)
+        const members = (original?.data.node_keys ?? []) as string[]
+        section.data.node_keys = restoring ? [...kept, ...members.filter(key => affected.has(key))] : kept
+      }
+      this.scenes = scenes
+      this.rebuildGraph()
+      const visibleKeys = new Set([...this.nodes.filter(node => !isManualNodeKind(node.kind)), ...layout.manualNodes].map(node => node.key))
+      layout.manualEdges = layout.manualEdges.filter(edge => visibleKeys.has(edge.source) && visibleKeys.has(edge.target))
+      this.restore(layout)
+    },
     persistLayout() {
       try {
         localStorage.setItem(this.layoutKey(), serializeWorkbenchState({
           version: WORKBENCH_LAYOUT_VERSION,
           viewport: this.viewport,
           canvasSize: { width: 0, height: 0 },
-          nodes: Object.fromEntries(this.nodes.map(item => [item.key, { position: item.position, size: item.size, zIndex: item.zIndex, ui: item.data.ui || {} }])),
+          nodes: Object.fromEntries(this.nodes.map(item => [item.key, {
+            position: item.position, size: item.size, zIndex: item.zIndex, ui: item.data.ui || {},
+            assetGenerationTaskId: this.assetGenerations[item.key]?.taskId,
+            assetGenerationError: this.assetGenerationErrors[item.key],
+          }])),
           manualNodes: this.nodes.filter(item => isManualNodeKind(item.kind)),
           manualEdges: this.mediaEdges,
         }))
@@ -223,23 +385,31 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.edges.push(...this.mediaEdges.filter(item => !this.edges.some(current => current.key === item.key)))
         this.nodes.forEach((item) => {
           const value = saved.nodes[item.key]
+          if (item.kind === 'asset' && typeof value?.assetGenerationError === 'string') {
+            this.assetGenerationErrors[item.key] = value.assetGenerationError
+          }
           if (value) { item.position = value.position; if (value.size !== undefined) item.size = value.size; item.zIndex = value.zIndex; item.data.ui = value.ui }
         })
         placeNewMediaNodes(this.nodes, new Set(Object.keys(saved.nodes)))
         if (!current && legacy) localStorage.setItem(this.layoutKey(), serializeWorkbenchState(saved))
+        if (current || legacy) return saved.nodes
       } catch { /* ignore invalid local layout */ }
     },
     async load(novelId: number, chapterId: number, bootstrap?: ReturnType<typeof api.workbenchBootstrap>) {
       const epoch = this.loadEpoch.begin()
+      this.pendingHistory = null
       this.loadedLayoutSize = null
+      if (this.clipboardNode?.kind === 'asset' && (this.novelId !== novelId || this.chapterId !== chapterId)) this.clipboardNode = null
       this.loading = true; this.novelId = novelId; this.chapterId = chapterId
+      this.assetGenerationErrors = {}
       this.removedAgentDrafts = {}
-      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.busyAssetIds = []; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.videoModelOptions = []; this.imageModelOptions = []; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
+      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.assetGenerations = {}; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.videoModelOptions = []; this.imageModelOptions = []; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
       try {
-        const [bootstrapResponse, videoConfigResponse, imageConfigResponse] = await Promise.all([
+        const [bootstrapResponse, videoConfigResponse, imageConfigResponse, activeGenerations] = await Promise.all([
           bootstrap ?? api.workbenchBootstrap(novelId, chapterId),
           api.videoGenerationModels(),
           api.imageGenerationModels(),
+          api.activeAssetGenerations(novelId),
         ])
         if (!this.loadEpoch.isCurrent(epoch)) return
         this.chapter = bootstrapResponse.data.chapter
@@ -252,7 +422,8 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.imageModelOptions = imageConfigResponse.data
         this.videos = bootstrapResponse.data.videos
         this.rebuildGraph()
-        this.loadSavedLayout(bootstrapResponse.data.canvas_layout)
+        const savedNodes = this.loadSavedLayout(bootstrapResponse.data.canvas_layout)
+        this.resumeAssetGenerations(activeGenerations.data, savedNodes)
         Object.entries(this.videos).forEach(([sceneId, videos]) => videos
           .filter(video => !isTerminalVideo(video))
           .forEach(video => { void this.resumeVideoPolling(Number(sceneId), video.id) }))
@@ -486,9 +657,57 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       return updated
     },
     async flushLayout() { this.persistLayout() },
-    copySelection() { const key = this.selectedNodeKeys[0]; const item = key ? this.nodeByKey(key) : null; this.clipboardNode = item && nodeCapabilities(item.kind).copyable ? cloneValue(item) : null },
+    copySelection() {
+      const item = this.selectedNodeKeys.length === 1 ? this.nodeByKey(this.selectedNodeKeys[0]!) : null
+      if (!item || !nodeCapabilities(item.kind).copyable) return
+      const inputs = item.kind === 'asset' ? this.edges.filter(edge => edge.target === item.key && edge.type === 'asset_reference') : []
+      this.clipboardNode = cloneValue({ ...item, inputs })
+    },
+    async pasteAssetCard(copied: CopiedNode) {
+      const source = assetForWorkbenchNode(copied)
+      if (!source) return
+      const asset = { ...source, ...copied.data.assetCopyDraft }
+      const epoch = this.loadEpoch.snapshot()
+      const suffix = tr('（副本）')
+      const name = Array.from(copied.data.variant_id === undefined ? asset.canonical_name : copied.title).slice(0, 100 - suffix.length).join('') + suffix
+      const metadata = { ...asset.metadata }
+      delete metadata.restored_generation_task_id
+      delete metadata.edited_generation_task_id
+      if (isReusableAssetPlaceholder(asset)) metadata[REUSABLE_ASSET_PLACEHOLDER_KEY] = true
+      const created = (await api.createAsset({
+        novel_id: this.novelId, chapter_id: this.chapterId, asset_type: asset.asset_type, canonical_name: name,
+        aliases: asset.aliases, description: asset.description, base_traits: asset.base_traits,
+        main_image: asset.main_image, angle_image_1: asset.angle_image_1, angle_image_2: asset.angle_image_2,
+        image_source: asset.image_source, metadata,
+      }, true)).data
+      if (!this.loadEpoch.isCurrent(epoch)) return
+      this.assets.push(created)
+      this.rebuildGraph()
+      const item = this.nodeByKey(assetNodeKey(created.id))!
+      const position = { ...copied.position }
+      do { position.x += 48; position.y += 48 }
+      while (this.nodes.some(other => other.key !== item.key && other.position.x === position.x && other.position.y === position.y))
+      item.position = position
+      item.size = copied.size ? { ...copied.size } : null
+      for (const input of copied.inputs) {
+        if (!this.nodeByKey(input.source)) continue
+        const stamp = nextMediaEdgeStamp(this.edges)
+        const link = { ...cloneValue(input), id: -stamp, key: `media-edge-${stamp}`, target: item.key }
+        this.mediaEdges.push(link)
+        this.edges.push(link)
+      }
+      this.recordHistory({ pastedAssetId: created.id, previousSelection: [...this.selectedNodeKeys],
+        previousEdgeSelection: [...this.selectedEdgeKeys] })
+      this.selectNode(item.key)
+      this.persistLayout()
+    },
     async paste() {
       if (!this.clipboardNode) return
+      if (this.clipboardNode.kind === 'asset') {
+        const copied = this.clipboardNode
+        await this.queueHistoryAction(async () => { await this.pasteAssetCard(copied); return true })
+        return
+      }
       if (this.clipboardNode.kind === 'note') {
         const created = this.addNote({ x: this.clipboardNode.position.x + 48, y: this.clipboardNode.position.y + 48 })
         created.data = { ...created.data, content: this.clipboardNode.data.content || '', color: this.clipboardNode.data.color || '#8d793d' }
@@ -501,33 +720,63 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       const item = this.nodeByKey(`shot-${created.id}`); if (item) item.position = { x: this.clipboardNode.position.x + 48, y: this.clipboardNode.position.y + 48 }
       notice.success(tr('已复制镜头'))
     },
-    async deleteNodeKeys(keys: string[]) {
+    async deleteNodeKeys(keys: string[]): Promise<number> {
+      const shots = this.nodes.filter(node => node.kind === 'shot' && keys.includes(node.key))
+      if (!shots.length) return this.deleteOtherNodeKeys(keys)
+      let removed = 0
+      const epoch = this.loadEpoch.snapshot()
+      await this.queueHistoryAction(async () => {
+        const active = shots.filter(node => this.nodesByKey.has(node.key))
+        const selected = keys.flatMap(key => this.nodesByKey.get(key) ?? [])
+        const assets = selected.filter(node => node.kind === 'asset')
+        if (assets.length) removed += await this.deleteOtherNodeKeys(assets.map(node => node.key))
+        if (!active.length || !this.loadEpoch.isCurrent(epoch)) return false
+        const ids = active.map(node => node.id)
+        const { data } = await api.changeSceneArchive(this.chapterId, ids, 'archive')
+        if (!this.loadEpoch.isCurrent(epoch)) return false
+        const manual = selected.filter(node => isManualNodeKind(node.kind)).map(node => node.key)
+        const hiddenKeys = selected.filter(node => node.kind === 'video_result').map(node => node.key)
+        const entry = { deletedSceneIds: ids, layout: this.capture(), hiddenKeys, removedKeys: [
+          ...manual, ...active.flatMap(node => [node.key, ...(this.videos[node.id] ?? []).map(video => `video-${video.id}`)]),
+        ] }
+        this.applySceneArchive(data, entry, false)
+        this.recordHistory(entry)
+        removed += ids.length + manual.length + hiddenKeys.length
+        notice.success(tr('已删除 {p0} 个节点', { p0: ids.length + manual.length + hiddenKeys.length }))
+        return true
+      })
+      return removed
+    },
+    async deleteOtherNodeKeys(keys: string[]) {
       const selected = [...new Set(keys)]
         .map(key => this.nodeByKey(key))
         .filter((item): item is WorkbenchNode => Boolean(item))
       const assets = selected.filter(item => item.kind === 'asset' && item.data.variant_id === undefined)
       const variants = selected.filter(item => item.kind === 'asset' && typeof item.data.variant_id === 'number'
         && !assets.some(parent => parent.id === item.id))
-      const shots = selected.filter(item => item.kind === 'shot')
       const hiddenResults = selected.filter(item => item.kind === 'video_result')
       const manualKeys = new Set(selected.filter(item => isManualNodeKind(item.kind)).map(item => item.key))
       await Promise.all([
         ...assets.map(item => api.deleteAsset(item.id)),
         ...variants.map(item => api.deleteAssetVariant(item.id, Number(item.data.variant_id))),
-        ...shots.map(item => api.deleteScene(item.id)),
       ])
+      if (assets.length) {
+        const removed = new Set(assets.map(asset => asset.id))
+        const keep = (entry: HistoryEntry) => !('pastedAssetId' in entry && removed.has(entry.pastedAssetId))
+        this.history = this.history.filter(keep)
+        this.future = this.future.filter(keep)
+      }
       if (manualKeys.size || hiddenResults.length) this.checkpoint()
       hiddenResults.forEach((item) => {
         item.data.ui = { ...((item.data.ui as Record<string, unknown>) || {}), hidden: true }
       })
       const removedKeys = new Set([...manualKeys, ...variants.map(item => item.key),
         ...this.nodes.filter(item => item.kind === 'asset' && assets.some(parent => parent.id === item.id)).map(item => item.key),
-        ...shots.map(item => item.key)])
+      ])
       const affectedKeys = new Set([...removedKeys, ...hiddenResults.map(item => item.key)])
       this.assets = this.assets.filter(item => !assets.some(nodeItem => nodeItem.id === item.id)).map(item => ({
         ...item, variants: item.variants?.filter(variant => !variants.some(removed => removed.id === item.id && removed.data.variant_id === variant.id)),
       }))
-      this.scenes = this.scenes.filter(item => !shots.some(nodeItem => nodeItem.id === item.id))
       this.manualNodes = this.manualNodes.filter(item => !manualKeys.has(item.key))
       this.manualNodes.filter(item => item.kind === 'section').forEach((section) => {
         const keys = Array.isArray(section.data.node_keys) ? section.data.node_keys.filter((key): key is string => typeof key === 'string') : []
@@ -968,8 +1217,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       }
       if (this.mediaEdges.some(item => item.source === source && item.target === target)) return false
       this.checkpoint()
-      let stamp = Date.now()
-      while (this.edges.some(item => item.key === `media-edge-${stamp}`)) stamp++
+      const stamp = nextMediaEdgeStamp(this.edges)
       const isOutputBinding = isWatermarkVideo || isComposerShot || isComposerVideo || isComposerWatermark || isEnhancementVideo
       const orderIndex = isComposerShot || isComposerVideo
         ? this.mediaEdges.filter(item => item.target === target && item.targetHandle !== 'watermark-input').length
@@ -1168,8 +1416,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         canonical_name: tr('资产 {p0}', { p0: suffix }),
         metadata: {
           [REUSABLE_ASSET_PLACEHOLDER_KEY]: true,
-          aspect_ratio: DEFAULT_ASSET_ASPECT_RATIO,
-          workbench: { aspectRatio: DEFAULT_ASSET_ASPECT_RATIO },
+          ...newImageSettings(this.imageModelOptions),
         },
       })).data
       this.assets.push(created)
@@ -1429,33 +1676,74 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         })
       return [...new Set(urls.filter(Boolean))].slice(0, 10)
     },
-    async generateAsset(assetId: number, variantId?: number) {
-      const controller = this.beginPendingWork()
-      if (!this.busyAssetIds.includes(assetId)) this.busyAssetIds.push(assetId)
-      try {
-        const referenceImages = this.assetGenerationReferenceImages(assetId, variantId)
-        let task = (await api.generateAsset(assetId, variantId, referenceImages)).data
-        if (!terminal.has(task.status)) {
-          task = await pollUntilTerminal(
-            async () => (await api.task(task.id)).data,
-            { signal: controller.signal, intervalMs: 2500, terminalStatuses: terminal },
-          )
+    resumeAssetGenerations(active: AssetActiveGeneration[], savedNodes?: Record<string, SavedNodeLayout>) {
+      const byNode = new Map(active.map(item => [assetNodeKey(item.asset_id, item.variant_id ?? undefined), item]))
+      for (const node of this.nodes) {
+        if (node.kind !== 'asset') continue
+        const current = byNode.get(node.key)
+        const id = current?.task_id ?? savedNodes?.[node.key]?.assetGenerationTaskId
+        if (typeof id === 'string' && id) {
+          void this.trackAssetGeneration(node.id, node.key, { id, status: current?.status })
         }
+      }
+    },
+    async generateAsset(assetId: number, variantId?: number, saveDraft?: () => Promise<void>) {
+      if (this.busyAssetIds.includes(assetId)) return
+      const epoch = this.loadEpoch.snapshot()
+      await this.trackAssetGeneration(assetId, assetNodeKey(assetId, variantId), async () => {
+        if (saveDraft) await saveDraft()
+        this.loadEpoch.assertCurrent(epoch)
+        const references = this.assetGenerationReferenceImages(assetId, variantId)
+        return (await api.generateAsset(assetId, variantId, references)).data
+      })
+    },
+    async trackAssetGeneration(assetId: number, key: string, source: AssetTask | (() => Promise<AiTask>)) {
+      if (this.assetGenerations[key]) return
+      const epoch = this.loadEpoch.snapshot()
+      const controller = this.beginPendingWork()
+      this.assetGenerations[key] = { assetId }
+      delete this.assetGenerationErrors[key]
+      try {
+        const initial = typeof source === 'function' ? await source() : source
+        this.loadEpoch.assertCurrent(epoch)
+        const taskId = initial.id
+        this.assetGenerations[key] = { assetId, taskId, status: initial.status }
+        this.persistLayout()
+        const task = initial.status !== undefined && terminal.has(initial.status) ? initial
+          : await pollUntilTerminal(async signal => {
+            const current = (await api.task(taskId, signal)).data
+            this.loadEpoch.assertCurrent(epoch)
+            this.assetGenerations[key] = { assetId, taskId, status: current.status }
+            return current
+          }, { signal: controller.signal, intervalMs: 2500, terminalStatuses: terminal,
+            retryOnError: retryableStatusError, requestTimeoutMs: 45_000 })
+        this.loadEpoch.assertCurrent(epoch)
         if (task.status !== TaskStatusEnum.COMPLETED) throw new Error(task.error_message || tr('资产图片生成失败'))
         const updated = (await api.asset(assetId)).data
-        if (controller.signal.aborted) return
+        this.loadEpoch.assertCurrent(epoch)
         this.assets = this.assets.map(item => item.id === updated.id ? updated : item)
         this.rebuildGraph()
         notice.success(tr('资产图片生成完成'))
       } catch (error) {
-        if (!isAbortError(error)) notice.error(error instanceof Error ? error.message : tr('资产图片生成失败'))
+        if (isAbortError(error) || !this.loadEpoch.isCurrent(epoch)) return
+        const message = error instanceof Error && error.message ? error.message : tr('资产图片生成失败')
+        this.assetGenerationErrors[key] = message
+        notice.error(message)
       } finally {
         this.finishPendingWork(controller)
-        this.busyAssetIds = this.busyAssetIds.filter(id => id !== assetId)
+        if (this.loadEpoch.isCurrent(epoch)) {
+          delete this.assetGenerations[key]
+          this.persistLayout()
+        }
       }
     },
     async addShot(position?: Point) {
-      const created = (await api.createScene({ chapter_id: this.chapterId, sequence: Math.max(0, ...this.scenes.map(item => item.sequence)) + 1, get description() { return tr('新镜头') }, prompt: '', duration: 6 })).data
+      const created = (await api.createScene({
+        chapter_id: this.chapterId,
+        sequence: Math.max(0, ...this.scenes.map(item => item.sequence)) + 1,
+        description: tr('新镜头'), prompt: '',
+        ...newVideoSettings(this.videoModelOptions, this.projectConfig),
+      })).data
       this.scenes.push(created); this.videos[created.id] = []; this.rebuildGraph()
       const item = this.nodeByKey(`shot-${created.id}`) || null
       if (item && position) item.position = position

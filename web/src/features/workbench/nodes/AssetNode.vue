@@ -4,10 +4,10 @@ import { tr } from '@/i18n'
 import type { NodeProps } from '@vue-flow/core'
 import type { MaterialMention, MaterialMentionOption } from '../components/materialMentionTypes'
 import type { ImageAnnotation, WorkbenchNode } from '../types/workbenchTypes'
-import { CheckCircle2, Download, ImageUp, Layers3, Library, LoaderCircle, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
+import { CheckCircle2, CircleAlert, Download, ImageUp, Layers3, Library, LoaderCircle, Maximize2, Minimize2, Pencil, Plus, Trash2, X } from 'lucide-vue-next'
 import { computed, inject, markRaw, nextTick, ref, watch } from 'vue'
 import type { Asset, DigitalHuman, ImageGenerationModel } from '@/types'
-import { AssetTypeEnum } from '@/types'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { downloadFile } from '@/shared/downloadFile'
 import { notice } from '@/shared/notice'
 import { imageReferenceCount } from '@/shared/assetImageDependencies'
@@ -34,10 +34,12 @@ import {
   assetNodeKey,
   isReusableAssetPlaceholder,
   normalizeAssetConfig,
+  imageGenerationParameters,
   patchAssetImageMediaMetadata,
   patchAssetWorkbenchConfig,
   type AssetWorkbenchConfig,
 } from '../config/assetConfig'
+import { rememberImageSettings } from '../config/generationPreferences'
 import { registerWorkbenchPromptAction } from '../prompt/promptActionRegistry'
 import { registerWorkbenchNodeRun } from '../run/nodeRunRegistry'
 import { promptEditorFromData, workbenchPromptEditorKey } from '../prompt/promptEditor'
@@ -90,7 +92,6 @@ watch(activeAsset, value => {
   prompt.value = value.base_traits || ''
   config.value = normalizeAssetConfig(value, projectDefaults.value)
 }, { immediate: true })
-watch(prompt, value => store.updateNodeDraft(props.id, { prompt_dirty: value !== (activeAsset.value.base_traits || '') }))
 
 watch(() => projectDefaults.value?.aspectRatio, (aspectRatio, previous) => {
   const oldDefaults = normalizeAssetConfig(activeAsset.value, { aspectRatio: previous })
@@ -99,7 +100,16 @@ watch(() => projectDefaults.value?.aspectRatio, (aspectRatio, previous) => {
   }
 })
 
-const busy = computed(() => store.busyAssetIds.includes(asset.value.id))
+const generation = computed(() => store.assetGenerations[props.id])
+const busy = computed(() => Boolean(generation.value))
+const generationLabel = computed(() => {
+  const run = generation.value
+  if (!run?.taskId) return tr('正在提交生成请求')
+  if (run.status === TaskStatusEnum.QUEUED || run.status === TaskStatusEnum.PENDING) return tr('排队中')
+  if (run.status === TaskStatusEnum.PROCESSING) return tr('图片生成中')
+  return tr('更新中')
+})
+const generationError = computed(() => store.assetGenerationErrors[props.id])
 const promptEditorConfig = computed(() => promptEditorFromData(props.data.prompt_editor))
 const promptEditorOpen = computed(() => props.data.prompt_editor_open === true && Boolean(promptEditorConfig.value))
 const imageMetadata = computed(() => assetImageMediaMetadata(activeAsset.value))
@@ -263,7 +273,7 @@ const materialMentions = computed<MaterialMention[]>(() => {
 const personAsset = computed(() => assetType.value === AssetTypeEnum.PERSON)
 const backendCanGenerate = computed(() => props.data.generate_capability === true)
 const generatorSupportsType = computed(() => ![AssetTypeEnum.PRODUCT, AssetTypeEnum.STYLE].includes(assetType.value))
-const canGenerate = computed(() => backendCanGenerate.value && generatorSupportsType.value && Boolean(selectedImageModel.value) && !busy.value && !saving.value)
+const canGenerate = computed(() => backendCanGenerate.value && generatorSupportsType.value && Boolean(selectedImageModel.value) && !store.busyAssetIds.includes(asset.value.id) && !saving.value)
 const assetTypeOptions = editableAssetTypeOptions
 const assetTypeValue = computed({
   get: () => imageMetadata.value.source === 'upload' && !assetTypeExplicit.value ? 'image' : String(assetType.value),
@@ -279,20 +289,7 @@ const assetTypeValue = computed({
   },
 })
 const imageParameterValue = computed<ImageGenerationParameters>({
-  get() {
-    const { clarity, aspectRatio, outputFormat, generationCount } = config.value
-    const caps = selectedImageModel.value?.capabilities
-    if (!caps) return { clarity, aspectRatio, outputFormat, generationCount }
-    const format = caps.output_formats.includes(outputFormat) ? outputFormat : caps.default_output_format
-    const clarities = caps.clarities_by_format?.[format] ?? caps.clarities
-    const defaultClarity = clarities.includes(caps.default_clarity) ? caps.default_clarity : clarities[0]!
-    return {
-      clarity: clarities.includes(clarity) ? clarity : defaultClarity,
-      aspectRatio: caps.aspect_ratios.includes(aspectRatio) ? aspectRatio : caps.default_aspect_ratio,
-      outputFormat: format,
-      generationCount: caps.generation_counts.includes(generationCount) ? generationCount : caps.default_generation_count,
-    }
-  },
+  get: () => imageGenerationParameters(config.value, selectedImageModel.value?.capabilities),
   set: value => {
     config.value = {
       ...config.value,
@@ -322,6 +319,26 @@ function normalizedDraftConfig(): AssetWorkbenchConfig {
   }
 }
 
+function draftAssetPatch(nextConfig: AssetWorkbenchConfig) {
+  return {
+    asset_type: assetType.value,
+    canonical_name: nickname.value.trim() || asset.value.canonical_name,
+    description: description.value,
+    base_traits: prompt.value,
+    metadata: patchAssetImageMediaMetadata(
+      patchAssetWorkbenchConfig(activeAsset.value.metadata, nextConfig),
+      { assetTypeExplicit: assetTypeExplicit.value },
+    ),
+  }
+}
+
+watch([prompt, nickname, description, assetType, assetTypeExplicit, config], () => {
+  store.updateNodeDraft(props.id, {
+    prompt_dirty: prompt.value !== (activeAsset.value.base_traits || ''),
+    assetCopyDraft: draftAssetPatch(normalizedDraftConfig()),
+  })
+}, { deep: true })
+
 async function save() {
   saving.value = true
   try {
@@ -334,16 +351,7 @@ async function save() {
       })
       return
     }
-    await store.saveAsset(asset.value.id, {
-      asset_type: assetType.value,
-      canonical_name: nickname.value.trim() || asset.value.canonical_name,
-      description: description.value,
-      base_traits: prompt.value,
-      metadata: patchAssetImageMediaMetadata(
-        patchAssetWorkbenchConfig(asset.value.metadata, nextConfig),
-        { assetTypeExplicit: assetTypeExplicit.value },
-      ),
-    })
+    await store.saveAsset(asset.value.id, draftAssetPatch(nextConfig))
   } finally {
     saving.value = false
   }
@@ -352,8 +360,8 @@ async function save() {
 async function generate() {
   if (!canGenerate.value) return
   const variantId = selectedVariantId.value
-  await save()
-  await store.generateAsset(asset.value.id, variantId)
+  rememberImageSettings(normalizedDraftConfig())
+  await store.generateAsset(asset.value.id, variantId, save)
 }
 
 async function createVariant() {
@@ -418,7 +426,9 @@ registerWorkbenchPromptAction(props.id, {
       modelValue: computed(() => selectedImageModel.value?.config_id ?? null),
       updateModelValue(value) {
         const modelConfigId = Number(value)
-        if (Number.isFinite(modelConfigId)) config.value.modelConfigId = modelConfigId
+        if (!Number.isFinite(modelConfigId)) return
+        config.value.modelConfigId = modelConfigId
+        rememberImageSettings(normalizedDraftConfig())
       },
     },
     {
@@ -432,6 +442,7 @@ registerWorkbenchPromptAction(props.id, {
       updateModelValue(value) {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
           imageParameterValue.value = value as ImageGenerationParameters
+          rememberImageSettings(normalizedDraftConfig())
         }
       },
     },
@@ -625,7 +636,7 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
         ...data,
         kind: 'asset',
         title: nodeTitle,
-        status: busy ? 'running' : 'ready',
+        status: generationError ? 'failed' : busy ? 'running' : 'ready',
         body_flush: hasImagePreview || showDefaultVisualImage,
         body_draggable: true,
         floating_header: hasImagePreview || showDefaultVisualImage,
@@ -722,7 +733,7 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
           <small>{{ tr('选择当前生成形态，或新增人物变装、场景升级和道具形态。') }}</small>
         </section>
       </template>
-      <div class="workbench-node-content">
+      <div class="workbench-node-content workbench-asset-content">
         <div
           v-if="hasImagePreview"
           class="workbench-asset-image-stage"
@@ -804,15 +815,32 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
           </section>
         </div>
         <AssetDefaultImage
-          v-if="showDefaultVisualImage"
+          v-if="showDefaultVisualImage && (!generationError || (selectedVariantId === undefined && config.digitalHumanPreviewUrl))"
           :icon="assetTypeIconFor(assetTypeValue)"
           :preview-url="selectedVariantId === undefined ? config.digitalHumanPreviewUrl : undefined"
           :preview-label="selectedVariantId === undefined && config.digitalHumanPreviewUrl ? tr('数字人参考') : undefined"
           :title="selectedVariant ? `${assetName} · ${selectedVariant.name}` : assetName"
           :type-label="assetTypeLabel"
+          :generating="busy"
           :style="defaultVisualImageStyle"
         />
+        <div
+          v-if="busy"
+          class="workbench-asset-progress"
+          :class="{ 'has-preview': hasImagePreview || (selectedVariantId === undefined && config.digitalHumanPreviewUrl) }"
+          role="status"
+        >
+          <span>{{ generationLabel }}</span>
+        </div>
       </div>
+      <section
+        v-if="generationError"
+        class="workbench-asset-error"
+        :aria-label="tr('资产图片生成失败')"
+      >
+        <strong><CircleAlert :size="16" aria-hidden="true" />{{ tr('资产图片生成失败') }}</strong>
+        <p class="workbench-asset-error__message nodrag nowheel" tabindex="0" @pointerdown.stop>{{ generationError }}</p>
+      </section>
     </WorkbenchNodeFrame>
 
     <ProjectAssetPicker
@@ -858,6 +886,84 @@ async function chooseReusableAsset(choice: ReusableAssetChoice) {
 </template>
 
 <style scoped>
+.workbench-asset-content { position: relative; }
+.workbench-asset-progress {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  align-items: end;
+  padding: 16px 20px;
+  border-radius: 15px;
+  background: radial-gradient(ellipse at 88% 4%, #514975, #302e50 52%, #1a1d32);
+  color: white;
+  pointer-events: none;
+}
+.workbench-asset-progress::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -30% -45%;
+  background:
+    radial-gradient(ellipse 78% 78% at 62% -22%, transparent 67%, rgb(161 153 246 / 22%) 93%, rgb(215 220 255 / 78%) 99%, rgb(144 139 246 / 48%) 100%, transparent 129%),
+    radial-gradient(ellipse 69% 82% at 49% -29%, transparent 81%, rgb(163 189 255 / 28%) 98%, transparent 102%);
+  transform: rotate(-13deg);
+}
+.workbench-asset-progress.has-preview {
+  background: linear-gradient(0deg, rgb(15 16 33 / 85%), transparent 40%);
+}
+.workbench-asset-progress.has-preview::before { opacity: .55; }
+.workbench-asset-progress > span {
+  position: relative;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-shadow: 0 1px 3px rgb(10 11 20 / 65%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-asset-progress::before {
+    animation: asset-generation-light 3.8s ease-in-out infinite alternate;
+  }
+}
+@keyframes asset-generation-light {
+  from { transform: translate(-13%, -13%) rotate(-19deg); }
+  to { transform: translate(13%, 13%) rotate(-7deg); }
+}
+.workbench-asset-error {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 14px;
+  background: var(--app-surface);
+  cursor: auto;
+  user-select: text;
+}
+.workbench-asset-error > strong {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--creation-danger);
+  font-size: 14px;
+}
+.workbench-asset-error__message {
+  max-height: 10rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 6px 0 0;
+  color: var(--app-text);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.workbench-asset-error__message:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
 .workbench-asset-variant-popover {
   display: grid;
   width: 330px;

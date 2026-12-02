@@ -2,13 +2,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/api'
 import type { Asset, AssetVariant } from '@/types'
-import { AssetTypeEnum } from '@/types'
+import { AssetTypeEnum, TaskStatusEnum } from '@/types'
 import { flushPromises } from '@vue/test-utils'
 import { assetNodeKey, assetForWorkbenchNode, assetSelectedImageCandidates } from '../config/assetConfig'
 import { useWorkbenchStore } from './workbenchStore'
 
 vi.mock('@/api', () => ({
-  api: { updateAsset: vi.fn(), updateAssetVariant: vi.fn(), upload: vi.fn(), createAssetVariant: vi.fn(), deleteAssetVariant: vi.fn(), deleteAsset: vi.fn(), updateScene: vi.fn() },
+  api: { generateAsset: vi.fn(), asset: vi.fn(), task: vi.fn(), updateAsset: vi.fn(), updateAssetVariant: vi.fn(), upload: vi.fn(), createAssetVariant: vi.fn(), deleteAssetVariant: vi.fn(), deleteAsset: vi.fn(), updateScene: vi.fn() },
+  retryableStatusError: () => false,
   mediaUrl: (path?: string | null) => path || '',
   persistedMediaRef: (uploaded: { filename: string }) => `/media/${uploaded.filename}`,
 }))
@@ -180,4 +181,40 @@ it('spaces new asset and shot rows for portrait previews before their sizes are 
   expect(shot.x - a.x).toBeGreaterThan(384)
   expect(b.y - store.nodeByKey('asset-1-variant-8')!.position.y).toBeGreaterThan(683)
   expect(nextShot.y - shot.y).toBeGreaterThan(683)
+})
+
+it('keeps generation failures with the attempted form across canvas reload and clears them on retry', async () => {
+  graph()
+  const task = { id: 'task', task_type: 1, created_at: '', status: TaskStatusEnum.PENDING }
+  const response = { code: 0, message: 'ok' }
+  vi.mocked(api.generateAsset).mockResolvedValueOnce({ ...response, data: task })
+  vi.mocked(api.task).mockResolvedValueOnce({ ...response, data: { ...task, status: TaskStatusEnum.FAILED, error_message: '参考图片无法读取' } })
+  await store.generateAsset(1, 7)
+  vi.mocked(api.generateAsset).mockRejectedValueOnce(new Error('提交失败，请稍后重试'))
+  await store.generateAsset(1)
+  store.rebuildGraph()
+  store.assetGenerationErrors = {}
+  store.loadSavedLayout()
+  expect(store.assetGenerationErrors).toEqual({
+    'asset-1': '提交失败，请稍后重试',
+    'asset-1-variant-7': '参考图片无法读取',
+  })
+  vi.mocked(api.generateAsset).mockResolvedValueOnce({ ...response, data: { ...task, status: TaskStatusEnum.COMPLETED } })
+  vi.mocked(api.asset).mockResolvedValueOnce({ ...response, data: base })
+  await store.generateAsset(1, 7)
+  store.loadSavedLayout()
+  expect(store.assetGenerationErrors).toEqual({ 'asset-1': '提交失败，请稍后重试' })
+})
+
+it('shows a draft save failure before submission and ignores a late failure after leaving the canvas', async () => {
+  graph()
+  await store.generateAsset(1, undefined, async () => { throw new Error('提示词保存失败') })
+  expect(api.generateAsset).not.toHaveBeenCalled()
+  expect(store.assetGenerationErrors['asset-1']).toBe('提示词保存失败')
+
+  vi.mocked(api.generateAsset).mockRejectedValueOnce(new Error('旧任务提交失败'))
+  const pending = store.generateAsset(1, 7)
+  store.cancelPendingWork()
+  await pending
+  expect(store.assetGenerationErrors['asset-1-variant-7']).toBeUndefined()
 })

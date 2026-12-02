@@ -5,7 +5,7 @@ from utils.crud import CRUDBase
 from models.scene import Scene
 from pydantic import BaseModel
 
-from schemas.scene import SceneCreate, SceneUpdate
+from schemas.scene import SceneArchiveChange, SceneCreate, SceneUpdate
 from models.chapter import Chapter
 from models.ai_task import AiTask
 from services.ai_task_executor import ai_task_executor
@@ -124,6 +124,22 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
         await instance.fetch_related('chapter')
         async with creation_write(instance.chapter.novel_id):
             await CreationObjects(instance.chapter.novel_id).archive('scene', scene_id)
+
+    async def change_archive(self, chapter_id: int, change: SceneArchiveChange) -> list[Scene]:
+        chapter = await Chapter.get(id=chapter_id)
+        async with creation_write(chapter.novel_id):
+            ids = list(dict.fromkeys(change.scene_ids))
+            if await Scene.with_deleted().filter(chapter_id=chapter.id, id__in=ids).count() != len(ids):
+                raise ValueError(localized_message('分镜不属于当前章节'))
+            objects = CreationObjects(chapter.novel_id)
+            # Restore in reverse removal order so each predecessor is already active.
+            if change.action == 'archive':
+                for scene_id in reversed(ids):
+                    await objects.archive('scene', scene_id)
+            else:
+                for scene_id in ids:
+                    await objects.restore('scene', scene_id)
+            return await Scene.filter(chapter_id=chapter.id).order_by('sequence').prefetch_related('assets')
 
     async def insert_after(self, scene_id: int) -> Scene:
         """在目标分镜后原子插入一个空白分镜，并保持序号连续。"""

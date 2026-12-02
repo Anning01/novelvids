@@ -1,3 +1,4 @@
+import type { Asset } from '@/types'
 export type WorkbenchNodeKind = 'chapter' | 'source_video' | 'ai_decomposition' | 'asset' | 'audio_reference' | 'digital_human' | 'image_media' | 'video_media' | 'audio_media' | 'shot' | 'video_result' | 'video_enhancement' | 'watermark' | 'video_composer' | 'section' | 'note' | 'unsupported'
 export type WorkbenchEdgeType = 'asset_reference' | 'shot_sequence' | 'output_binding' | 'unsupported'
 export type SupportedWorkbenchEdgeType = Exclude<WorkbenchEdgeType, 'unsupported'>
@@ -39,6 +40,7 @@ export interface WorkbenchPromptEditor {
 export interface WorkbenchNodeData {
   [key: string]: unknown
   ui?: Record<string, unknown>
+  assetCopyDraft?: Partial<Asset>
   draftPrompt?: string
   assetType?: string
 }

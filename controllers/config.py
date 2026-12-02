@@ -96,7 +96,12 @@ def _validate_video_pricing(pricing: dict, model_type, instance=None) -> None:
     model_key = str(model_type)
     expected_unit = VIDEO_PRICING.get(model_key, {}).get("billing_unit", "token")
     if instance and instance.scope == SYNC_SCOPE:
-        expected_unit = (instance.pricing or {}).get("billing_unit", "token")
+        tariff = instance.pricing or {}
+        expected_unit = tariff.get("billing_unit", "token")
+        if tariff.get("reference_video_rounding") == "nearest_second":
+            pricing["reference_video_rounding"] = "nearest_second"
+        else:
+            pricing.pop("reference_video_rounding", None)
     billing_unit = pricing.get("billing_unit", "token")
     if billing_unit not in {"token", "second", "per_video"}:
         raise HTTPException(status_code=400, detail=localized_message('视频计费单位 billing_unit 仅支持 token、second 或 per_video'))

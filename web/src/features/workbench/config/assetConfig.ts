@@ -1,6 +1,6 @@
 
 import { tr } from '@/i18n'
-import type { Asset } from '@/types'
+import type { Asset, ImageGenerationCapabilities } from '@/types'
 import type { ImageAnnotation, WorkbenchNode } from '../types/workbenchTypes'
 import { AssetTypeEnum } from '@/types'
 
@@ -150,7 +150,7 @@ function validSize(value: unknown): value is string {
   return Boolean(match && Number(match[1]) >= 64 && Number(match[2]) >= 64)
 }
 
-export function normalizeAssetConfig(asset: Asset, projectDefaults?: { aspectRatio?: string }): AssetWorkbenchConfig {
+export function normalizeAssetConfig(asset: Pick<Asset, 'metadata'>, projectDefaults?: { aspectRatio?: string }): AssetWorkbenchConfig {
   const metadata = recordValue(asset.metadata)
   const workbench = recordValue(recordValue(asset.metadata).workbench)
   const modelConfigId = Number(metadata.model_config_id ?? workbench.modelConfigId)
@@ -177,6 +177,20 @@ export function normalizeAssetConfig(asset: Asset, projectDefaults?: { aspectRat
     format: outputFormat.toUpperCase(),
     digitalHumanAssetId: typeof workbench.digitalHumanAssetId === 'string' ? workbench.digitalHumanAssetId : '',
     digitalHumanPreviewUrl: typeof workbench.digitalHumanPreviewUrl === 'string' ? workbench.digitalHumanPreviewUrl : '',
+  }
+}
+
+export function imageGenerationParameters(config: AssetWorkbenchConfig, caps?: ImageGenerationCapabilities) {
+  const { clarity, aspectRatio, outputFormat, generationCount } = config
+  if (!caps) return { clarity, aspectRatio, outputFormat, generationCount }
+  const format = caps.output_formats.includes(outputFormat) ? outputFormat : caps.default_output_format
+  const clarities = caps.clarities_by_format?.[format] ?? caps.clarities
+  const defaultClarity = clarities.includes(caps.default_clarity) ? caps.default_clarity : clarities[0]!
+  return {
+    clarity: clarities.includes(clarity) ? clarity : defaultClarity,
+    aspectRatio: caps.aspect_ratios.includes(aspectRatio) ? aspectRatio : caps.default_aspect_ratio,
+    outputFormat: format,
+    generationCount: caps.generation_counts.includes(generationCount) ? generationCount : caps.default_generation_count,
   }
 }
 

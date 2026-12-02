@@ -19,6 +19,7 @@ from schemas.scene import (
     BlockingMap,
     ChapterPromptOptimization,
     SceneBriefOut,
+    SceneArchiveChange,
     SceneCreate,
     SceneGenerateCreate,
     SceneOut,
@@ -58,6 +59,13 @@ async def _ensure_chapter_team_access(chapter_id: int, ctx: AuthContext) -> None
     if chapter is None:
         raise HTTPException(status_code=404, detail=localized_message('章节不存在'))
     await ensure_novel_access(chapter.novel_id, ctx)
+
+
+@router.post('/chapter/{chapter_id}/archive-history', summary='移除或恢复本集画布分镜', response_model=ResponseSchema[list[SceneOut]])
+async def change_scene_archive(chapter_id: int, change: SceneArchiveChange,
+                               ctx: AuthContext = Depends(get_auth_context), _: AuthContext = _EDITOR):
+    await _ensure_chapter_team_access(chapter_id, ctx)
+    return ResponseSchema(data=await scene_controller.change_archive(chapter_id, change))
 
 
 @router.post("/generate/", summary="AI生成分镜", response_model=ResponseSchema[AiTaskOut])
