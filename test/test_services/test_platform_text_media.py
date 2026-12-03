@@ -60,6 +60,7 @@ async def test_platform_model_submits_url_parts_for_mixed_media(monkeypatch, pro
         model = configured_model(config, AgentConfiguration(), http_client=http)
         await model.request([ModelRequest(parts=[UserPromptPart(items)])], None, ModelRequestParameters())
 
+    assert not {"max_tokens", "max_completion_tokens", "max_output_tokens"}.intersection(body)
     image, video, audio = (reference + digit * 32 + suffix for digit, suffix in
                            [("2", ".png"), ("1", ".mp4"), ("2", ".wav")])
     public_image_ref = reference + "4" * 32 + ".png"

@@ -17,6 +17,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from utils.image_protocol import is_cat_media_model
+from utils.model_limits import output_token_settings
 from services.llm.usage import completion_usage
 
 MAX_MODEL_VIDEO_BYTES = 35_000_000
@@ -416,9 +417,7 @@ class RemakeVideoAnalysisGateway:
         options = reasoning_parameters(getattr(self.config, 'thinking', None), getattr(self.config, 'reasoning_effort', None))
         if options:
             request['extra_body'] = options
-        from utils.model_limits import DEFAULT_OUTPUT_TOKENS
-        output_limit = getattr(self.config, "max_tokens", None)
-        request["max_tokens"] = output_limit if output_limit is not None else DEFAULT_OUTPUT_TOKENS
+        request.update(output_token_settings(self.config))
 
         attempts = len(self.retry_delays) + 1
         for attempt in range(attempts):
@@ -583,6 +582,9 @@ def _sanitize_error_detail(detail: str) -> str:
 
 
 def _provider_failure(error: Exception, *, index: int) -> tuple[str, str]:
+    from services.remake.delivered_output import RemakeOutputFormatError
+    if isinstance(error, RemakeOutputFormatError):
+        return str(error), "REMAKE_ANALYSIS_OUTPUT_INVALID"
     status_code = getattr(error, "status_code", None)
     if status_code == 400:
         return localized_message('视频分析请求与当前模型能力不兼容'), "REMAKE_ANALYSIS_REQUEST_INVALID"

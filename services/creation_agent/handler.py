@@ -89,7 +89,7 @@ def configured_model(config, limits: AgentConfiguration, *, structured_output=Tr
     else:
         model_type = UsagePreservingResponsesModel if text_api == "responses" else UsagePreservingChatModel
     return model_type(config.model, provider=provider, profile=profile, **media_options,
-                      settings={**limits.output_model_settings(getattr(config, 'max_tokens', None)),
+                      settings={**limits.output_model_settings(config),
                                 'extra_body': extra_body})
 
 
@@ -278,7 +278,7 @@ class CreationAgentTaskHandler(BaseTaskHandler):
                 from services.creation_agent.deep_execution import stream_deep_agent
                 events = stream_deep_agent(request=request, conversation=conversation, assistant=assistant,
                     deps=deps, recorded=recorded_model, execution=execution, before_request=before_request,
-                    model_settings=limits.output_model_settings(chosen.max_tokens))
+                    model_settings=limits.output_model_settings(chosen))
             else:
                 history = await prepare_history(conversation, assistant, limits, recorded_model)
                 context['conversation_summary'] = conversation.summary
@@ -287,7 +287,7 @@ class CreationAgentTaskHandler(BaseTaskHandler):
                     model=recorded_model, deps=deps,
                     usage_limits=UsageLimits(request_limit=limits.request_limit, tool_calls_limit=limits.tool_calls_limit,
                                              total_tokens_limit=limits.total_tokens_limit),
-                    model_settings=limits.output_model_settings(chosen.max_tokens),
+                    model_settings=limits.output_model_settings(chosen),
                     message_history=history, on_complete=complete,
                 )
             async for event in events:

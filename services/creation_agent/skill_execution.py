@@ -244,6 +244,7 @@ class SkillExecution:
                     "model": chosen.model,
                     "scope": chosen.scope,
                     "pricing": chosen.pricing,
+                    "supports_json_output": chosen.supports_json_output,
                 },
             )
         model = configured_model(chosen, limits)
@@ -498,7 +499,7 @@ class SkillExecution:
                             tool_calls_limit=limits.tool_calls_limit,
                             total_tokens_limit=limits.total_tokens_limit,
                         ),
-                        model_settings=limits.output_model_settings(chosen.max_tokens),
+                        model_settings=limits.output_model_settings(chosen),
                     )
                 except ModelHTTPError as error:
                     request_rejected = 400 <= error.status_code < 500 and error.status_code not in {408, 409}
@@ -508,13 +509,14 @@ class SkillExecution:
                         native_messages=_audit_messages(run_messages)
                     )
             if direct_remake:
-                from services.remake.delivered_output import decoded, delivered_assets, delivered_shot
+                from services.remake.delivered_output import decoded, delivered_assets, delivered_shot, structured_shot_reply
                 if facts['output_kind'] == 'global_key_assets':
                     return delivered_assets(result.output, self.snapshot, self.language, request_aspect_ratio)
-                if facts['output_kind'] == 'short_video_storyboard':
-                    data = decoded(result.output)
+                batch = facts['output_kind'] == 'short_video_storyboard'
+                data = structured_shot_reply(result.output, batch=batch) if chosen.supports_json_output else decoded(result.output)
+                if batch:
                     return data if isinstance(data, dict) else {'shots':data}
-                return delivered_shot(result.output)
+                return delivered_shot(data)
             return result.output.model_dump(mode="json")
 
         try:

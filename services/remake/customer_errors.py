@@ -8,7 +8,10 @@ from utils.enums import TaskStatusEnum
 from utils.messages import localized_message
 
 _SEGMENT = re.compile(r'(?:第\s*(\d+)\s*个视频片段|Video segment\s+(\d+))', re.I)
+_OUTPUT_ERROR = '视频分析模型未返回可用的设定或分镜，请检查视频输入是否受当前模型接口支持。'
 _SERVICE_ERRORS = {
+    'REMAKE_ANALYSIS_OUTPUT_INVALID': _OUTPUT_ERROR,
+    '请检查模型的视频输入。': _OUTPUT_ERROR,  # Earlier tasks stored the format diagnostic without a code.
     "REMAKE_DEADLINE_EXCEEDED": "上次任务因旧版五分钟限制停止，可重试未完成部分。",
     'REMAKE_ANALYSIS_AUTH_FAILED': '视频分析服务未通过身份验证，请联系管理员检查模型密钥。',
     'REMAKE_MODEL_UNAVAILABLE': '请联系管理员配置可用的视频分析模型，然后重试。',
