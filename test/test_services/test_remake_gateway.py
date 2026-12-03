@@ -452,7 +452,7 @@ async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monke
     upload = AsyncMock(return_value=url)
     monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *args, **kwargs: SimpleNamespace(resolve=upload))
     monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://example.test/v1")
-    config = _config(api_protocol=api_protocol, model=model_id, api_key="nv_test")
+    config = _config(api_protocol=api_protocol, model=model_id, api_key="nv_test", max_tokens=None)
     client = _Client([_completion({'characters': [], 'scenes': [], 'objects': []})])
     gateway = RemakeVideoAnalysisGateway(config, client=client)
     execution = SimpleNamespace(params={'team_id': 1}, generate=AsyncMock(return_value=RemakeAssets(characters=[], scenes=[], objects=[])))
@@ -468,6 +468,7 @@ async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monke
     assert await UsagePreservingChatModel._map_video_url_item(None, item) == expected
     assert url not in str(_audit_messages([ModelRequest(parts=[UserPromptPart([item])])]))
     await gateway.analyze_one(**args)
+    assert 'max_tokens' not in client.endpoint.requests[0]
     assert client.endpoint.requests[0]['messages'][0]['content'][1] == expected
 
 

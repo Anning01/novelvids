@@ -149,6 +149,8 @@ async def test_failed_clip_progress_explains_verified_saved_work_and_next_action
 @pytest.mark.asyncio
 @pytest.mark.parametrize('stage,diagnostic,expected', [
     ('needs_review', 'raw provider body', '点击重试'),
+    ('failed', '第 1 个视频片段分析失败：视频分析模型未返回分镜字段，请检查模型的视频输入。', '检查视频输入'),
+    ('failed', 'private payload（错误代码：REMAKE_ANALYSIS_OUTPUT_INVALID）', '检查视频输入'),
     ('extracting_assets','unauthorized（错误代码：REMAKE_ANALYSIS_AUTH_FAILED）','管理员检查模型密钥'),
     ('generating_storyboards','第 2 个视频片段分析失败：private payload','第 2 个片段未能完成分镜分析'),
 ])

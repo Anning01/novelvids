@@ -54,12 +54,14 @@ async def setup_call(monkeypatch):
 @pytest.mark.parametrize("stream", [False, True])
 async def test_public_chat_routes_selected_model_and_charges_actual_usage_once(setup_call,stream):
     http,headers,model,sent,team,member=setup_call
+    await AiModelConfig.filter(id=int(model[3:])).update(max_tokens=65536)
     headers={**headers,"Idempotency-Key":"my-generation"}
     data={"model":model,"stream":stream,"messages":[{"role":"user","content":"写一个开场"}],
           "tools":[{"type":"function","function":{"name":"read_scene","parameters":{"type":"object"}}}]}
     if stream: data["stream_options"]={"include_usage":True}
     reply=await http.post("/v1/chat/completions",headers=headers,json=data)
     assert reply.status_code==200, reply.text
+    assert sent[0]["max_tokens"] == 65536
     assert "upstream-model" not in reply.text and model in reply.text
     if stream:
         assert "data: [DONE]" in reply.text and '"completion_tokens": 100' in reply.text

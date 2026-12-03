@@ -1,5 +1,5 @@
 """Source observations for new remake jobs. Class names keep the existing durable receipt keys."""
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 from schemas.agent_workflow import RemakeShot as LegacyShot
 from schemas.remake_short import RemakeShortStoryboard as LegacyBatch, ShortShot, Text
@@ -26,7 +26,7 @@ class SoundCue(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     start: float = Field(ge=0, description="Absolute source seconds")
     end: float = Field(gt=0)
-    sound: Text
+    sound: Text = Field(validation_alias=AliasChoices("sound", "text"))
 
 
 class SourceSound(BaseModel):

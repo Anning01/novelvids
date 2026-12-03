@@ -60,6 +60,7 @@
   "视频分析服务未通过身份验证，请联系管理员检查模型密钥。": "Video analysis authentication failed. Ask an administrator to check the model credentials.",
   "请联系管理员配置可用的视频分析模型，然后重试。": "Ask an administrator to configure an available video analysis model, then retry.",
   "当前模型无法处理这段视频，请联系管理员检查视频分析模型。": "This model could not process the video. Ask an administrator to check the video analysis model.",
+  "视频分析模型未返回可用的设定或分镜，请检查视频输入是否受当前模型接口支持。": "The video analysis model returned no usable assets or shots. Check video input support on the selected model endpoint.",
   "视频分析服务正忙，请稍后重试。": "Video analysis is busy. Retry shortly.",
   "暂时连不上视频分析服务，请稍后重试。": "The video analysis service could not be reached. Retry shortly.",
   "视频分析服务暂时不可用，请稍后重试。": "Video analysis is temporarily unavailable. Retry shortly.",

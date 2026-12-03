@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from pydantic import ValidationError
 import pytest
 
@@ -69,6 +71,6 @@ def test_only_explicit_model_or_assistant_character_caps_apply(assistant_limit, 
 def test_unconfigured_output_sends_default_without_overriding_explicit_limits():
     assert AgentConfiguration().output_model_settings() == {'max_tokens': 128000}
     assert AgentConfiguration(max_output_tokens=None).output_model_settings() == {'max_tokens': 128000}
-    assert AgentConfiguration().output_model_settings(262144) == {'max_tokens': 262144}
-    assert AgentConfiguration().output_model_settings(12000) == {'max_tokens': 12000}
-    assert AgentConfiguration(max_output_tokens=4000).output_model_settings(12000) == {'max_tokens': 4000}
+    assert AgentConfiguration().output_model_settings(SimpleNamespace(max_tokens=262144)) == {'max_tokens': 262144}
+    assert AgentConfiguration().output_model_settings(SimpleNamespace(max_tokens=12000)) == {'max_tokens': 12000}
+    assert AgentConfiguration(max_output_tokens=4000).output_model_settings(SimpleNamespace(max_tokens=12000)) == {'max_tokens': 4000}

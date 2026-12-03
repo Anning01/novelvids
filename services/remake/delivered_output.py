@@ -10,6 +10,10 @@ from schemas.remake_visible_refs import RemakeShot, RemakeShortStoryboard
 from services.remake.asset_validation import render_remake_assets
 
 
+class RemakeOutputFormatError(ValueError):
+    """The response did not contain the requested asset or shot fields."""
+
+
 def decoded(value):
     if isinstance(value, str):
         text = value.strip()
@@ -52,10 +56,13 @@ def _inventory_sections(reply):
 
 def delivered_assets(reply, snapshot, language, aspect_ratio):
     data = _inventory_sections(reply)
+    groups = ('characters', 'scenes', 'objects')
+    if not isinstance(data, dict) or not any(isinstance(data.get(group), list) for group in groups):
+        raise RemakeOutputFormatError("视频分析模型未返回资产清单，请检查模型的视频输入。")
     inventory = {}
     name_limit = Asset._meta.fields_map["canonical_name"].max_length
-    for group in ('characters', 'scenes', 'objects'):
-        entries = data.get(group) if isinstance(data, dict) else None
+    for group in groups:
+        entries = data.get(group)
         entries = unpack_asset_rows(entries, {'name','description','label','visual_fields','appearances'})
         rows = []
         for entry in entries if isinstance(entries, list) else ():
@@ -93,6 +100,16 @@ def raw_shot(value):
                              'asset_name': name, 'visual_description': ref.get('visual_description') if isinstance(ref.get('visual_description'), str) else ''})
     return {'source_prompt_text':text or json.dumps(value,ensure_ascii=False,indent=2),
             'asset_refs':refs, 'actions':[], 'transition':''}
+
+
+def structured_shot_reply(reply, *, batch=False):
+    value = decoded(reply)
+    if batch:
+        if not isinstance(value, dict) or not isinstance(value.get('shots'), list):
+            raise RemakeOutputFormatError("视频分析模型未返回分镜列表，请检查模型的视频输入。")
+    elif not isinstance(value, dict) or not (value.keys() & (RemakeShot.model_fields.keys() | {'prompt'})):
+        raise RemakeOutputFormatError("视频分析模型未返回分镜字段，请检查模型的视频输入。")
+    return value
 
 
 def delivered_shot(reply):

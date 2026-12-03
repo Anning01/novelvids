@@ -164,7 +164,7 @@ async def generate(execution, facts: dict) -> dict:
     async def invoke():
         nonlocal rejected
         try:
-            async with recorded.request_stream(messages, limits.output_model_settings(chosen.max_tokens), request) as stream:
+            async with recorded.request_stream(messages, limits.output_model_settings(chosen), request) as stream:
                 await activity(None, stream)
                 response = stream.get()
         except ModelHTTPError as error:
