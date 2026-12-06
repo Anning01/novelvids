@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from schemas.voice_design import VoiceDesignRequest
 
 from services.audio_references import MAX_AUDIO_BYTES
+from services.platform.call_errors import platform_error_text
 from utils.messages import localized_message as msg
 
 
@@ -26,13 +27,21 @@ class VoiceSample:
 async def synthesize_voice(client: httpx.AsyncClient, config, request: VoiceDesignRequest) -> VoiceSample:
     header = {"api-key": config.api_key} if config.api_protocol == "mimo_voice_design" else {
         "Authorization": f"Bearer {config.api_key}"}
+    header["Accept-Language"] = "zh-CN, zh;q=0.9"
     payload = request.model_dump(mode="json")
     payload["model"] = config.model
     response = await client.post(config.base_url.rstrip("/") + "/chat/completions", headers=header, json=payload)
     response.raise_for_status()
     try:
         body = response.json()
-        encoded = body["choices"][0]["message"]["audio"]["data"]
+        if isinstance(body, dict) and (body.get("error") or body.get("status") in {"failed","cancelled","canceled"}):
+            raise HTTPException(502, platform_error_text(body, secret=config.api_key,
+                                request_id=response.headers.get("X-Cat-Request-Id")))
+        choice = body["choices"][0]
+        if choice.get("error"):
+            raise HTTPException(502, platform_error_text(choice, secret=config.api_key,
+                                request_id=response.headers.get("X-Cat-Request-Id")))
+        encoded = choice["message"]["audio"]["data"]
         if not isinstance(encoded, str) or len(encoded) > ((MAX_AUDIO_BYTES + 2) // 3) * 4:
             raise ValueError("Invalid WAV size")
         data = base64.b64decode(encoded, validate=True)

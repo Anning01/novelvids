@@ -11,6 +11,7 @@ from services.billing.platform import begin_platform_call, capture_platform_resp
 from services.billing.pricing import compute_voice_design_cost
 from services.billing.recorder import billing_recorder, _consume_team_balance
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
+from services.platform.call_errors import platform_error_text, response_error_body
 from utils.messages import localized_message as msg
 
 
@@ -41,9 +42,10 @@ async def run_voice_model(config, *, project, user_id, kind, execute):
         completed = True
         return result
     except httpx.HTTPStatusError as error:
-        if error.response.status_code == 402:
-            raise HTTPException(402, msg("模型账户可用额度不足")) from None
-        raise HTTPException(502, msg("音色设计模型调用失败，请检查模型配置后重试")) from None
+        response = error.response
+        reason = platform_error_text(response_error_body(response), secret=config.api_key, status=response.status_code,
+                                     request_id=response.headers.get("X-Cat-Request-Id"))
+        raise HTTPException(402 if response.status_code == 402 else 502, reason) from None
     except httpx.RequestError:
         raise HTTPException(502, msg("音色设计模型调用失败，请检查模型配置后重试")) from None
     finally:

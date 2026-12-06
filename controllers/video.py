@@ -739,7 +739,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
             403: localized_message('模型平台拒绝读取此视频，请检查账号和模型权限后重新连接。原任务已保留，请勿重新生成。'),
         }
         if query_blocked.get('config_version') == config_version:
-            raise HTTPException(409, query_help[query_blocked['http_status']])
+            raise HTTPException(409, query_blocked.get('reason') or query_help[query_blocked['http_status']])
         generator = get_generator(config)
         try:
             if config.api_protocol == "novelvids" and metadata.get("download_retry_pending"):
@@ -747,12 +747,16 @@ class VideoController(CRUDBase[Video, dict, dict]):
             else:
                 result = await generator.query(video.external_task_id)
         except VideoProviderError as error:
+            cat_detail = str(error) if config.api_protocol == "novelvids" else None
             if error.status_code not in {401, 403}:
+                if cat_detail:
+                    raise HTTPException(error.status_code or 502, detail=cat_detail) from None
                 raise
+            reason = cat_detail or query_help[error.status_code]
             await Video.filter(id=video.id).update(metadata={**metadata, 'query_blocked': {
-                'config_version': config_version, 'http_status': error.status_code}})
+                'config_version': config_version, 'http_status': error.status_code, 'reason':reason}})
             logger.warning('Video query authorization blocked: video_id=%s http_status=%s', video_id, error.status_code)
-            raise HTTPException(409, query_help[error.status_code]) from None
+            raise HTTPException(409, reason) from None
         metadata.pop('query_blocked', None)
         video.metadata = metadata
         logger.info(

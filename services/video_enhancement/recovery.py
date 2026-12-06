@@ -51,13 +51,15 @@ async def _collect_export(task: AiTask, export: ChapterExport):
                     export.collection_complete = True
                     await export.save(update_fields=['provider_result', 'collection_complete', 'updated_at'])
                     await AiTask.filter(id=task.id).update(status=5 if current.status == 5 else 4, stage='needs_review',
-                        error_message=localized_message('生成服务未返回可用结果，可以重新生成'))
+                        error_message=str(error))
                 return
             await AiTask.filter(id=task.id).exclude(status=5).update(error_message=None)
             if receipt.status in {'running', 'processing'}:
                 return
             export.provider_result = {'status': receipt.status, 'result': receipt.result,
                 'expires_at': receipt.expires_at, 'error_code': (receipt.error or {}).get('code')}
+            if receipt.status == 'failed' and isinstance(receipt.error, dict) and receipt.error.get("message"):
+                export.provider_result["error_message"] = receipt.error["message"]
             await export.save(update_fields=['provider_result', 'updated_at'])
         await ChapterExport.filter(id=export.id).update(submission_slot=False)
         billing_pending = False
@@ -69,7 +71,7 @@ async def _collect_export(task: AiTask, export: ChapterExport):
         # Save the expiring result even if accounting is temporarily unavailable.
         if export.provider_result['status'] == 'failed':
             await AiTask.filter(id=task.id).exclude(status=5).update(status=4,
-                stage='billing_pending' if billing_pending else 'failed', error_message=localized_message('供应商画质增强失败'))
+                stage='billing_pending' if billing_pending else 'failed', error_message=export.provider_result.get('error_message') or localized_message('供应商画质增强失败'))
             export.collection_complete = not billing_pending
             await export.save(update_fields=['collection_complete', 'updated_at'])
             return

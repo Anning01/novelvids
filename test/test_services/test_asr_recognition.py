@@ -124,14 +124,15 @@ async def test_volc_client_submit_error():
 
     with patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
         mock_post.return_value = submit_response
-        with pytest.raises(RuntimeError, match="提交语音识别任务失败"):
+        with pytest.raises(RuntimeError, match="Invalid key"):
             await client.recognize(audio_bytes=b"fake-audio")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("protocol", "endpoint"), [
     ("novelvids", "https://cat.example/v1"), ("volcengine_openspeech", "https://cat.example/v1/api/v3/auc/bigmodel")])
-async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint):
+@pytest.mark.parametrize("terminal_failure", [False, True])
+async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint, terminal_failure):
     monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
     novel = await Novel.create(name="CAT subtitles")
     chapter = await Chapter.create(novel=novel, number=1, name="Chapter", content="")
@@ -156,12 +157,23 @@ async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monke
             return httpx.Response(200, headers={"X-Api-Status-Code":"20000002"}, json={"task_id":"asr-1"})
         assert request.url.path == "/v1/api/v3/auc/bigmodel/query"
         assert request.headers["x-api-request-id"] == "asr-1"
+        if terminal_failure:
+            from urllib.parse import quote
+            return httpx.Response(200, headers={"X-Api-Status-Code":"45000006","X-Cat-Request-Id":"cat-trace",
+                "X-Api-Message":quote("音轨总时长 16.44 秒，最多 15 秒。",safe="")}, json={"error":{"details":["请裁剪第二段音频。"]}})
         return httpx.Response(200, headers={"X-Api-Status-Code":"20000000"}, json={"result":{"utterances":[]}})
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
-    result = await recognize_and_apply_subtitles(chapter.id, SimpleNamespace(team_id=None,user=None),
+    operation = recognize_and_apply_subtitles(chapter.id, SimpleNamespace(team_id=None,user=None),
         EditDocument(width=1280, height=720, fps=24, clips=[]))
-    assert result["subtitles_created"] == 0
+    if terminal_failure:
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as rejected:
+            await operation
+        assert "音轨总时长 16.44 秒，最多 15 秒。" in rejected.value.detail
+        assert "请裁剪第二段音频。" in rejected.value.detail and "cat-trace" in rejected.value.detail
+    else:
+        assert (await operation)["subtitles_created"] == 0
     media = resolve.await_args.args[0]
     assert (media.content, media.content_type) == (b"mp3-audio", "audio/mpeg")
 

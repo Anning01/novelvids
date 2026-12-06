@@ -8,6 +8,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import httpx
+from services.platform.call_errors import platform_error_text, response_error_body
 from services.platform.http_contract import check_upstream_response, public_task_error
 from pydantic import BaseModel, Field, ValidationError
 
@@ -86,9 +87,17 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             return {"id":task_id, "status":"failed", "error":localized_message("平台没有此视频请求的受理记录")}
         check_upstream_response(response)
         platform = self.config.api_protocol == "novelvids"
-        trace = request_id(response)
+        trace = (response.headers.get("x-cat-request-id") if platform else None) or request_id(response)
         if platform and not trace and isinstance(data, dict):
             trace = data.get("id")
+        if platform and (response.status_code >= 400 or isinstance(data, dict)
+                         and (data.get("error") or data.get("status") == "failed")):
+            message = platform_error_text(response_error_body(response), secret=self.config.api_key,
+                                          status=response.status_code, request_id=trace)
+            if response.status_code >= 400:
+                raise VideoProviderError(message, status_code=response.status_code,
+                    submission_uncertain=submitting and (response.status_code >= 500 or response.status_code == 408))
+            return {**data, "error": message}
         if response.status_code >= 400:
             raise VideoProviderError(public_provider_error(data, status_code=response.status_code,
                 transport_request_id=trace, secrets=(self.config.api_key,), trusted_details=platform),

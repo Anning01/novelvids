@@ -435,3 +435,17 @@ async def test_only_retries_cat_capacity_rejections_before_admission(monkeypatch
         assert (await call)[0].url.endswith("result.png")
         assert len(attempts) == 2 and len(set(attempts)) == 1
         pause.assert_awaited_once_with(2)
+
+
+@pytest.mark.parametrize("status", [200, 422])
+async def test_cat_image_error_displays_complete_original_reason(monkeypatch, status):
+    reason = "本次参考素材总计 54.3 MB，最多 50 MB。\n请缩小第二张图片。"
+    transport = httpx.MockTransport(lambda req: httpx.Response(status, json={
+        "error":{"code":"UnlistedFutureCode", "message":reason}}, headers={"X-Cat-Request-Id":"cat-test-id"}))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**{**kw, "transport":transport}))
+    with pytest.raises(ImageGenerationError) as error:
+        await generate_images(base_url="https://platform.example/v1",api_key="fixture-key",
+                              model="public-image",prompt="test",api_protocol="novelvids")
+    assert str(error.value).partition("\n\n")[0] == reason
+    assert "error_code=UnlistedFutureCode" in str(error.value) and "request_id=cat-test-id" in str(error.value)

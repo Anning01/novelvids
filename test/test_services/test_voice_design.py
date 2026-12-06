@@ -288,3 +288,29 @@ def test_voice_prompt_keeps_facts_separate_and_uses_project_language(language, e
     assert expected in system
     assert "阿宁" not in system
     assert json.loads(user) == {"name": "阿宁"}
+
+
+@pytest.mark.parametrize("status", [200, 402, 422])
+async def test_voice_design_model_reason_reaches_caller_without_generic_wav_error(monkeypatch, status):
+    import httpx
+    from services.billing.voice_design import run_voice_model
+    from services.voice_design_protocol import synthesize_voice
+    from schemas.voice_design import VoiceDesignRequest
+
+    original = httpx.AsyncClient
+    detail = "试听文本长度 4321 字，最多 4000 字。"
+    def reply(request):
+        return httpx.Response(status,headers={"X-Cat-Request-Id":"trace-voice"},
+            json={"error":{"code":"future_voice_rule","message":detail}})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(reply), **kw))
+    provider = SimpleNamespace(id=0, model="voice", base_url="https://voice.example/v1", api_key="fixture",
+                               api_protocol="openai_compatible", scope="team")
+    payload = VoiceDesignRequest.model_validate({"model":"voice","messages":[
+        {"role":"user","content":"清晰"},{"role":"assistant","content":"你好"}],"audio":{"format":"wav"}})
+    async def execute(client):
+        await synthesize_voice(client, provider, payload)
+        pytest.fail("rejected voice request must not produce billable usage")
+    with pytest.raises(HTTPException) as error:
+        await run_voice_model(provider, project=SimpleNamespace(id=1,team_id=2), user_id=3, kind="voice_design", execute=execute)
+    assert error.value.status_code == (402 if status==402 else 502)
+    assert detail in error.value.detail and "trace-voice" in error.value.detail

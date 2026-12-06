@@ -7,6 +7,7 @@ import asyncio
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
+from services.platform.call_errors import platform_error_text, response_error_body
 from utils.messages import localized_message
 
 
@@ -30,7 +31,7 @@ class MediaKitClient:
         self.base_url = base_url.rstrip('/')
         self.api_key = api_key
         self.http = http
-        self.headers = {'Authorization': 'Bearer ' + api_key}
+        self.headers = {'Authorization': 'Bearer ' + api_key, 'Accept-Language':'zh-CN, zh;q=0.9'}
         self.last_request_id: str | None = None
 
     @classmethod
@@ -45,18 +46,24 @@ class MediaKitClient:
             return client(snapshot, config, http=http, task_id=task_id)
         return cls(snapshot['base_url'], config.api_key, http=http)
 
+    def _error(self, response, *, definite=False):
+        message = platform_error_text(response_error_body(response), secret=self.api_key,
+            status=response.status_code, request_id=response.headers.get("X-Cat-Request-Id"))
+        return MediaKitError(message, definite_rejection=definite, status_code=response.status_code)
+
     async def _request(self, method: str, path: str, **kwargs) -> dict:
         try:
             response = await self.http.request(method, self.base_url + path,
                 headers=self.headers, **kwargs)
-            if response.status_code in {400, 401, 402, 403, 404, 410, 413, 415, 422, 429}:
-                raise MediaKitError(localized_message('MediaKit 拒绝请求（HTTP {p0}）',p0=response.status_code), definite_rejection=True, status_code=response.status_code)
+            if response.is_error:
+                raise self._error(response, definite=response.status_code in {400,401,402,403,404,410,413,415,422,429})
             response.raise_for_status()
             payload = response.json()
-            if isinstance(payload,dict) and isinstance(payload.get('request_id'),str):
-                self.last_request_id = payload['request_id']
+            self.last_request_id = response.headers.get("X-Cat-Request-Id")
+            if not self.last_request_id and isinstance(payload,dict) and isinstance(payload.get("request_id"),str):
+                self.last_request_id = payload["request_id"]
             if not isinstance(payload, dict) or payload.get('success') is not True:
-                raise MediaKitError(localized_message('MediaKit 未接受请求'))
+                raise self._error(response)
             return payload
         except MediaKitError:
             raise
@@ -75,6 +82,11 @@ class MediaKitClient:
 
     async def query(self, task_id: str) -> MediaKitTask:
         result = await self._request('GET', '/api/v1/tasks/' + quote(task_id, safe=''))
+        if result.get("status") == "failed":
+            # Some gateways put the reason next to status; others nest it under error.
+            reason = platform_error_text(result, secret=self.api_key, request_id=self.last_request_id)
+            error = result.get("error")
+            result = {**result, "error":{"message":reason, "code":error.get("code") if isinstance(error, dict) else None}}
         try:
             task = MediaKitTask.model_validate(result)
         except ValidationError:

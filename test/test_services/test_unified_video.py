@@ -274,7 +274,7 @@ async def test_studio_keeps_concrete_cat_api_video_error(monkeypatch, status):
         failed = await generator.query("cat-task-123")
         assert failed["status"] == TaskStatusEnum.failed
         detail = failed["metadata"]["error"]
-    assert "参考素材总大小不能超过 50 MB" in detail
+    assert "Reference media exceeds 50 MB" in detail
     assert "ReferenceMediaTotalSizeExceeded" in detail and "cat-task-123" in detail
 
 
@@ -333,3 +333,22 @@ async def test_storage_failure_is_safe_to_retry_and_does_not_leak_details(monkey
     assert not exc.value.submission_uncertain
     assert "private-key" not in "".join(traceback.format_exception(exc.value))
     assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize("status", [200, 422])
+async def test_cat_api_diagnostics_preserve_multiline_reason_and_unknown_code(monkeypatch, status):
+    config = await config_for("minimax_h3")
+    config.api_protocol = "novelvids"
+    message = "参考音频合计 16.44 秒，最多 15 秒。\n参考素材总大小 54.3 MB，不能超过 50 MB。"
+    body = {"id":"cat-task-123", "status":"failed","error":{"code":"NewValidatorV7","message":message}}
+    transport = httpx.MockTransport(lambda _: httpx.Response(status,json=body,headers={"x-cat-request-id":"cat-task-123"}))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:client(**{**kw, "transport":transport}))
+    if status == 422:
+        with pytest.raises(VideoProviderError) as exc:
+            await get_generator(config).submit("pan", duration=6)
+        detail = str(exc.value)
+    else:
+        detail = (await get_generator(config).query("cat-task-123"))["metadata"]["error"]
+    assert detail.partition("\n\n")[0] == message
+    assert "error_code=NewValidatorV7" in detail and "request_id=cat-task-123" in detail

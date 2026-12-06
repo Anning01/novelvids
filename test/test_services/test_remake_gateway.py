@@ -279,7 +279,7 @@ async def test_gateway_does_not_retry_provider_4xx_and_logs_only_safe_metadata(
         body = {
             "error": {
                 "code": "InvalidParameter",
-                "message": "secret-key-that-must-not-leak provider payload",
+                "message": "参考视频总时长为 16.44 秒，最长 15 秒。 secret-key-that-must-not-leak",
             }
         }
 
@@ -299,7 +299,8 @@ async def test_gateway_does_not_retry_provider_4xx_and_logs_only_safe_metadata(
 
     assert len(client.endpoint.requests) == 1
     assert raised.value.error_code == "REMAKE_ANALYSIS_REQUEST_INVALID"
-    assert "当前模型能力不兼容" in str(raised.value)
+    assert "参考视频总时长为 16.44 秒，最长 15 秒。" in str(raised.value)
+    assert "secret-key-that-must-not-leak" not in str(raised.value)
     assert "status=400" in caplog.text
     assert "code=InvalidParameter" in caplog.text
     assert "request_id=request-safe-id" in caplog.text

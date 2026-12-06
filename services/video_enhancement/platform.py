@@ -38,8 +38,8 @@ class CatMediaKitClient(MediaKitClient):
             if client is None:
                 raise MediaKitError(localized_message('增强服务不可用'), definite_rejection=True)
             return await client.resolve(source)
-        except VideoProviderError:
-            raise MediaKitError(localized_message('MediaKit 原片临时上传失败'), definite_rejection=True) from None
+        except VideoProviderError as exc:
+            raise MediaKitError(str(exc), definite_rejection=True) from None
 
     async def submit(self, video_url, client_token, *, queue_id=None, resolution='1080p'):
         return await super().submit(await self._media_reference(video_url), client_token,
@@ -64,11 +64,12 @@ class PlatformMediaKitClient(CatMediaKitClient):
             response = await self.http.post(self.base_url + '/api/v1/tools/enhance-video-generative',
                 headers={**self.headers, 'Idempotency-Key': str(row.request_key)}, json=payload)
             await capture_platform_response(row, response)
-            if response.status_code in {400, 401, 402, 403, 404, 413, 415, 422, 429}:
-                raise MediaKitError(localized_message('MediaKit 拒绝请求（HTTP {p0}）', p0=response.status_code),
-                    definite_rejection=True, status_code=response.status_code)
+            if response.is_error:
+                raise self._error(response, definite=response.status_code in {400,401,402,403,404,413,415,422,429})
             response.raise_for_status()
             result = response.json()
+            if isinstance(result,dict) and (result.get("success") is False or result.get("error")):
+                raise self._error(response)
             task_id = result.get('task_id') if isinstance(result, dict) and result.get('success') is True else None
             if not isinstance(task_id, str) or not task_id:
                 raise MediaKitError(localized_message('增强服务未返回任务编号，可以重新生成'))

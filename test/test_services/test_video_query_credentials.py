@@ -16,8 +16,8 @@ from models.video import Video
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('http_status', [401, 403])
-async def test_revoked_provider_key_pauses_query_and_recovers_same_video_after_reconnect(http_status, client):
-    novel = await Novel.create(name='Recover accepted video')
+async def test_revoked_provider_key_pauses_query_and_recovers_same_video_after_reconnect(http_status, client, editor_headers):
+    novel = await Novel.create(name='Recover accepted video', team_id=int(editor_headers['X-Team-Id']))
     chapter = await Chapter.create(novel=novel, number=1, name='one', content='test')
     scene = await Scene.create(chapter=chapter, sequence=1, prompt='test', duration=8)
     config = await AiModelConfig.create(task_type=4, name='video', model='nv-test', api_key='revoked-test-key',
@@ -29,7 +29,7 @@ async def test_revoked_provider_key_pauses_query_and_recovers_same_video_after_r
     async def send(_transport, request):
         sent.append(request)
         if request.headers['Authorization'] == 'Bearer revoked-test-key':
-            return httpx.Response(http_status, json={'error': {'message': 'secret provider error', 'code': 'invalid_api_key'}})
+            return httpx.Response(http_status, json={'error': {'message': '视频结果读取权限已撤销，请核对账号。 Bearer revoked-test-key', 'code': 'invalid_api_key'}})
         return httpx.Response(200, json={'id': 'accepted-original', 'status': 'completed',
             'metadata': {'url': 'https://example.test/result.mp4', 'duration': 8}})
     with patch.object(httpx.AsyncHTTPTransport, 'handle_async_request', send), \
@@ -39,11 +39,12 @@ async def test_revoked_provider_key_pauses_query_and_recovers_same_video_after_r
             with pytest.raises(HTTPException) as error:
                 await video_controller.query_status(video.id)
             assert error.value.status_code == 409
-            assert '重新连接' in str(error.value.detail)
-            assert 'secret' not in str(error.value.detail)
-        response = await client.get(f'/api/video/query/{video.id}')
+            assert '视频结果读取权限已撤销，请核对账号。' in str(error.value.detail)
+            assert 'revoked-test-key' not in str(error.value.detail)
+        response = await client.get(f'/api/video/query/{video.id}', headers=editor_headers)
         assert response.status_code != 500
         assert response.json()['code'] == 409
+        assert '视频结果读取权限已撤销，请核对账号。' in response.json()['message']
         assert len(sent) == 1
         await video.refresh_from_db()
         assert video.status == 2 and video.external_task_id == 'accepted-original'

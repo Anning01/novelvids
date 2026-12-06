@@ -1,5 +1,6 @@
 {
   "videoTariff": {
+    "上游未提供具体错误原因。": "The provider did not supply an error reason.",
     "每条视频": "video",
     "生成视频（元 / 条）": "Generated video (CNY per video)"
   },
