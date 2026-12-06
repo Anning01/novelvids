@@ -30,6 +30,7 @@ const emit = defineEmits<{
 const errorRecord = ref<Video | null>(null)
 const removing = ref<number>()
 
+const errorDetails = computed(() => errorRecord.value ? formatVideoGenerationError(errorMessage(errorRecord.value)) : null)
 const sortedRecords = computed(() => [...props.records].sort((left, right) => right.id - left.id))
 
 function errorMessage(record: Video) {
@@ -150,18 +151,23 @@ async function remove(record: Video, position: number) {
     <p v-else class="video-history__empty"><VideoIcon :size="15" />{{ tr('生成后会在这里保留视频版本') }}</p>
 
     <Teleport to="body">
-      <div v-if="errorRecord" class="video-history-error-backdrop" @click.self="closeError">
+      <div v-if="errorRecord && errorDetails" class="video-history-error-backdrop" @click.self="closeError">
         <section class="video-history-error-dialog" role="dialog" aria-modal="true" aria-labelledby="video-history-error-title" @keydown.esc="closeError">
           <header>
             <span><TriangleAlert :size="18" /></span>
             <div>
-              <strong id="video-history-error-title">{{ formatVideoGenerationError(errorMessage(errorRecord)).title }}</strong>
+              <strong id="video-history-error-title">{{ errorDetails.title }}</strong>
               <small>{{ tr('视频版本') }} {{ errorRecord.id }} · {{ displayTime(errorRecord.created_at) }}</small>
             </div>
             <button type="button" :aria-label="tr('关闭失败原因')" @click="closeError"><X :size="16" /></button>
           </header>
-          <p>{{ formatVideoGenerationError(errorMessage(errorRecord)).message }}</p>
-          <p class="video-history-error-dialog__suggestion">{{ formatVideoGenerationError(errorMessage(errorRecord)).suggestion }}</p>
+          <p class="video-history-error-message">{{ errorDetails.message }}</p>
+          <p v-if="errorDetails.errorCode || errorDetails.httpStatus || errorDetails.requestId || errorDetails.param" class="video-history-error-fields">
+            <span v-if="errorDetails.errorCode">{{ tr('错误码') }} {{ errorDetails.errorCode }}</span>
+            <span v-if="errorDetails.param">{{ tr('参数') }} {{ errorDetails.param }}</span>
+            <span v-if="errorDetails.httpStatus">HTTP {{ errorDetails.httpStatus }}</span>
+            <span v-if="errorDetails.requestId">{{ tr('请求编号') }} {{ errorDetails.requestId }}</span>
+          </p>
           <footer>
             <button type="button" class="video-history-error-dialog__cancel" @click="closeError">{{ tr('关闭') }}</button>
             <button type="button" class="video-history-error-dialog__retry" :disabled="busy" @click="retryFailedRecord"><RotateCcw :size="13" />{{ tr('重新生成') }}</button>
@@ -205,7 +211,8 @@ async function remove(record: Video, position: number) {
 .video-history-error-dialog > header button { display: grid; width: 28px; height: 28px; padding: 0; place-items: center; border: 0; border-radius: 7px; color: var(--app-text-muted,#858b99); background: transparent; cursor: pointer; }
 .video-history-error-dialog > header button:hover { color: var(--app-text,#313542); background: var(--app-fill-subtle,#f3f4f8); }
 .video-history-error-dialog > p { margin: 0; padding: 0 15px; color: var(--app-text-secondary,#5f6574); font-size: 11px; line-height: 1.65; }
-.video-history-error-dialog > .video-history-error-dialog__suggestion { margin-top: 7px; color: #bd4d60; }
+.video-history-error-fields { display:flex; flex-wrap:wrap; gap:4px 12px; overflow-wrap:anywhere; }
+.video-history-error-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .video-history-error-dialog > footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 13px; padding: 11px 15px; border-top: 1px solid var(--app-border,#eceef3); background: var(--app-fill-subtle,#fafbfc); }
 .video-history-error-dialog > footer button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 5px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
 .video-history-error-dialog__cancel { color: var(--app-text-secondary,#5d6371); background: #fff; box-shadow: inset 0 0 0 1px var(--app-border,#e1e4eb); }

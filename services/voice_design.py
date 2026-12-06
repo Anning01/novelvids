@@ -29,6 +29,7 @@ from services.creation_agent.handler import configured_model
 from services.oss import make_upload_key, oss
 from services.voice_design_protocol import VOICE_PROTOCOLS, synthesize_voice
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
+from services.platform.call_errors import platform_error_text
 from utils.messages import localized_message as msg
 
 logger = logging.getLogger(__name__)
@@ -130,9 +131,8 @@ async def _describe_voice(config, *, project, user_id, facts, language) -> Voice
         raw = await run_voice_model(config, project=project, user_id=user_id, kind="text", execute=execute)
         return VoiceDesignDraft.model_validate_json(raw)
     except ModelHTTPError as error:
-        if error.status_code == 402:
-            raise HTTPException(402, msg("模型账户可用额度不足")) from None
-        raise HTTPException(502, msg("角色音色描述生成失败，请检查文本模型后重试")) from None
+        reason = platform_error_text(error.body, secret=config.api_key, status=error.status_code)
+        raise HTTPException(402 if error.status_code == 402 else 502, reason) from None
     except (ValidationError, AgentRunError):
         raise HTTPException(502, msg("角色音色描述生成失败，请检查文本模型后重试")) from None
 

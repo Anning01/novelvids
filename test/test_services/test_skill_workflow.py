@@ -1048,7 +1048,7 @@ async def test_remake_agent_sends_video_url_and_never_stores_binary_in_audit(
         if failure_status:
             return httpx.Response(failure_status, json={"error": {
                 "code": "AuthenticationError" if failure_status in {401, 403} else "InternalError",
-                "message": "private provider response must not leak",
+                "message": "原片超过 50 MB，请降低分辨率。 https://private.example/?signature=secret",
             }})
         if json_mode:
             return completion_stream_response({'id':'completion','created':1,'model':'video-analysis','object':'chat.completion',
@@ -1127,8 +1127,9 @@ async def test_remake_agent_sends_video_url_and_never_stores_binary_in_audit(
             assert receipt.state == ("failed" if failure_status in {401, 403, 429} else "uncertain")
             assert len(seen) == 1
             assert f"status={failure_status}" in caplog.text
-            assert "private provider response" not in str(raised.value)
-            assert "private provider response" not in caplog.text
+            assert "原片超过 50 MB，请降低分辨率。" in str(raised.value)
+            assert "private.example" not in str(raised.value)
+            assert "原片超过 50 MB" not in caplog.text
             return
         result = await analysis
         assert result == {"characters": [], "scenes": [], "objects": []}

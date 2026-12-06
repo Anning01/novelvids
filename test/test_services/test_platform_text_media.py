@@ -29,7 +29,7 @@ async def test_platform_model_submits_url_parts_for_mixed_media(monkeypatch, pro
             uploads.append(source)
             return reference + ("4" * 32 + ".png" if source == public_image else "1" * 32 + ".mp4")
         uploads.append((source.content, source.content_type))
-        suffix = "png" if source.content_type == "image/png" else "wav"
+        suffix = source.content_type.split("/")[1]
         return reference + "2" * 32 + "." + suffix
 
     monkeypatch.setattr("services.oss.studio_client.studio_client", lambda *a, **kw: SimpleNamespace(resolve=resolve))
@@ -53,6 +53,7 @@ async def test_platform_model_submits_url_parts_for_mixed_media(monkeypatch, pro
     items = ["保留提示中的 /media/input.mp4", ImageUrl(public_image),
              BinaryContent(data=b"image", media_type="image/png", vendor_metadata={"detail": "high"}),
              VideoUrl("/media/input.mp4", vendor_metadata={"fps": 2, "url": "/media/stale.mp4"}),
+             BinaryContent(data=b"video", media_type="video/mp4"),
              BinaryContent(data=b"audio", media_type="audio/wav"), AudioUrl(original_audio)]
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as http:
         config = SimpleNamespace(api_protocol=api_protocol, text_api=protocol, base_url="https://cat.example/v1",
@@ -64,20 +65,24 @@ async def test_platform_model_submits_url_parts_for_mixed_media(monkeypatch, pro
     image, video, audio = (reference + digit * 32 + suffix for digit, suffix in
                            [("2", ".png"), ("1", ".mp4"), ("2", ".wav")])
     public_image_ref = reference + "4" * 32 + ".png"
+    uploaded_video = reference + "2" * 32 + ".mp4"
     if protocol == "chat_completions":
         parts = body["messages"][0]["content"]
         assert parts == [{"type": "text", "text": items[0]}, {"type": "image_url", "image_url": {"url": public_image_ref}},
             {"type": "image_url", "image_url": {"url": image, "detail": "high"}},
             {"type": "video_url", "video_url": {"url": video, "fps": 2}},
+            {"type": "video_url", "video_url": {"url": uploaded_video}},
             {"type": "audio_url", "audio_url": {"url": audio}}, {"type": "audio_url", "audio_url": {"url": original_audio}}]
     else:
         parts = body["input"][0]["content"]
         assert parts == [{"type": "input_text", "text": items[0]},
             {"type": "input_image", "image_url": public_image_ref, "detail": "auto"},
             {"type": "input_image", "image_url": image, "detail": "high"},
-            {"type": "input_file", "file_url": video}, {"type": "input_file", "file_url": audio},
+            {"type": "input_video", "video_url": video, "fps": 2},
+            {"type": "input_video", "video_url": uploaded_video}, {"type": "input_file", "file_url": audio},
             {"type": "input_file", "file_url": original_audio}]
-    assert uploads == [public_image, (b"image", "image/png"), "/media/input.mp4", (b"audio", "audio/wav")]
+    assert uploads == [public_image, (b"image", "image/png"), "/media/input.mp4",
+                       (b"video", "video/mp4"), (b"audio", "audio/wav")]
 
 
 @pytest.mark.asyncio

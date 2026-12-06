@@ -36,6 +36,8 @@ async def failure_message(task, *, failed_stage=None):
         return localized_message('本集拆解已取消。')
     if task.status != TaskStatusEnum.failed:
         return None
+    if reason := (task.response_data or {}).get("public_model_error"):
+        return reason
     if task.stage == 'needs_review':
         return localized_message('本集拆解未完成，点击重试可继续未完成片段，已完成分镜会保留。')
     diagnostic = task.error_message or ''

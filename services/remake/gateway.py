@@ -19,6 +19,7 @@ from openai import AsyncOpenAI
 from utils.image_protocol import is_cat_media_model
 from utils.model_limits import output_token_settings
 from services.llm.usage import completion_usage
+from services.platform.call_errors import platform_error_text, response_error_body
 
 MAX_MODEL_VIDEO_BYTES = 35_000_000
 VIDEO_INPUT_FPS = 1.0
@@ -36,10 +37,12 @@ class RemakeVideoAnalysisError(RuntimeError):
         message: str,
         *,
         error_code: str = ANALYSIS_ERROR_CODE,
+        public_model_error: str | None = None,
         usage: dict[str, int] | None = None,
     ) -> None:
         self.error_code = error_code
         self.user_message = message
+        self.public_model_error = public_model_error
         if error_code == ANALYSIS_ERROR_CODE or "（错误代码：" in message:
             display_message = localized_message(message)
         else:
@@ -369,7 +372,7 @@ class RemakeVideoAnalysisGateway:
                     return recovered
                 self._record_timing(index=index, schema_name=schema_name, started_at=started_at, attempts=1, status='failed', draft=draft)
                 _log_provider_failure(error, model=str(self.config.model), schema_name=schema_name, attempt=1)
-                message, error_code = _provider_failure(error, index=index)
+                message, error_code = _provider_failure(error, index=index, secret=self.config.api_key)
                 if context_version >= 3 and (getattr(error, "status_code", None) == 429
                                              or provider_pressure(_extract_error_detail(error))):
                     # The batch error only names one call. Keep the denial on its exact operation.
@@ -382,7 +385,8 @@ class RemakeVideoAnalysisGateway:
                             "http_status": getattr(error, "status_code", None),
                             "duration_ms": self.timings[-1]["duration_ms"],
                         })
-                raise RemakeVideoAnalysisError(message, error_code=error_code, usage=dict(self.usage)) from None
+                raise RemakeVideoAnalysisError(message, error_code=error_code, usage=dict(self.usage),
+                    public_model_error=message if isinstance(getattr(error,"status_code",None), int) else None) from None
             finally:
                 capacity_observer.reset(observer)
             data = dict(result) if isinstance(result, dict) else result.model_dump()
@@ -454,10 +458,11 @@ class RemakeVideoAnalysisGateway:
                         schema_name=schema_name,
                         attempt=attempt + 1,
                     )
-                    message, error_code = _provider_failure(error, index=index)
+                    message, error_code = _provider_failure(error, index=index, secret=self.config.api_key)
                     raise RemakeVideoAnalysisError(
                         message,
                         error_code=error_code,
+                        public_model_error=message if isinstance(getattr(error,"status_code",None), int) else None,
                         usage=dict(self.usage),
                     ) from None
                 await asyncio.sleep(self.retry_delays[attempt])
@@ -581,21 +586,24 @@ def _sanitize_error_detail(detail: str) -> str:
     return detail.strip()
 
 
-def _provider_failure(error: Exception, *, index: int) -> tuple[str, str]:
+def _provider_failure(error: Exception, *, index: int, secret: str = "") -> tuple[str, str]:
     from services.remake.delivered_output import RemakeOutputFormatError
     if isinstance(error, RemakeOutputFormatError):
         return str(error), "REMAKE_ANALYSIS_OUTPUT_INVALID"
     status_code = getattr(error, "status_code", None)
-    if status_code == 400:
-        return localized_message('视频分析请求与当前模型能力不兼容'), "REMAKE_ANALYSIS_REQUEST_INVALID"
-    if status_code in {401, 403}:
-        return localized_message('视频分析模型鉴权失败，请检查 API Key、访问白名单及模型权限'), "REMAKE_ANALYSIS_AUTH_FAILED"
-    if status_code == 404:
-        return localized_message('视频分析模型不存在或不可用'), "REMAKE_ANALYSIS_MODEL_NOT_FOUND"
-    if status_code == 429:
-        return localized_message('视频分析模型请求过于频繁，请稍后重试'), "REMAKE_ANALYSIS_RATE_LIMITED"
-    if isinstance(status_code, int) and status_code >= 500:
-        return localized_message('视频分析服务暂时不可用'), "REMAKE_ANALYSIS_PROVIDER_UNAVAILABLE"
+    if isinstance(status_code, int) and status_code >= 400:
+        # Keep the workbench's existing workflow classifications separate from the user message.
+        workflow_codes = {
+            400: "REMAKE_ANALYSIS_REQUEST_INVALID", 401: "REMAKE_ANALYSIS_AUTH_FAILED",
+            403: "REMAKE_ANALYSIS_AUTH_FAILED", 404: "REMAKE_ANALYSIS_MODEL_NOT_FOUND", 429: "REMAKE_ANALYSIS_RATE_LIMITED",
+        }
+        code = workflow_codes.get(status_code, "REMAKE_ANALYSIS_PROVIDER_UNAVAILABLE" if status_code >= 500 else ANALYSIS_ERROR_CODE)
+        body = getattr(error, "body", None)
+        http_response = getattr(error, "response", None)
+        if body is None and http_response is not None:
+            body = response_error_body(http_response)
+        trace = http_response.headers.get("X-Cat-Request-Id") if http_response is not None else None
+        return platform_error_text(body, secret=secret, status=status_code, request_id=trace), code
     error_type = type(error).__name__.lower()
     if "connection" in error_type or "timeout" in error_type:
         return localized_message('无法连接视频分析服务'), "REMAKE_ANALYSIS_CONNECTION_FAILED"

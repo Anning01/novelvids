@@ -19,32 +19,13 @@ const emit = defineEmits<{
 }>()
 
 const details = computed(() => formatVideoGenerationError(props.error))
-
-const title = computed(() => {
-  if (!props.reference) return details.value.title
-  if (details.value.category === 'privacy') return tr('参考图「{p0}」包含真人信息', { p0: props.reference.label })
-  if (details.value.category === 'download') return tr('参考图「{p0}」下载失败', { p0: props.reference.label })
-  return tr('参考图「{p0}」异常', { p0: props.reference.label })
-})
-
-const message = computed(() => {
-  if (!props.reference) return details.value.message
-  if (details.value.category === 'privacy') {
-    return tr('参考图「{p0}」可能包含真实人物，供应商因隐私保护拒绝了本次生成。', { p0: props.reference.label })
-  }
-  if (details.value.category === 'download') {
-    return tr('参考图「{p0}」地址无效或无法被供应商下载，请检查该素材是否可正常访问。', { p0: props.reference.label })
-  }
-  return tr('参考图「{p0}」触发异常：{p1}', { p0: props.reference.label, p1: details.value.message })
-})
 </script>
 
 <template>
   <div class="video-generation-error" role="alert">
     <span class="video-generation-error__icon"><TriangleAlert :size="24" /></span>
-    <strong>{{ title }}</strong>
-    <p>{{ message }}</p>
-    <p class="video-generation-error__suggestion">{{ details.suggestion }}</p>
+    <strong>{{ details.title }}</strong>
+    <p class="video-generation-error__message">{{ details.message }}</p>
 
     <button
       v-if="reference"
@@ -58,11 +39,14 @@ const message = computed(() => {
       <LocateFixed :size="14" />
     </button>
 
-    <details class="video-generation-error__technical">
+    <details v-if="details.errorCode || details.requestId || details.httpStatus || details.param" class="video-generation-error__technical">
       <summary>{{ tr('技术详情') }}</summary>
       <dl>
         <template v-if="details.errorCode">
           <dt>{{ tr('错误码') }}</dt><dd>{{ details.errorCode }}</dd>
+        </template>
+        <template v-if="details.param">
+          <dt>{{ tr('参数') }}</dt><dd>{{ details.param }}</dd>
         </template>
         <template v-if="details.httpStatus">
           <dt>HTTP</dt><dd>{{ details.httpStatus }}</dd>
@@ -80,6 +64,7 @@ const message = computed(() => {
 </template>
 
 <style scoped>
+.video-generation-error__message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .video-generation-error {
   display: grid;
   width: min(430px, calc(100% - 40px));
@@ -100,7 +85,6 @@ const message = computed(() => {
 .video-generation-error__icon { display: grid; width: 40px; height: 40px; place-items: center; color: #ff8292; border-radius: 10px; background: rgb(239 92 112 / 12%); }
 .video-generation-error > strong { font-size: 14px; line-height: 1.4; }
 .video-generation-error > p { margin: 0; font-size: 11px; line-height: 1.65; }
-.video-generation-error__suggestion { color: #ffc4cc; }
 .video-generation-error__reference { display: grid; width: min(270px,100%); grid-template-columns: 38px minmax(0,1fr) auto; align-items: center; gap: 9px; padding: 6px; border: 1px solid rgb(255 181 191 / 22%); border-radius: 9px; color: #fff1f3; background: rgb(255 255 255 / 7%); text-align: left; cursor: pointer; transition: border-color .16s ease,background .16s ease,transform .16s ease; }
 .video-generation-error__reference:hover { border-color: rgb(255 181 191 / 50%); background: rgb(255 255 255 / 11%); transform: translateY(-1px); }
 .video-generation-error__reference img { width: 38px; height: 30px; border-radius: 6px; object-fit: cover; }

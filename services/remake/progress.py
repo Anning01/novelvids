@@ -112,6 +112,7 @@ class RemakeProgressService:
                     "task": (
                         {
                             "id": str(task.id),
+                            "model_config_id": task.request_params.get("model_config_id"),
                             "status": task.status,
                             "stage": task.stage or "queued",
                             "progress": progress,

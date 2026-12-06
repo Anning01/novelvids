@@ -295,3 +295,17 @@ async def test_asset_failure_and_confirmed_shots_do_not_imply_persisted_scenes()
     after = (await service.snapshot(novel))['sources'][0]
     assert after['saved_scene_count'] == 1
     assert '道具' in after['task']['error_message']
+
+
+@pytest.mark.asyncio
+async def test_verified_provider_diagnostic_is_visible_on_remake_progress():
+    from services.ai_task_executor import ai_task_executor
+    from services.remake.handler import RemakeDecompositionError
+    novel = await Novel.create(name='失败说明', workflow_kind='remake')
+    source = await create_source(novel, 1, status=2, stage='extracting_assets', progress=20)
+    task = await AiTask.get(id=source.analysis_task_id)
+    reason = "解析输入失败：附件总计 53.4 MB，最多 50 MB。\n\nHTTP 400"
+    error = RemakeDecompositionError(message=reason, error_code="REMAKE_ANALYSIS_REQUEST_INVALID", public_model_error=reason)
+    await ai_task_executor._fail(task, str(error), error=error, record_usage=False)
+    text = (await RemakeProgressService().snapshot(novel))['sources'][0]['task']['error_message']
+    assert text == reason

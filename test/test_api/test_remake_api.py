@@ -66,6 +66,23 @@ async def test_retry_uses_source_team_for_global_admin_without_changing_ownershi
     assert len(tasks.tasks) == 1
 
 
+@pytest.mark.asyncio
+async def test_retry_model_choices_use_project_team_for_unscoped_admin(monkeypatch):
+    from types import SimpleNamespace
+    from auth.deps import AuthContext
+    from config import settings
+    from models.config import AiModelConfig
+    import api.remake as remake_api
+
+    monkeypatch.setattr(settings, "AUTH_ENABLED", True)
+    project = await Novel.create(name="重试团队候选", workflow_kind="remake", team_id=2, created_by=3)
+    reader = await AiModelConfig.create(name="project reader", model="team-reader", task_type=6,
+        team_id=2, supports_tool_calls=True, base_url="https://example.test", api_key="test", is_active=True)
+    ctx = AuthContext(user=SimpleNamespace(id=3), is_super_admin=True)
+    result = await remake_api.get_capabilities(ctx, novel_id=project.id)
+    assert result.data["analysis_models"] == [{"id": reader.id, "name": reader.name}]
+
+
 class FakeValidator:
     def validate_extension(self, filename: str) -> None:
         if Path(filename).suffix.lower() not in {".mp4", ".mov"}:
@@ -598,11 +615,15 @@ async def test_folder_upload_creates_sorted_chapters_and_dispatches_each_task(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retry_model", ["legacy", "original", "replacement"])
 async def test_create_dispatches_background_decomposition_and_failed_source_can_retry(
     client, monkeypatch, tmp_path,
-    configured_creation_agent,
+    configured_creation_agent, retry_model,
 ):
     import api.remake as remake_api
+    from models.agent_operation import AgentOperation
+    from models.config import AiModelConfig
+    from services.remake.checkpoints import completed_outputs
 
     install_services(monkeypatch, tmp_path, LocalProvider())
     run = AsyncMock()
@@ -613,6 +634,9 @@ async def test_create_dispatches_background_decomposition_and_failed_source_can_
     )
     upload_token = uploaded.json()["data"]["upload_token"]
 
+    reader = await AiModelConfig.create(name="reader", model="video-reader", task_type=6,
+        supports_json_output=True, base_url="https://example.test", api_key="test", is_active=True)
+    selection = {} if retry_model == "legacy" else {"model_config_id": reader.id}
     created = await client.post(
         "/api/remake/projects",
         json={
@@ -624,6 +648,7 @@ async def test_create_dispatches_background_decomposition_and_failed_source_can_
             "custom_style_prompt": None,
             "idempotency_key": "01916f1a-41aa-7000-8000-000000000002",
             "sources": [{"episode_number": 1, "upload_token": upload_token}],
+            **selection,
         },
     )
 
@@ -635,15 +660,36 @@ async def test_create_dispatches_background_decomposition_and_failed_source_can_
     source.media_status = "failed"
     await source.save(update_fields=["media_status", "updated_at"])
 
-    retried = await client.post(
-        f"/api/remake/projects/{source.novel_id}/sources/{source.id}/retry"
-    )
+    retry_url = f"/api/remake/projects/{source.novel_id}/sources/{source.id}/retry"
+    progress = await client.get(f"/api/remake/projects/{source.novel_id}/progress")
+    assert progress.json()["data"]["sources"][0]["task"]["model_config_id"] == selection.get("model_config_id")
+    await AgentOperation.create(task=first_task, key="model:remake:RemakeShot:1", state="completed",
+                                result={"prompt": "保留已完成分镜"})
+    if retry_model == "replacement":
+        await AiModelConfig.filter(id=reader.id).update(task_types=[1, 7])
+        foreign = await AiModelConfig.create(name="other team", model="team-reader", task_type=6,
+            team_id=8, supports_tool_calls=True, base_url="https://example.test", api_key="test", is_active=True)
+        for request in ({}, {"json": {"model_config_id": foreign.id}}):
+            rejected = (await client.post(retry_url, **request)).json()
+            assert rejected["data"]["error_code"] == "REMAKE_MODEL_UNAVAILABLE"
+        await source.refresh_from_db()
+        assert source.analysis_task_id == first_task.id
+        assert run.await_count == 1
+        replacement = await AiModelConfig.create(name="replacement", model="new-reader", task_type=6,
+            supports_json_output=True, base_url="https://example.test", api_key="test", is_active=True)
+        selection = {"model_config_id": replacement.id}
+        retried = await client.post(retry_url, json=selection)
+    else:
+        retried = await client.post(retry_url)
 
     assert retried.json()["code"] == 0
     assert run.await_count == 2
     second_task = run.await_args.args[0]
     assert second_task.id != first_task.id
     assert second_task.request_params["attempt"] == 2
+    assert second_task.request_params.get("model_config_id") == selection.get("model_config_id")
+    assert second_task.request_params["assistant_model_config_id"] == configured_creation_agent.id
+    assert (await completed_outputs(second_task.request_params))["model:remake:RemakeShot:1"] == {"prompt": "保留已完成分镜"}
     assert await AiTask.filter(id=second_task.id).exists()
 
 

@@ -20,7 +20,7 @@ from models.ai_task import AiTask
 from models.novel import Novel
 from models.remake_source import RemakeSource
 from prompts.styles import list_remake_styles
-from schemas.remake import RemakeProjectCreate, RemakeSourceOut
+from schemas.remake import RemakeProjectCreate, RemakeRetryIn, RemakeSourceOut
 from services.project_config import project_aspect_ratios, project_resolutions
 from services.ai_task_executor import ai_task_executor
 from services.remake.media import (
@@ -67,8 +67,13 @@ def _upload_data(upload) -> dict:
 
 
 @router.get("/capabilities", summary="获取重制工坊能力配置")
-async def get_capabilities(ctx: AuthContext = Depends(get_auth_context)):
+async def get_capabilities(ctx: AuthContext = Depends(get_auth_context), novel_id: int | None = None):
     from schemas.novel import NovelProperties
+    team_id = ctx.team_id
+    if novel_id is not None:
+        novel = await _get_remake_novel(novel_id, ctx)
+        if ctx.is_super_admin and team_id is None:
+            team_id = novel.team_id
     duration = NovelProperties.model_json_schema()["properties"]["shot_duration_max"]
     return ResponseSchema(
         data={
@@ -82,7 +87,7 @@ async def get_capabilities(ctx: AuthContext = Depends(get_auth_context)):
                 "max_duration_seconds": int(MAX_REMAKE_DURATION_SECONDS),
             },
             "shot_duration": {key: duration[key] for key in ("default", "minimum", "maximum")},
-            "analysis_models": [{"id": m.id, "name": m.name or m.model} for m in await available_analysis_models(ctx.team_id)],
+            "analysis_models": [{"id": m.id, "name": m.name or m.model} for m in await available_analysis_models(team_id)],
             "aspect_ratios": list(project_aspect_ratios()),
             "resolutions": list(project_resolutions()),
             "styles": list_remake_styles(),
@@ -349,6 +354,7 @@ async def retry_source(
     background_tasks: BackgroundTasks,
     ctx: AuthContext = Depends(get_auth_context),
     _: AuthContext = _EDITOR,
+    payload: RemakeRetryIn | None = None,
 ):
     await _get_remake_novel(novel_id, ctx)
     source = await RemakeSource.get_or_none(id=source_id, novel_id=novel_id)
@@ -358,6 +364,7 @@ async def retry_source(
         source.id,
         team_id=source.team_id if ctx.is_super_admin and ctx.team_id is None else ctx.team_id,
         user_id=ctx.user.id if ctx.user else None,
+        model_config_id=payload.model_config_id if payload else None,
     )
     task = await AiTask.get(id=result["task_id"])
     background_tasks.add_task(ai_task_executor.run, task)

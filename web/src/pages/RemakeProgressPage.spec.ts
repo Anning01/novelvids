@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/api'
+import AppSelect from '@/components/AppSelect.vue'
 import { TaskStatusEnum, type RemakeProgressSnapshot } from '@/types'
 import RemakeProgressPage from './RemakeProgressPage.vue'
 
@@ -15,6 +16,7 @@ vi.mock('vue-router', () => ({
 vi.mock('@/api', () => ({
   api: {
     remakeProjectProgress: vi.fn(),
+    remakeCapabilities: vi.fn(),
     streamRemakeProjectProgress: vi.fn(),
     retryRemakeSource: vi.fn(),
   },
@@ -36,6 +38,7 @@ function progressSnapshot(overrides: Partial<RemakeProgressSnapshot> = {}): Rema
       media_status: 'processing',
       task: {
         id: 'task-1',
+        model_config_id: 11,
         status: TaskStatusEnum.PROCESSING,
         stage: 'detecting_scenes',
         progress: 42,
@@ -51,6 +54,13 @@ function progressSnapshot(overrides: Partial<RemakeProgressSnapshot> = {}): Rema
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(api.remakeCapabilities).mockResolvedValue({
+    code: 0, message: 'ok', data: {
+      analysis_models: [{ id: 11, name: '分析模型 A' }, { id: 22, name: '分析模型 B' }],
+      media: { extensions: [], max_bytes: 0, max_duration_seconds: 0 }, aspect_ratios: [], resolutions: [], styles: [],
+      source_modes: { single_upload: true, folder_upload: true, history: true },
+    },
+  })
   vi.mocked(api.remakeProjectProgress).mockResolvedValue({
     code: 0,
     message: 'ok',
@@ -78,6 +88,7 @@ describe('RemakeProgressPage', () => {
     expect(retry().attributes('aria-busy')).toBe('true')
     await retry().trigger('click')
     expect(api.retryRemakeSource).toHaveBeenCalledOnce()
+    expect(api.retryRemakeSource).toHaveBeenCalledWith(28, 9, 11)
     rejectRetry(new Error('重制来源不存在'))
     await flushPromises()
 
@@ -98,6 +109,25 @@ describe('RemakeProgressPage', () => {
     expect(api.retryRemakeSource).toHaveBeenCalledTimes(2)
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme
+  })
+
+  it('requires a replacement when the previous model is no longer available', async () => {
+    const failed = progressSnapshot({ aggregate_status: 'failed', terminal: true })
+    Object.assign(failed.sources[0].task!, { status: TaskStatusEnum.FAILED, model_config_id: 77 })
+    vi.mocked(api.remakeProjectProgress).mockResolvedValue({ code: 0, message: 'ok', data: failed })
+    const wrapper = mount(RemakeProgressPage)
+    await flushPromises()
+    const select = wrapper.getComponent(AppSelect)
+    const retry = wrapper.findAll('button').find(button => button.text() === '重试')!
+    expect(api.remakeCapabilities).toHaveBeenCalledWith(28)
+    expect(select.props('modelValue')).toBe('')
+    expect(retry.attributes('disabled')).toBeDefined()
+    select.vm.$emit('update:modelValue', '22')
+    await flushPromises()
+    expect(api.retryRemakeSource).not.toHaveBeenCalled()
+    await retry.trigger('click')
+    expect(api.retryRemakeSource).toHaveBeenCalledWith(28, 9, 22)
+    wrapper.unmount()
   })
 
   it('shows persisted decomposition progress and only aborts the SSE observer on leave', async () => {

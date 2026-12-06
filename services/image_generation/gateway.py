@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
+from services.platform.call_errors import platform_error_text, response_error_body
 
 from services.image_generation.adapters import (
     ImageGenerationInput,
@@ -238,6 +239,10 @@ async def generate_images(
 
     request_id = _request_id(response)
     if response.status_code >= 400:
+        if cat_api:
+            raise ImageGenerationError(platform_error_text(response_error_body(response), secret=api_key,
+                status=response.status_code, request_id=response.headers.get("x-cat-request-id") or request_id),
+                submission_uncertain=response.status_code not in {400, 401, 402, 403, 404, 413, 415, 422, 429})
         provider_error = _http_provider_error(response)
         if provider_error and api_key:
             provider_error = provider_error.replace(api_key, '[redacted]')
@@ -272,6 +277,14 @@ async def generate_images(
         )
         raise ImageGenerationError("生图供应商返回了无法解析的响应") from exc
 
+    if cat_api and isinstance(payload, dict):
+        error_payload = payload if payload.get("error") or payload.get("success") is False or payload.get("status") == "failed" else None
+        items = payload.get("data")
+        if not error_payload and isinstance(items, list) and items and all(isinstance(i, dict) and i.get("error") for i in items):
+            error_payload = {"errors": items}
+        if error_payload:
+            raise ImageGenerationError(platform_error_text(error_payload, secret=api_key,
+                request_id=response.headers.get("x-cat-request-id") or request_id))
     error_code, original_status, payload_request_id = _payload_error(payload)
     request_id = request_id or payload_request_id
     if error_code:

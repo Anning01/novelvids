@@ -8,10 +8,11 @@ from models.config import AiModelConfig
 from models.video_edit import ChapterEditDraft
 from schemas.video_edit import EditDocument, SubtitleClip
 from services.audio_recognition.extractor import extract_timeline_audio
-from services.audio_recognition.volc_seedasr import VolcSeedAsrClient
+from services.audio_recognition.volc_seedasr import RecognitionRejected, VolcSeedAsrClient
 from services.billing.recorder import billing_recorder
 from controllers.config import ai_model_config_controller
 from services.balance import ensure_solvent
+from services.video.base import VideoProviderError
 from services.video_editor.drafts import chapter_scope, initial_document
 from services.video_editor.sources import EditSources
 from services.video_editor.captions import split_utterance
@@ -84,6 +85,8 @@ async def recognize_and_apply_subtitles(
             client = VolcSeedAsrClient(api_key=config.api_key, model=config.model,
                 base_url=config.base_url or "https://openspeech.bytedance.com/api/v3/auc/bigmodel")
             utterances = await client.recognize(audio_bytes=audio_bytes, format="mp3")
+    except (RecognitionRejected, VideoProviderError) as exc:
+        raise HTTPException(502, str(exc)) from None
     except Exception as exc:
         logger.warning("asr recognition failed chapter_id=%d error_type=%s", chapter.id, type(exc).__name__)
         raise HTTPException(502, msg("语音识别服务处理异常，请稍后重试")) from None

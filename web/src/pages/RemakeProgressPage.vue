@@ -17,8 +17,9 @@ import {
   X,
 } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
+import AppSelect from '@/components/AppSelect.vue'
 import { api } from '@/api'
-import { TaskStatusEnum, type RemakeProgressSnapshot, type RemakeProgressSource } from '@/types'
+import { TaskStatusEnum, type RemakeCapabilities, type RemakeProgressSnapshot, type RemakeProgressSource } from '@/types'
 
 const route = useRoute()
 const router = useRouter()
@@ -28,6 +29,41 @@ const loading = ref(true)
 const connectionState = ref<'connecting' | 'live' | 'reconnecting' | 'closed'>('connecting')
 const errorMessage = ref('')
 const retryingSourceIds = ref<Set<number>>(new Set())
+const retryModels = ref<RemakeCapabilities['analysis_models']>([])
+const retryModelChoices = ref<Record<string, string>>({})
+const loadingRetryModels = ref(false)
+const retryModelsError = ref('')
+const retryModelOptions = computed(() => {
+  let placeholder = tr('选择分析模型')
+  if (loadingRetryModels.value) placeholder = tr('正在读取模型…')
+  else if (!retryModelsError.value && !retryModels.value.length) placeholder = tr('暂无可用的视频拆解模型')
+  return [{ value: '', label: placeholder }, ...retryModels.value.map(model => ({ value: String(model.id), label: model.name }))]
+})
+
+function retryModel(source: RemakeProgressSource) {
+  const task = source.task
+  if (!task) return ''
+  const choice = retryModelChoices.value[task.id] ?? String(task.model_config_id ?? '')
+  return retryModels.value.some(model => String(model.id) === choice) ? choice : ''
+}
+
+async function loadRetryModels() {
+  loadingRetryModels.value = true
+  retryModelsError.value = ''
+  try {
+    retryModels.value = (await api.remakeCapabilities(projectId.value)).data.analysis_models
+  } catch (error) {
+    retryModels.value = []
+    retryModelsError.value = error instanceof Error ? error.message : tr('重制能力加载失败')
+  } finally {
+    loadingRetryModels.value = false
+  }
+}
+
+watch(() => snapshot.value?.sources.some(source => source.task?.status === TaskStatusEnum.FAILED), failed => {
+  if (failed) void loadRetryModels()
+})
+
 const detailsDialog = ref<HTMLDialogElement | null>(null)
 const detailsSourceId = ref<number | null>(null)
 const detailsSource = computed(() => snapshot.value?.sources.find(s => s.source_id === detailsSourceId.value))
@@ -205,13 +241,14 @@ async function loadProgress() {
 }
 
 async function retrySource(source: RemakeProgressSource) {
-  if (retryingSourceIds.value.has(source.source_id)) return
+  const model = retryModel(source)
+  if (!model || loadingRetryModels.value || retryingSourceIds.value.has(source.source_id)) return
   const next = new Set(retryingSourceIds.value)
   next.add(source.source_id)
   retryingSourceIds.value = next
   errorMessage.value = ''
   try {
-    await api.retryRemakeSource(projectId.value, source.source_id)
+    await api.retryRemakeSource(projectId.value, source.source_id, Number(model))
     applySnapshot((await api.remakeProjectProgress(projectId.value)).data)
     startStream()
   } catch (error) {
@@ -280,6 +317,10 @@ onBeforeUnmount(() => {
         <article class="episodes-card">
           <header><div><h2>{{ tr('剧集进度') }}</h2></div></header>
           <p v-if="errorMessage" class="retry-error" role="alert">{{ errorMessage }}</p>
+          <div v-if="retryModelsError" class="retry-error" role="alert">
+            {{ retryModelsError }}
+            <AppButton type="button" variant="ghost" size="xs" @click="loadRetryModels">{{ tr('重新加载') }}</AppButton>
+          </div>
           <p class="episode-counts" role="status">{{ tr('排队 {p0} · 处理中 {p1} · 已完成 {p2} · 异常 {p3}', { p0: snapshot.source_summary.queued, p1: snapshot.source_summary.processing, p2: snapshot.source_summary.completed, p3: snapshot.source_summary.failed }) }}</p>
           <div class="episode-list">
             <section v-for="source in snapshot.sources" :key="source.source_id" class="episode-item" :class="{ 'is-failed': source.task?.status === TaskStatusEnum.FAILED || source.task?.status === TaskStatusEnum.CANCELLED }">
@@ -301,10 +342,15 @@ onBeforeUnmount(() => {
               <div v-if="source.media_status === 'completed' || isTerminalTask(source)" class="episode-actions">
                 <RouterLink v-if="source.media_status === 'completed' || source.saved_scene_count"
                   class="storyboard-link" :to="{ name: 'short-drama-storyboard', params: { projectId }, query: { chapter: source.chapter_id } }">{{ tr('查看分镜') }}</RouterLink>
-                <AppButton v-if="isTerminalTask(source) && source.task?.status !== TaskStatusEnum.COMPLETED"
-                  type="button" variant="soft" size="xs" :loading="retryingSourceIds.has(source.source_id)"
-                  @click="retrySource(source)"><RotateCcw :size="13" />{{ source.task?.failed_stage === 'extracting_assets' && source.task.total_clips && source.task.completed_clips === source.task.total_clips
+                <div v-if="source.task?.status === TaskStatusEnum.FAILED" class="episode-retry">
+                  <span :id="`retry-model-${source.source_id}`" class="retry-model-label">{{ tr('视频拆解模型') }}</span>
+                  <AppSelect density="compact" class="retry-model" :ariaLabel="tr('视频拆解模型')" :ariaLabelledby="`retry-model-${source.source_id}`"
+                    :model-value="retryModel(source)" :options="retryModelOptions" :disabled="!retryModels.length || loadingRetryModels || retryingSourceIds.has(source.source_id)"
+                    @update:model-value="retryModelChoices[source.task.id] = $event" />
+                  <AppButton type="button" variant="soft" size="xs" :disabled="!retryModel(source) || loadingRetryModels"
+                    :loading="retryingSourceIds.has(source.source_id)" @click="retrySource(source)"><RotateCcw :size="13" />{{ source.task?.failed_stage === 'extracting_assets' && source.task.total_clips && source.task.completed_clips === source.task.total_clips
                     ? tr('重试资产识别') : source.task?.retryable_clips ? tr('重试未完成片段（{p0}）', {p0:source.task.retryable_clips}) : tr('重试') }}</AppButton>
+                </div>
               </div>
               <p v-if="source.task?.error_message" class="episode-error">{{ source.task.error_message }}</p>
             </section>
@@ -356,6 +402,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .episode-actions { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
+.episode-retry { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; }
+.retry-model-label { color: var(--app-text-secondary); font-size: 12px; }
+.retry-model { min-width: 0; max-width: 100%; }
 .storyboard-link { color: var(--app-accent); font-size: 13px; font-weight: 600; text-underline-offset: 3px; }
 .storyboard-link:hover { text-decoration: underline; }
 .storyboard-link:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
