@@ -40,6 +40,13 @@ async def available_analysis_models(team_id):
     )
 
 
+async def validate_analysis_model(model_config_id: int | None, team_id: int | None) -> None:
+    if model_config_id is not None:
+        models = await available_analysis_models(team_id)
+        if not any(model.id == model_config_id for model in models):
+            raise RemakeError(422, "REMAKE_MODEL_UNAVAILABLE", localized_message("请选择当前团队可用的视频拆解模型"))
+
+
 class RemakeProjectService:
     """幂等创建项目、章节、不可变来源和拆解任务的事务编排器。"""
 
@@ -138,10 +145,7 @@ class RemakeProjectService:
             detail = getattr(error, "detail", localized_message('项目配置无效'))
             raise RemakeError(422, "REMAKE_PROJECT_CONFIG_INVALID", str(detail)) from error
 
-        if payload.model_config_id is not None:
-            models = await available_analysis_models(team_id)
-            if not any(model.id == payload.model_config_id for model in models):
-                raise RemakeError(422, "REMAKE_MODEL_UNAVAILABLE", localized_message("请选择当前团队可用的视频拆解模型"))
+        await validate_analysis_model(payload.model_config_id, team_id)
         await self.balance_checker(team_id, user_id)
         prepared, warnings = await self._prepare_sources(
             payload,
@@ -402,6 +406,7 @@ class RemakeProjectService:
         *,
         team_id: int | None,
         user_id: int | None,
+        model_config_id: int | None = None,
     ) -> dict:
         lock = self._retry_locks.setdefault(source_id, asyncio.Lock())
         try:
@@ -410,6 +415,7 @@ class RemakeProjectService:
                     source_id,
                     team_id=team_id,
                     user_id=user_id,
+                    model_config_id=model_config_id,
                 )
         finally:
             if not lock.locked():
@@ -421,6 +427,7 @@ class RemakeProjectService:
         *,
         team_id: int | None,
         user_id: int | None,
+        model_config_id: int | None,
     ) -> dict:
         await self.balance_checker(team_id, user_id)
         async with in_transaction() as connection:
@@ -450,6 +457,9 @@ class RemakeProjectService:
                     localized_message('只有失败的拆解任务可以重试'),
                 )
             previous_params = previous.request_params or {}
+            if model_config_id is None:
+                model_config_id = previous_params.get("model_config_id")
+            await validate_analysis_model(model_config_id, team_id)
             from services.creation_agent.skill_execution import current_execution
             parent = current_execution.get()
             origin = {"origin_run_id": parent.params["task_id"]} if parent else {}
@@ -465,7 +475,8 @@ class RemakeProjectService:
                 stage=stage,
                 progress=progress,
                 request_params={
-                    **{key: previous_params[key] for key in ("workflow_version", "assistant_model_config_id", "model_config_id", "agent_configuration", "skill_snapshot", "remake_context_version", "remake_shot_limit", "remake_action_memory", "remake_visible_references", "remake_assets_first", "remake_identity_evidence", "remake_cast_appearances", "remake_asset_appearances", "remake_short_storyboard", "source_checksum", "catalog_seed_task_id", "catalog_previous_task_id", "remake_block_size", "remake_episode_count") if key in previous_params},
+                    **{key: previous_params[key] for key in ("workflow_version", "assistant_model_config_id", "agent_configuration", "skill_snapshot", "remake_context_version", "remake_shot_limit", "remake_action_memory", "remake_visible_references", "remake_assets_first", "remake_identity_evidence", "remake_cast_appearances", "remake_asset_appearances", "remake_short_storyboard", "source_checksum", "catalog_seed_task_id", "catalog_previous_task_id", "remake_block_size", "remake_episode_count") if key in previous_params},
+                    **({"model_config_id": model_config_id} if model_config_id is not None else {}),
                     "novel_id": source.novel_id,
                     "chapter_id": source.chapter_id,
                     "remake_source_id": source.id,

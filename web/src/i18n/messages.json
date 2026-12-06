@@ -3270,6 +3270,7 @@
     "重制项目编号无效": "Invalid remake project ID",
     "无法读取拆解进度": "Could not read analysis progress",
     "重试失败": "Retry failed",
+    "选择模型重试": "Choose a model to retry",
     "返回项目列表": "Back to project list",
     "重制拆解": "Remake analysis",
     "后台持续运行": "Running in the background",

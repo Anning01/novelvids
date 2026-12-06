@@ -28,8 +28,9 @@ async def task_history(params):
         if not task:
             break
         old = task.request_params or {}
+        # Different models can finish the same input contract across retry attempts.
         if any(old.get(k) != params.get(k) for k in
-               ('remake_source_id', 'chapter_id', 'novel_id', 'team_id', 'user_id', 'prompt_language', 'model_config_id',
+               ('remake_source_id', 'chapter_id', 'novel_id', 'team_id', 'user_id', 'prompt_language',
                 'remake_context_version', 'remake_shot_limit', 'remake_action_memory', 'remake_visible_references', 'remake_assets_first', 'remake_identity_evidence', 'remake_cast_appearances', 'remake_asset_appearances', 'remake_short_storyboard', 'source_checksum', 'skill_snapshot', 'remake_block_size', 'remake_episode_count')):
             break
         yield task

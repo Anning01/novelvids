@@ -248,7 +248,7 @@ async function streamRemakeProgress(
 export const api = {
   applyVideoDefaults: (id: number, chapterId: number, settings: import('./types').VideoDefaults, remember: boolean) => request<SingleResponse<{ settings: import('./types').VideoDefaults; scene_count: number; remembered: boolean }>>(`/novel/${id}/video-defaults`, { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, settings, remember }) }),
   projectOverview: () => request<SingleResponse<ProjectOverview>>('/novel/overview'),
-  remakeCapabilities: () => request<SingleResponse<RemakeCapabilities>>('/remake/capabilities'),
+  remakeCapabilities: (novelId?: number) => request<SingleResponse<RemakeCapabilities>>(`/remake/capabilities${qs({ novel_id: novelId })}`),
   async uploadRemakeVideo(file: File, onProgress?: (percent: number) => void): Promise<RemakeUpload> {
     const policyResponse = await request<SingleResponse<{
       direct: boolean
@@ -304,7 +304,9 @@ export const api = {
   createRemakeProject: (data: RemakeProjectCreate) => request<SingleResponse<RemakeProjectCreateResult>>('/remake/projects', { method: 'POST', body: JSON.stringify(data) }),
   remakeProjectProgress: (novelId: number) => request<SingleResponse<RemakeProgressSnapshot>>(`/remake/projects/${novelId}/progress`),
   streamRemakeProjectProgress: (novelId: number, onSnapshot: (snapshot: RemakeProgressSnapshot) => void, signal: AbortSignal) => streamRemakeProgress(novelId, onSnapshot, signal),
-  retryRemakeSource: (novelId: number, sourceId: number) => request<SingleResponse<{ source_id: number; task_id: string; status: string | number }>>(`/remake/projects/${novelId}/sources/${sourceId}/retry`, { method: 'POST' }),
+  retryRemakeSource: (novelId: number, sourceId: number, modelConfigId?: number) => request<SingleResponse<{ source_id: number; task_id: string; status: string | number }>>(`/remake/projects/${novelId}/sources/${sourceId}/retry`, {
+    method: 'POST', body: modelConfigId === undefined ? undefined : JSON.stringify({ model_config_id: modelConfigId }),
+  }),
   enums: () => request<SingleResponse<AllEnums>>('/config/enums/all'),
   visualStyles: () => request<SingleResponse<VisualStyleItem[]>>('/config/visual-styles'),
   authStatus: () => request<SingleResponse<AuthStatus>>('/auth/status'),

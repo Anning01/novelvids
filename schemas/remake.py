@@ -58,6 +58,12 @@ class RemakeProjectCreate(BaseModel):
     sources: list[RemakeProjectSourceIn] = Field(..., min_length=1)
 
 
+class RemakeRetryIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    model_config_id: int | None = Field(None, ge=1)
+
+
 class RemakeContinuityVerdict(BaseModel):
     """A small decision about a draft; the original shot contract remains unchanged."""
     model_config = ConfigDict(extra="forbid")

@@ -360,6 +360,7 @@ export interface RemakeProjectCreateResult {
 }
 export type RemakeAggregateStatus = 'queued' | 'processing' | 'completed' | 'failed' | 'partial_failed'
 export interface RemakeProgressTask {
+  model_config_id?: number | null
   failed_stage?: string | null
   shot_states?: Record<number, string>
   completed_clips?: number
