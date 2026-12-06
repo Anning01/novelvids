@@ -140,3 +140,29 @@ it('restores the exported framing at a new size and saves later viewport moves i
   expect(loadWorkbenchViewForExport('4')).toEqual({ canvasSize: { width: 1000, height: 600 }, viewport: store.viewport })
   wrapper.unmount()
 })
+
+it('routes video right-clicks to the owning node and preserves the native text editor menu', async () => {
+  const { wrapper, store } = await openCanvas()
+  vi.spyOn(store, 'nodeByKey').mockImplementation(key => key === 'shot-42'
+    ? { key, kind: 'shot' } as ReturnType<typeof store.nodeByKey>
+    : undefined)
+  const onMenu = vi.fn()
+  const stub = wrapper.getComponent({ name: 'VideoNodeMenu' })
+  Object.assign(stub.vm, { open: onMenu })
+  const card = document.createElement('div')
+  card.className = 'vue-flow__node'
+  card.dataset.id = 'shot-42'
+  const video = document.createElement('video')
+  const editor = document.createElement('textarea')
+  card.append(video, editor)
+  wrapper.get('main').element.append(card)
+  try {
+    const click = (target: Element) => target.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, button: 2,
+    }))
+    expect(click(video)).toBe(false)
+    expect(onMenu).toHaveBeenCalledWith(expect.any(MouseEvent), 'shot-42')
+    expect(click(editor)).toBe(true)
+    expect(onMenu).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})

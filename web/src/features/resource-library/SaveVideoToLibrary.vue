@@ -11,6 +11,7 @@ import { libraryApi } from './api'
 import type { ResourceFolder, ResourceImport } from './types'
 
 const props = defineProps<{ source: ResourceImport; disabled?: boolean }>()
+const emit = defineEmits<{ opened: [] }>()
 const auth = useAuthStore()
 const editable = computed(() => auth.enabled === false || ['admin', 'creator', 'super'].includes(auth.role || ''))
 const open = ref(false)
@@ -22,6 +23,7 @@ const error = ref('')
 let sequence = 0
 watch(() => auth.activeTeamId, () => { sequence++; open.value = false; folders.value = [] })
 async function show() {
+  emit('opened')
   const id = ++sequence
   open.value = true; busy.value = true; name.value = props.source.name; folderId.value = 0; error.value = ''
   try { const response = await libraryApi.folders(); if (id === sequence) folders.value = response.data.filter(item => !item.deleting) }

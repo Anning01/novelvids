@@ -1,4 +1,20 @@
 {
+  "canvas_context_actions": {
+    "视频节点操作": "Video node actions",
+    "复制节点": "Copy node",
+    "已复制节点": "Node copied",
+    "创建副本": "Duplicate",
+    "颜色标签": "Color label",
+    "本节点引用了谁": "Inputs to this node",
+    "谁引用了本节点": "Nodes using this node",
+    "添加到对话": "Add to conversation",
+    "暂无关联节点": "No connected nodes",
+    "删除节点": "Delete node",
+    "画布菜单": "Canvas menu",
+    "添加资产": "Add asset",
+    "添加视频": "Add video",
+    "添加便签": "Add note"
+  },
   "videoTariff": {
     "上游未提供具体错误原因。": "The provider did not supply an error reason.",
     "每条视频": "video",
