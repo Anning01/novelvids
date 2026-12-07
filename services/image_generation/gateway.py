@@ -13,6 +13,7 @@ from services.image_generation.adapters import (
     ImageGenerationInput,
     image_protocol_adapter,
 )
+from services.image_generation.moderation import explanation, is_rejection
 from services.image_generation.uploads import image_uploads
 from utils.image_protocol import ImageApiProtocol, is_cat_media_api
 
@@ -257,8 +258,10 @@ async def generate_images(
         suffix = f"，request_id={request_id}" if request_id else ""
         uncertain = response.status_code not in {400, 401, 402, 403, 404, 413, 415, 422, 429}
         if provider_error:
+            message = (explanation(provider_error, prompt) if is_rejection(provider_error)
+                       else f"生图供应商请求失败：{provider_error}")
             raise ImageGenerationError(
-                f"生图供应商请求失败：{provider_error}（HTTP {response.status_code}{suffix}）",
+                f"{message}（HTTP {response.status_code}{suffix}）",
                 submission_uncertain=uncertain,
             )
         raise ImageGenerationError(
