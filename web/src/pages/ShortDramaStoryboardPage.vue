@@ -2883,6 +2883,7 @@ onBeforeUnmount(() => {
                   <VideoGenerationErrorState
                     v-if="sceneVideoError(scene)"
                     :error="sceneVideoError(scene)"
+                    :recovery-expired="selectedVideoFor(scene)?.metadata?.recovery_expired === true"
                     :busy="generatingVideoSceneIds.has(scene.id)"
                     :reference="problemImageReference(scene)"
                     @retry="generateVideo(scene)"
@@ -2894,7 +2895,7 @@ onBeforeUnmount(() => {
                     :poster="videoCoverUrl(selectedVideoFor(scene)!)"
                     :title="tr('分镜 {p0} 视频预览', { p0: scene.sequence })"
                   />
-                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :sync-delayed="videoSyncErrors[scene.id]?.stopped" />
+                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :sync-delayed="videoSyncErrors[scene.id]?.stopped" :retrying="refreshingVideoHistorySceneIds.has(scene.id)" @retry="refreshVideoHistory(scene)" />
                   <div v-else class="preview-empty"><MonitorPlay :size="32" /><strong>{{ tr('等待生成视频') }}</strong><span>{{ tr('完善提示词后点击“生成视频”') }}</span></div>
                 </div>
                 <p v-if="videoSyncErrors[scene.id]" class="video-sync-note" role="status">{{ videoSyncErrors[scene.id].message }}</p>

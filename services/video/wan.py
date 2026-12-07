@@ -12,6 +12,7 @@ from urllib.parse import quote
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import PreparedVideoContent, prepare_video_content, reference_indexes, replace_display_mentions
@@ -199,7 +200,7 @@ class Wan3Generator(BaseVideoGenerator):
             payload["parameters"]["resolution"],
             payload["parameters"]["ratio"],
         )
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=30, **submission_options(self.config, kwargs)) as client:
             try:
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:

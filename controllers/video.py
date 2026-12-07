@@ -54,7 +54,8 @@ from prompts.styles import video_project_style_suffix
 from services.video.merge import video_merger
 from utils.crud import CRUDBase
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
-from utils.image_protocol import is_cat_media_model
+from utils.image_protocol import cat_api_root, is_cat_media_model
+from services.video import recovery
 from controllers._creation import creation_write
 from services.creation_objects import CreationObjects
 
@@ -114,11 +115,19 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
             async with httpx.AsyncClient(timeout=120) as client:
                 async with client.stream("GET", remote_url) as resp:
                     resp.raise_for_status()
+                    expected_size = resp.headers.get("content-length")
+                    content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    if content_type and content_type not in {"video/mp4", "video/webm", "video/quicktime", "application/octet-stream"}:
+                        raise ValueError("Video download returned a non-video response")
                     async for chunk in resp.aiter_bytes(chunk_size=64*1024):
                         target.write(chunk)
             if not target.tell():
                 raise ValueError("Empty video")
+            if expected_size and resp.headers.get("content-encoding", "identity").lower() == "identity" and target.tell() != int(expected_size):
+                raise ValueError("Incomplete video download")
             target.close()
+            from services.video.duration import measure_video_duration
+            duration_seconds = await asyncio.to_thread(measure_video_duration, temp_path)
             temp_path.replace(local_path)
         finally:
             temp_path.unlink(missing_ok=True)
@@ -141,12 +150,8 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
     except Exception as error:
         logger.exception("Video poster extraction failed: video_id=%s", video_id)
         posters["poster_extraction_error"] = type(error).__name__
-    try:
-        from services.video.duration import measure_video_duration
-        posters.update(duration_seconds=await asyncio.to_thread(measure_video_duration, Path(local_path)),
-                       duration_source_ref=normalize_media_url(media_url) or media_url)
-    except Exception as error:
-        logger.warning('Video duration probe unavailable: video_id=%s error_type=%s', video_id, type(error).__name__)
+    posters.update(duration_seconds=duration_seconds,
+                   duration_source_ref=normalize_media_url(media_url) or media_url)
     if oss.enabled and not keep_local:
         os.remove(local_path)
     logger.info("Video downloaded: video_id=%s -> %s", video_id, media_url)
@@ -225,6 +230,8 @@ async def _next_scene(scene: Scene) -> Scene | None:
 async def _inject_last_frame_reference(video: Video, last_frame_url: str) -> dict | None:
     """将尾帧及其首帧用途写入下一镜头，保持操作幂等。"""
     source_scene = await Scene.get(id=video.scene_id)
+    if (source_scene.metadata or {}).get("current_video_id") not in (None, video.id):
+        return None
     target_scene = await _next_scene(source_scene)
     if target_scene is None:
         return None
@@ -602,8 +609,9 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 for item in voice_references
             ],
         }
-        if config.api_protocol == "novelvids":
+        if is_cat_media_model(config):
             video_metadata["platform_request_key"] = str(uuid4())
+            video_metadata["platform_base_url"] = cat_api_root(config.base_url)
         elif config.api_protocol == "guangying":
             video_metadata["provider_request_key"] = str(uuid4())
         if team_id is not None:
@@ -646,17 +654,28 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 return_last_frame=selection.return_last_frame,
                 team_id=team_id,
                 **({"provider_request_key": video_metadata["provider_request_key"]} if "provider_request_key" in video_metadata else {}),
-                **({"platform_request_key":video_metadata["platform_request_key"], "billing_video_id": video.id} if config.api_protocol=="novelvids" else {}),
+                **({"platform_request_key":video_metadata["platform_request_key"], "billing_video_id": video.id} if "platform_request_key" in video_metadata else {}),
             )
         except VideoProviderError as error:
+            persisted = await Video.get(id=video.id)
+            if persisted.status in (TaskStatusEnum.completed.value, TaskStatusEnum.cancelled.value) or (
+                persisted.status == TaskStatusEnum.failed.value and persisted.metadata.get("provider_terminal")
+            ):
+                return persisted
+            video_metadata = {**persisted.metadata, **video_metadata}
+            video_metadata.pop("submission_pending", None)
             # 供应商在提交阶段直接拒绝请求时也创建失败记录，让异常在预览区可见，
             # 并使分镜状态在刷新页面后仍保持为红色。
             video.status = TaskStatusEnum.failed.value
             video.metadata = {**video_metadata, 'error': str(error)}
             if error.submission_uncertain:
-                video.metadata.update(submission_uncertain=True,
+                video.metadata.update(submission_uncertain=True, recovery_from_uncertain=True,
                     error=localized_message('视频生成未完成，可以重新生成') + '：' + str(error))
-            await video.save(update_fields=['status', 'metadata', 'updated_at'])
+                if key := video_metadata.get("platform_request_key"):
+                    video.status = TaskStatusEnum.pending.value
+                    video.external_task_id = "req-" + key
+                    video.metadata.update(sync_state="checking", error=localized_message("提交结果待确认，后台将核对原任务，请勿重新生成。"))
+            await video.save(update_fields=['external_task_id', 'status', 'metadata', 'updated_at'])
             await self._set_scene_current_video(scene, video.id)
             logger.warning(
                 "Video submit rejected: video_id=%s, scene_id=%s, model_config_id=%s",
@@ -667,15 +686,32 @@ class VideoController(CRUDBase[Video, dict, dict]):
             return video
 
         except BaseException:
+            persisted = await Video.get(id=video.id)
+            if persisted.status in (TaskStatusEnum.completed.value, TaskStatusEnum.cancelled.value) or (
+                persisted.status == TaskStatusEnum.failed.value and persisted.metadata.get("provider_terminal")
+            ):
+                raise
+            video_metadata = {**persisted.metadata, **video_metadata}
+            video_metadata.pop("submission_pending", None)
             video.status = TaskStatusEnum.failed.value
-            video.metadata = {**video_metadata, 'submission_uncertain': True, 'error': '视频生成未完成，可以重新生成'}
-            await video.save(update_fields=['status', 'metadata', 'updated_at'])
+            video.metadata = {**video_metadata, 'submission_uncertain': True, 'recovery_from_uncertain': True, 'error': '视频生成未完成，可以重新生成'}
+            if key := video_metadata.get("platform_request_key"):
+                video.status = TaskStatusEnum.pending.value
+                video.external_task_id = "req-" + key
+                video.metadata.update(sync_state="checking", error=localized_message("提交结果待确认，后台将核对原任务，请勿重新生成。"))
+            await video.save(update_fields=['external_task_id', 'status', 'metadata', 'updated_at'])
             raise
 
         # 创建 Video 记录
         video.external_task_id = external_task_id
         video.status = TaskStatusEnum.pending.value
-        video.metadata = video_metadata
+        persisted = await Video.get(id=video.id)
+        if persisted.status in (TaskStatusEnum.completed.value, TaskStatusEnum.cancelled.value) or (
+            persisted.status == TaskStatusEnum.failed.value and persisted.metadata.get("provider_terminal")
+        ):
+            return persisted
+        video.metadata = {**persisted.metadata, **video_metadata}
+        video.metadata.pop("submission_pending", None)
         await video.save(update_fields=['external_task_id', 'status', 'metadata', 'updated_at'])
         await self._set_scene_current_video(scene, video.id)
         logger.info(
@@ -688,11 +724,20 @@ class VideoController(CRUDBase[Video, dict, dict]):
         """查询视频生成状态，如有变化则更新 Video 记录。"""
         lock = self._query_locks.setdefault(video_id, asyncio.Lock())
         async with lock:
-            return await self._query_status_unlocked(video_id)
+            return await recovery.query_with_recovery(await self.get(video_id), self._query_status_unlocked)
 
     async def _query_status_unlocked(self, video_id: int) -> Video:
         """在单视频互斥锁内查询并收口供应商任务。"""
         video = await self.get(video_id)
+
+        if recovery.recoverable(video):
+            video.status = TaskStatusEnum.pending.value
+            video.external_task_id = video.external_task_id or "req-" + video.metadata["platform_request_key"]
+            video.metadata = {**video.metadata, "sync_state": "checking", "recovery_from_uncertain": True}
+            video.metadata.pop("error", None)
+            await video.save(update_fields=["status", "external_task_id", "metadata", "updated_at"])
+
+        metadata_revision = dict(video.metadata or {})
 
         # 已完成或已失败的不再查询
         if video.status in (
@@ -730,6 +775,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
         if metadata.get("legacy_video_query"):
             from services.video.ark_migration import legacy_query_config
             config = legacy_query_config(config) or config
+        if metadata.get("platform_base_url") and metadata["platform_base_url"] != cat_api_root(config.base_url):
+            raise HTTPException(409, localized_message("原任务的平台连接已变更，请恢复原连接后同步。请勿重新生成。"))
         # Upstream credentials are not the local login. Preserve accepted jobs
         # and pause denied queries until the configured connection changes.
         query_blocked = metadata.get('query_blocked') or {}
@@ -742,7 +789,12 @@ class VideoController(CRUDBase[Video, dict, dict]):
             raise HTTPException(409, query_blocked.get('reason') or query_help[query_blocked['http_status']])
         generator = get_generator(config)
         try:
-            if config.api_protocol == "novelvids" and metadata.get("download_retry_pending"):
+            if metadata.get("cloud_result") and not metadata.get("result_refresh_required"):
+                result = {**metadata["cloud_result"], "status": TaskStatusEnum.completed}
+            elif (metadata.get("platform_base_url") or is_cat_media_model(config)) and config.api_protocol != "novelvids":
+                from services.video.cat_recovery import query_result
+                result = await query_result(config, video)
+            elif config.api_protocol == "novelvids" and metadata.get("download_retry_pending"):
                 result = await generator.query(video.external_task_id, refresh=True)
             else:
                 result = await generator.query(video.external_task_id)
@@ -766,7 +818,24 @@ class VideoController(CRUDBase[Video, dict, dict]):
 
         # 更新 Video 记录
         new_status = result["status"].value
-        update_fields = ["status", "metadata"] if query_blocked else ["status"]
+        result_metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+        metadata.update(cloud_generation_status=TaskStatusEnum(new_status).name.lower())
+        metadata.pop("submission_uncertain", None)
+        metadata.pop("submission_pending", None)
+        if new_status in (TaskStatusEnum.failed.value, TaskStatusEnum.cancelled.value):
+            metadata.update(provider_terminal=True, sync_state="failed")
+        elif new_status == TaskStatusEnum.completed.value:
+            metadata["cloud_result"] = {"url": result.get("url"), "metadata": result_metadata}
+            metadata.pop("result_refresh_required", None)
+            if not await Video.filter(id=video.id, metadata=metadata_revision,
+                                      status__in=recovery.ACTIVE_STATUSES).update(
+                metadata=metadata, updated_at=datetime.now(timezone.utc)):
+                return await self.get(video.id)
+            await video.refresh_from_db()
+            metadata = video.metadata
+            metadata_revision = dict(metadata)
+        video.metadata = metadata
+        update_fields = ["status", "metadata"]
 
         video.status = new_status
 
@@ -774,7 +843,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
         remote_url = result.get("url")
         if remote_url:
             try:
-                downloaded = await _download_video(remote_url, video.id, keep_local=True) if config.api_protocol=="novelvids" else await _download_video(remote_url, video.id)
+                downloaded = await _download_video(remote_url, video.id, keep_local=True) if is_cat_media_model(config) else await _download_video(remote_url, video.id)
                 if isinstance(downloaded, tuple):
                     media_url, posters = downloaded
                     video.metadata = {**(video.metadata or {}), **posters}
@@ -787,24 +856,33 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     if video.metadata.pop("download_retry_pending", None) and "metadata" not in update_fields:
                         update_fields.append("metadata")
                 update_fields.append("url")
+                video.metadata.update(sync_state="completed")
+                video.metadata.pop("error", None)
+                video.metadata.pop("cloud_result", None)
+                video.metadata.pop("sync_error_type", None)
             except Exception as e:
-                if config.api_protocol in {"novelvids", "guangying"}:
-                    # Keep polling the accepted job until the client has actually saved the file.
-                    await Video.filter(id=video.id).update(metadata={**metadata, "download_retry_pending":True})
-                    await video.refresh_from_db()
-                    return video
-                logger.error("Video download failed: video_id=%s, error_type=%s", video_id, type(e).__name__)
-                video.metadata = {**(video.metadata or {}), "error": f"视频下载失败: {e}"}
-                update_fields.append("metadata")
+                video.status = TaskStatusEnum.running.value
+                video.metadata = {**metadata, "download_retry_pending": True, "sync_state": "pending",
+                                  "sync_error_type": type(e).__name__, "error": localized_message("云端已生成，正在重试同步原视频，请勿重新生成。")}
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in {401, 403, 404, 410}:
+                    video.metadata["result_refresh_required"] = True
+                await Video.filter(id=video.id, metadata=metadata_revision, status__in=recovery.ACTIVE_STATUSES).update(
+                    status=video.status, metadata=video.metadata, updated_at=datetime.now(timezone.utc))
+                return await self.get(video.id)
         elif new_status == TaskStatusEnum.completed.value:
-            logger.warning("Video completed but no URL: video_id=%s, result=%s", video_id, result)
+            video.status = TaskStatusEnum.running.value
+            video.metadata.update(download_retry_pending=True, sync_state="pending",
+                                  result_refresh_required=True,
+                                  error=localized_message("云端已生成，正在等待可用的成片地址，请勿重新生成。"))
+            await Video.filter(id=video.id, metadata=metadata_revision, status__in=recovery.ACTIVE_STATUSES).update(
+                status=video.status, metadata=video.metadata, updated_at=datetime.now(timezone.utc))
+            return await self.get(video.id)
 
         if result.get("metadata"):
             video.metadata = {**(video.metadata or {}), **result["metadata"]}
             if "metadata" not in update_fields:
                 update_fields.append("metadata")
 
-        result_metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
         provider_last_frame_url = result_metadata.get("last_frame_url")
         if (
             new_status == TaskStatusEnum.completed.value
@@ -871,8 +949,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             if "metadata" not in update_fields:
                 update_fields.append("metadata")
 
-        if metadata.get("agent_run_id") and new_status in {3, 4, 5}:
-            from services.creation_agent.video_settlement import settle_video
+        agent_settlement = bool(metadata.get("agent_run_id") and new_status in {3, 4, 5})
+        if agent_settlement:
             video.metadata = {**(video.metadata or {}), "provider_accounting": {
                 "status": new_status,
                 "usage_reported": result_metadata.get("duration") is not None,
@@ -883,9 +961,21 @@ class VideoController(CRUDBase[Video, dict, dict]):
             }, "billing_pending": True}
             if "metadata" not in update_fields:
                 update_fields.append("metadata")
-            from models.agent_operation import AgentOperation
-            await AgentOperation.get_or_create(task_id=metadata['agent_run_id'], key='billing:video')
-            await video.save(update_fields=update_fields)
+
+        # Save the result and its existing settlement receipt atomically, so a
+        # crash cannot leave a completed video with no retryable accounting work.
+        changes = {field: getattr(video, field) for field in update_fields}
+        async with in_transaction():
+            if not await Video.filter(id=video.id, status__in=recovery.ACTIVE_STATUSES,
+                                      metadata=metadata_revision).update(**changes, updated_at=datetime.now(timezone.utc)):
+                return await self.get(video.id)
+            if agent_settlement:
+                from models.agent_operation import AgentOperation
+                await AgentOperation.get_or_create(task_id=metadata['agent_run_id'], key='billing:video')
+        await video.refresh_from_db()
+
+        if agent_settlement:
+            from services.creation_agent.video_settlement import settle_video
             await settle_video(video)
             return video
 

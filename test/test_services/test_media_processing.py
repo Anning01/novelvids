@@ -270,6 +270,7 @@ async def test_completed_video_uploads_file_stream_without_reading_entire_video(
     import services.oss
     import services.video.duration
     class Response:
+        headers = {}
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
         def raise_for_status(self): pass

@@ -1,4 +1,15 @@
 {
+  "videoRecovery": {
+    "重试同步": "Retry sync",
+    "云端已生成，正在同步": "Generated in the cloud, syncing video",
+    "正在核对原任务": "Checking the original request",
+    "正在保存原视频，不会重新生成": "Saving the original video without generating again",
+    "提交结果待确认，请勿重复生成": "Submission is being verified. Please do not submit again.",
+    "自动恢复截止": "Automatic recovery deadline",
+    "同步已停止": "Sync stopped",
+    "同步中": "Syncing",
+    "核对中": "Checking"
+  },
   "videoTariff": {
     "上游未提供具体错误原因。": "The provider did not supply an error reason.",
     "每条视频": "video",
