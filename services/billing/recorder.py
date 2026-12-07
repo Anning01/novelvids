@@ -54,11 +54,10 @@ class BillingRecorder:
                         fields["duration_seconds"] = duration_seconds
                     await ModelUsageRecord.filter(id=existing.id).update(**fields)
                     return existing
-            # 消耗来源：团队自己的 Key 直连供应商不计入团队余额；
-            # 平台模型（官方配置/未配置回退）按团队余额扣费
-            remote_platform = config is not None and (config.api_protocol == "novelvids" or
-                (config.model.startswith("nv-") and config.api_key.startswith("nv_")))
-            cost_source = "team_key" if config is not None and (config.scope == "team" or remote_platform) else "balance"
+            # 消耗来源只区分「团队自带 Key」：平台回执路径的记录由 begin_platform_call
+            # 写成 platform_key，结算时按回执转嫁；走到这里新建的记录（如 ASR 没有回执）
+            # 必须按本地定价扣团队余额，否则等于白送。
+            cost_source = "team_key" if config is not None and config.scope == "team" else "balance"
             return await ModelUsageRecord.create(
                 novel_id=novel_id,
                 task_type=task_type,

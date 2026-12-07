@@ -118,7 +118,9 @@ async def recognize_and_apply_subtitles(
         team_id=ctx.team_id,
         user_id=ctx.user.id if ctx.user else None,
     )
-    if record and record.cost_source != "team_key" and ctx.team_id:
+    if record and ctx.team_id:
+        # 「平台 Key 不扣团队余额、但成员累计两种来源都要记」这个分支只允许存在于
+        # _consume_team_balance 内部；在这里提前短路会把成员消耗一起吞掉。
         from services.billing.recorder import _consume_team_balance
         await _consume_team_balance(record, ctx.team_id, ctx.user.id if ctx.user else None)
 
