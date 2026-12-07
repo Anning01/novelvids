@@ -42,6 +42,11 @@ async def apply_enhanced_video(export, *, select: bool = False) -> Video | None:
             if await asyncio.to_thread(file_digest, path) != export.media_sha256:
                 raise ValueError(localized_message('原片来源已变化，请重新准备成片'))
         async def publish():
+            # 拷贝/上传成片是慢 IO，先做完再进写事务：SQLite 只有一条连接，
+            # 事务里等文件或 OSS 会把整站写请求一起拖死。
+            if ref != export.media_ref:
+                async with export_media.materialize(export.media_ref) as path:
+                    await export_media.store(ref, path)
             async with project_write(export.novel_id):
                 if not await ChapterExport.filter(id=export.id).exists():
                     raise ValueError(localized_message('导出记录不存在'))
@@ -54,9 +59,6 @@ async def apply_enhanced_video(export, *, select: bool = False) -> Video | None:
                 current = await Video.get_or_none(id=chosen, scene_id=scene.id) if chosen else await Video.filter(scene_id=scene.id).order_by('-id').first()
                 same_source = current and (current.id == source.id or (current.metadata or {}).get('enhancement_source_video_id') == source.id)
                 higher = not current or min(int((current.metadata or {}).get('width') or 0), int((current.metadata or {}).get('height') or 0)) < min(probe.width, probe.height)
-                if ref != export.media_ref:
-                    async with export_media.materialize(export.media_ref) as path:
-                        await export_media.store(ref, path)
                 video = await Video.create(scene_id=scene.id, model_type=source.model_type, status=3, url=ref,
                     metadata={**{key: value for key, value in (source.metadata or {}).items()
                                  if key in {'poster_url', 'poster_thumbnail_url', 'first_frame_url', 'last_frame_url', 'ratio', 'aspect_ratio'}},

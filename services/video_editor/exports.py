@@ -201,11 +201,14 @@ class EditorExportWorker:
                 ref = export_media.ref(row, 'edited')
                 sha = await asyncio.to_thread(file_digest, output)
                 probe = await asyncio.to_thread(inspect_media, output)
+                # 提封面（ffmpeg）与落盘/上传 OSS 都是几十秒级的慢 IO，必须留在事务外：
+                # SQLite 只有一条连接，放进写事务会让整站写请求排队到超时
+                # （2026-12-07 三度全站挂起，看门狗抓到的正是这一块）。
+                await save_cover(row.id, output, Path(directory))
+                await export_media.store(ref, output)
                 async with project_write(row.novel_id):
                     if await cancelled() or not await ChapterExport.filter(id=row.id).exists():
                         raise asyncio.CancelledError
-                    await save_cover(row.id, output, Path(directory))
-                    await export_media.store(ref, output)
                     row.media_ref, row.media_sha256, row.output_probe = ref, sha, probe.model_dump(mode='json')
                     row.collection_complete = True
                     await row.save(update_fields=['media_ref', 'media_sha256', 'output_probe', 'collection_complete', 'updated_at'])
