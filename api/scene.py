@@ -2,7 +2,6 @@ from api._production_request import production_request
 
 from utils.messages import localized_message
 from fastapi.responses import Response
-from pydantic import ValidationError
 from fastapi import APIRouter, Depends, BackgroundTasks, HTTPException, Query
 
 from auth.deps import (
@@ -16,7 +15,6 @@ from controllers.scene import scene_controller
 from models.chapter import Chapter
 from models.scene import Scene
 from schemas.scene import (
-    BlockingMap,
     ChapterPromptOptimization,
     SceneBriefOut,
     SceneArchiveChange,
@@ -186,13 +184,12 @@ async def scene_blocking_map(scene_id: int, _: AuthContext = Depends(require_sce
     from prompts.skills.scripts.draw_blocking import draw
     scene = await Scene.get_or_none(id=scene_id)
     params = (scene.prompt_params or {}) if scene else {}
-    from services.storyboard.blocking_reference import has_drawable_plan
+    from services.storyboard.blocking_reference import drawable_plan, has_drawable_plan
     if not has_drawable_plan(params):
         raise HTTPException(404, detail=localized_message("此分镜没有空间定位图"))
-    try:
-        plan = BlockingMap.model_validate(params["blocking_map"])
-    except ValidationError as error:
-        raise HTTPException(422, detail=localized_message("空间定位图数据无效")) from error
+    plan = drawable_plan(params)
+    if plan is None:
+        raise HTTPException(422, detail=localized_message("空间定位图数据无效"))
     return Response(draw(plan.model_dump(exclude_none=True)), media_type="image/svg+xml")
 
 

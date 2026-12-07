@@ -23,11 +23,17 @@ def has_drawable_plan(params):
     return isinstance(plan, dict) and bool(plan.get("cameras")) and bool(plan.get("assets"))
 
 
+def drawable_plan(params):
+    """A stored plan only counts when it validates, so stale plans never fail a video."""
+    from services.storyboard.blocking_diagram import drawable
+    return drawable(params)
+
+
 def blocking_source(scene_id, metadata, params):
     for item in (metadata.get("imported_media") or []) if isinstance(metadata, dict) else []:
         if isinstance(item, dict) and item.get("role") == "blocking" and isinstance(item.get("url"), str) and item["url"]:
             return item["url"]
-    if has_drawable_plan(params):
+    if drawable_plan(params):
         return f"/api/scene/{scene_id}/blocking-map.svg"
 
 
@@ -62,10 +68,14 @@ async def rasterize(vector: Path, image: Path):
 
 async def provider_image(scene, source):
     if source == f"/api/scene/{scene.id}/blocking-map.svg":
-        from schemas.scene import BlockingMap
         from prompts.skills.scripts.draw_blocking import draw
-        plan = BlockingMap.model_validate(scene.prompt_params["blocking_map"])
-        svg = draw(plan.model_dump(exclude_none=True)).encode()
+        plan = drawable_plan(scene.prompt_params)
+        if plan is None:
+            raise HTTPException(422, localized_message("空间定位图数据无效，请重新生成空间定位图"))
+        try:
+            svg = draw(plan.model_dump(exclude_none=True)).encode()
+        except (KeyError, TypeError, ValueError) as error:
+            raise HTTPException(422, localized_message("空间定位图无法转为视频参考图，请提供 PNG 定位图")) from error
     else:
         if not re.fullmatch(r"/media/(?:work-packages|project-imports/[0-9a-f]{32})/[0-9a-f]{64}\.(svg|png|jpe?g|webp)", source):
             raise HTTPException(422, localized_message("空间定位图来源无效"))

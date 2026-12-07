@@ -4,7 +4,7 @@ import pytest
 from config import settings
 from fastapi import HTTPException
 
-from services.storyboard.blocking_reference import blocking_source, provider_image
+from services.storyboard.blocking_reference import blocking_source, drawable_plan, provider_image
 from prompts.storyboard_sheet_binding import blocking_rules, bind_blocking
 
 
@@ -34,3 +34,28 @@ def test_blocking_reference_is_inserted_once(language, model, word):
     text = bind_blocking(rule['headings'][0] + '\nAction', rule, 'IMAGE')
     assert text.splitlines()[1].startswith('IMAGE') and word in text
     assert bind_blocking(text, rule, 'IMAGE') == text
+
+
+def test_stored_plan_with_repeated_labels_still_draws():
+    """A text model may list one subject twice; that must not remove the diagram."""
+    params = {'blocking_map': {'orientation': '俯视',
+        'assets': [{'name': '阿澈', 'x': 40, 'y': 50, 'kind': 'person'},
+                   {'name': '阿澈', 'x': 70, 'y': 50, 'kind': 'person'}],
+        'cameras': [{'x': 10, 'y': 90, 'target': '阿澈'}, {'x': 90, 'y': 130, 'target': '重贴'}]}}
+    plan = drawable_plan(params)
+    assert [asset.name for asset in plan.assets] == ['阿澈', '阿澈#2']
+    assert [camera.target for camera in plan.cameras] == ['阿澈', '阿澈']
+    assert [camera.y for camera in plan.cameras] == [90, 100]
+    assert blocking_source(7, {}, params) == '/api/scene/7/blocking-map.svg'
+
+
+@pytest.mark.asyncio
+async def test_unusable_plan_never_fails_the_video_request():
+    """A plan that cannot be repaired is skipped instead of raising pydantic text."""
+    params = {'blocking_map': {'orientation': '', 'assets': [],
+                               'cameras': [{'x': 10, 'y': 10, 'target': '某人'}]}}
+    assert drawable_plan(params) is None
+    assert blocking_source(9, {}, params) is None
+    with pytest.raises(HTTPException) as error:
+        await provider_image(SimpleNamespace(id=9, prompt_params=params), '/api/scene/9/blocking-map.svg')
+    assert error.value.status_code == 422 and '空间定位图数据无效' in error.value.detail
