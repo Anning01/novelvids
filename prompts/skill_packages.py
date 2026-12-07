@@ -35,7 +35,11 @@ def builtin_package(task: str) -> SkillPackage:
     def virtual(path):
         if path == original_entry and task == 'assets':
             return 'references/source-skill.md'
-        return str(path.relative_to(folder)) if path.is_relative_to(folder) else 'shared/' + str(path.relative_to(ROOT))
+        # 技能包内部路径一律用 POSIX 分隔符：校验层会拒绝反斜杠，
+        # Windows 上直接 str(relative_to()) 会让所有生成类请求失败。
+        if path.is_relative_to(folder):
+            return path.relative_to(folder).as_posix()
+        return 'shared/' + path.relative_to(ROOT).as_posix()
 
     while pending:
         path = pending.pop(0).resolve()
