@@ -200,42 +200,12 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         await query.update(state="settled" if status == "settled" else "rejected")
 
 
-STALE_PENDING_HOURS = 24
-
-
-def _aware(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-
-
-def _is_due(row: StudioCall, now: datetime) -> bool:
-    due_at = _aware(row.next_check_at)
-    return due_at is None or due_at <= now
-
-
 async def reconcile_platform_calls() -> None:
     now = datetime.now(timezone.utc)
-    # 时间条件不能交给 SQL：这一列历史上混过 +08:00 偏移，而 SQLite 对 TEXT 做字符串
-    # 比较，带偏移的行会永远排不进候选（2026-12-07 因此积压 198 条未结算）。
-    candidates = await StudioCall.filter(state="pending").order_by("next_check_at", "id").limit(200)
-    due = [row for row in candidates if _is_due(row, now)]
-    if not due:
-        return
+    candidates = await StudioCall.filter(state="pending", next_check_at__lte=now).order_by("next_check_at", "id").limit(50)
     async with AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-        for row in due:
-            # 抢占行时同样不能带时间条件，否则同样取不到。
-            if not await StudioCall.filter(id=row.id, state="pending").update(
-                    next_check_at=now + timedelta(seconds=30)):
-                continue
-            created = _aware(row.created_at)
-            if created is not None and now - created > timedelta(hours=STALE_PENDING_HOURS):
-                # 超过一天还拿不到回执就别再挂了：转人工复核，"待结算"不能无限期存在。
-                await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status="pending").update(
-                    settlement_status="review")
-                await StudioCall.filter(id=row.id, state="pending").update(state="review")
-                logger.warning("Platform receipt abandoned as stale call_id=%s usage=%s",
-                               row.id, row.usage_record_id)
+        for row in candidates:
+            if not await StudioCall.filter(id=row.id, state="pending", next_check_at__lte=now).update(next_check_at=now + timedelta(seconds=30)):
                 continue
             config = await AiModelConfig.get_or_none(id=row.model_config_id)
             if config is None or config.base_url.rstrip("/") != row.base_url:
