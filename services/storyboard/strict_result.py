@@ -4,28 +4,15 @@ from difflib import SequenceMatcher
 
 from prompts.storyboard import format_storyboard_prompt, normalized_storyboard_reference_fields
 from prompts.text_tasks import render_timed_action, render_timed_speech
-from schemas.scene import PlanPoint, PlanAsset, PlanFeature, SceneLayout, PlanCamera, BlockingMap, ScenePromptSegment
+from schemas.scene import ScenePromptSegment
 from schemas.agent_workflow import SkillShot, SkillStoryboard
+from services.storyboard.blocking_diagram import build
 from utils.messages import localized_message
 
 
 def blocking_map(data):
-    if data is None:
-        return None
-    def point(value):
-        return PlanPoint.model_construct(**value)
-    layout = data['layout']
-    if layout is not None:
-        layout = SceneLayout.model_construct(**{**layout, 'features': [
-            PlanFeature.model_construct(**{**feature, 'points': [point(p) for p in feature['points']]})
-            for feature in layout['features']]})
-    assets = [PlanAsset.model_construct(**{**asset, 'end': point(asset['end']) if asset['end'] else None,
-        'route': [point(p) for p in asset['route']]}) for asset in data['assets']]
-    cameras = [PlanCamera.model_construct(**{**camera,
-        'frame': (point(camera['frame']['left']), point(camera['frame']['right'])) if camera['frame'] else None})
-        for camera in data['cameras']]
-    return BlockingMap.model_construct(**{**data, 'layout': layout, 'assets': assets, 'cameras': cameras,
-        'axis': (data['axis']['first'], data['axis']['second']) if data['axis'] else None})
+    """The model writes the plan; keep it drawable or store no plan at all."""
+    return build(data)
 
 
 def _resembles_scene_name(written, registered):

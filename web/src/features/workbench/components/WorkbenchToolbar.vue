@@ -4,24 +4,22 @@ import { tr } from '@/i18n'
 
 import {
   AudioLines,
-  Box,
   ClipboardPaste,
   Copy,
   Film,
-  Image,
   ImageUp,
   LayoutGrid,
   Group,
   Play,
   Plus,
   Redo2,
-  StickyNote,
   Trash2,
   Undo2,
   Video,
   X,
 } from 'lucide-vue-next'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import WorkbenchAddMenu from './WorkbenchAddMenu.vue'
 import WorkbenchColorPicker from './WorkbenchColorPicker.vue'
 import type { WorkbenchRunState } from '../execution/workbenchCapabilities'
 
@@ -65,6 +63,7 @@ const imageInput = ref<HTMLInputElement | null>(null)
 const videoInput = ref<HTMLInputElement | null>(null)
 const audioInput = ref<HTMLInputElement | null>(null)
 const addMenuRoot = ref<HTMLElement | null>(null)
+const addMenu = ref<InstanceType<typeof WorkbenchAddMenu>>()
 const addMenuTrigger = ref<HTMLButtonElement | null>(null)
 const addMenuOpen = ref(false)
 
@@ -73,11 +72,15 @@ function closeAddMenu({ restoreFocus = false } = {}) {
   if (restoreFocus) void nextTick(() => addMenuTrigger.value?.focus())
 }
 
-function toggleAddMenu() {
-  addMenuOpen.value = !addMenuOpen.value
-  if (addMenuOpen.value) {
-    void nextTick(() => addMenuRoot.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus())
-  }
+function enterAddMenu() {
+  addMenuOpen.value = true
+  void nextTick(() => addMenu.value?.focusFirst())
+}
+
+function toggleAddMenu(event: MouseEvent) {
+  if (addMenuOpen.value) closeAddMenu()
+  else if (event.detail === 0) enterAddMenu()
+  else addMenuOpen.value = true
 }
 
 function handleDocumentPointerDown(event: PointerEvent) {
@@ -102,7 +105,7 @@ onBeforeUnmount(() => {
 })
 
 function addNode(event: 'addAsset' | 'addShot' | 'addNote' | 'addWatermark' | 'addComposer') {
-  closeAddMenu()
+  closeAddMenu({ restoreFocus: true })
   if (event === 'addAsset') emit('addAsset')
   if (event === 'addShot') emit('addShot')
   if (event === 'addNote') emit('addNote')
@@ -140,6 +143,8 @@ function emitFiles(kind: 'image' | 'video' | 'audio', event: Event) {
         aria-controls="workbench-add-node-menu"
         :aria-label="addMenuOpen ? tr('关闭添加节点菜单') : tr('添加节点')"
         :title="addMenuOpen ? tr('关闭添加节点菜单') : tr('添加节点')"
+        @keydown.down.prevent="enterAddMenu"
+        @keydown.space.stop
         @click="toggleAddMenu"
       >
         <X v-if="addMenuOpen" :size="20" aria-hidden="true" />
@@ -147,29 +152,8 @@ function emitFiles(kind: 'image' | 'video' | 'audio', event: Event) {
       </button>
 
       <Transition name="workbench-add-menu">
-        <div v-if="addMenuOpen" id="workbench-add-node-menu" class="workbench-add-menu" role="menu" :aria-label="tr('添加节点菜单')">
-          <p class="workbench-add-menu__heading">{{ tr('添加节点') }}</p>
-          <button type="button" role="menuitem" :aria-label="tr('新增资产')" @click="addNode('addAsset')">
-            <Box :size="18" aria-hidden="true" />
-            <span>{{ tr('资产') }}</span>
-          </button>
-          <button type="button" role="menuitem" :aria-label="tr('新增视频')" @click="addNode('addShot')">
-            <Video :size="18" aria-hidden="true" />
-            <span>{{ tr('视频') }}</span>
-          </button>
-          <button type="button" role="menuitem" :aria-label="tr('新增便签')" @click="addNode('addNote')">
-            <StickyNote :size="18" aria-hidden="true" />
-            <span>{{ tr('便签') }}</span>
-          </button>
-          <button v-if="watermarkEnabled" type="button" role="menuitem" :aria-label="tr('新增水印')" @click="addNode('addWatermark')">
-            <Image :size="18" aria-hidden="true" />
-            <span>{{ tr('水印') }}</span>
-          </button>
-          <button v-if="composerEnabled" type="button" role="menuitem" :aria-label="tr('新增视频合成器')" @click="addNode('addComposer')">
-            <Film :size="18" aria-hidden="true" />
-            <span>{{ tr('视频合成器') }}</span>
-          </button>
-
+        <WorkbenchAddMenu v-if="addMenuOpen" id="workbench-add-node-menu" ref="addMenu"
+          :watermark-enabled="watermarkEnabled" :composer-enabled="composerEnabled" @select="addNode">
           <p class="workbench-add-menu__heading workbench-add-menu__heading--resources">{{ tr('添加资源') }}</p>
           <button type="button" role="menuitem" @click="chooseFiles(imageInput)">
             <ImageUp :size="18" aria-hidden="true" />
@@ -184,7 +168,7 @@ function emitFiles(kind: 'image' | 'video' | 'audio', event: Event) {
             <AudioLines :size="18" aria-hidden="true" />
             <span>{{ tr('上传音频') }}</span>
           </button>
-        </div>
+        </WorkbenchAddMenu>
       </Transition>
     </div>
 

@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from utils.messages import localized_message
 
+import asyncio
 import logging
 import re
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import PreparedVideoContent, prepare_video_content, reference_indexes, replace_display_mentions
 from services.video.dashscope_upload import DashScopeTemporaryFileUploader
-from services.video.public_media import native_video_content
+from services.image_inputs import resolve_image_source
+from services.video.public_media import PublicMediaResolver, native_video_content
+from utils.image_protocol import is_cat_media_model
 from services.video.provider_http import (
     http_provider_error,
     last_frame_url as provider_last_frame_url,
@@ -116,6 +120,36 @@ async def _resolve_wan_media(
     return resolved
 
 
+def _uses_dashscope_uploads(base_url: str) -> bool:
+    # Only an official model endpoint shares its credential with Alibaba's upload service.
+    url = urlsplit(base_url)
+    host = url.hostname or ""
+    return url.scheme == "https" and (
+        host.endswith(".maas.aliyuncs.com")
+        or host in {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"}
+    )
+
+
+async def _provider_media(config, team_id, prepared: PreparedVideoContent) -> list[dict[str, str]]:
+    media = _wan_media(await native_video_content(config, team_id, prepared))
+    if not media or is_cat_media_model(config):
+        return media
+    if _uses_dashscope_uploads(config.base_url):
+        return await _resolve_wan_media(media, api_key=config.api_key, model=config.model)
+
+    public = PublicMediaResolver(team_id=team_id, model_config=config)
+    for item in media:
+        source = item["url"]
+        if item["type"] in {"first_frame", "last_frame", "reference_image"}:
+            if source.startswith("/media/"):
+                item["url"] = await asyncio.to_thread(resolve_image_source, source)
+                continue
+            if source.startswith("data:image/") and source.partition(",")[0].endswith(";base64"):
+                continue
+        item["url"] = await public.resolve(source)
+    return media
+
+
 class Wan3Generator(BaseVideoGenerator):
     """Wan 3.0 All-in-One video generation through DashScope async tasks."""
 
@@ -144,11 +178,7 @@ class Wan3Generator(BaseVideoGenerator):
             reference_videos=kwargs.get("reference_videos") or [],
             reference_audios=kwargs.get("reference_audios") or [],
         )
-        media = await _resolve_wan_media(
-            _wan_media(await native_video_content(self.config, kwargs.get("team_id"), prepared)),
-            api_key=self.config.api_key,
-            model=self.config.model,
-        )
+        media = await _provider_media(self.config, kwargs.get("team_id"), prepared)
         input_payload: dict[str, Any] = {
             "prompt": _wan_prompt(
                 prepared.prompt,
@@ -199,7 +229,7 @@ class Wan3Generator(BaseVideoGenerator):
             payload["parameters"]["resolution"],
             payload["parameters"]["ratio"],
         )
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(timeout=30, **submission_options(self.config, kwargs)) as client:
             try:
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:

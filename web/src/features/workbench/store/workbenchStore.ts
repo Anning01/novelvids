@@ -44,19 +44,20 @@ interface HistorySnapshot {
   selectedEdgeKeys: string[]
   viewport: WorkbenchViewport
 }
-interface PastedAssetHistory {
-  pastedAssetId: number
+interface CreatedAssetHistory {
+  createdAssetId: number
   previousSelection: string[]
   previousEdgeSelection: string[]
   archivedLayout?: Pick<HistorySnapshot, 'nodes' | 'manualEdges'>
 }
-interface DeletedShotsHistory {
-  deletedSceneIds: number[]
+interface SceneArchiveHistory {
+  sceneArchiveIds: number[]
+  selectionBeforeCreation?: Pick<HistorySnapshot, 'selectedNodeKeys' | 'selectedEdgeKeys'>
   removedKeys: string[]
   hiddenKeys: string[]
   layout: HistorySnapshot
 }
-type HistoryEntry = HistorySnapshot | PastedAssetHistory | DeletedShotsHistory
+type HistoryEntry = HistorySnapshot | CreatedAssetHistory | SceneArchiveHistory
 type HistoryDirection = 'undo' | 'redo'
 
 const terminal = new Set([TaskStatusEnum.COMPLETED, TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED])
@@ -252,8 +253,8 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       const move = () => {
         const entry = this[from].at(-1)
         if (!entry) return false
-        if ('deletedSceneIds' in entry) return this.replayDeletedShots(direction, entry)
-        if ('pastedAssetId' in entry) return this.replayPastedAsset(direction, entry)
+        if ('sceneArchiveIds' in entry) return this.replaySceneArchive(direction, entry)
+        if ('createdAssetId' in entry) return this.replayCreatedAsset(direction, entry)
         const current = this.capture()
         this.restore(entry)
         this[from].pop()
@@ -261,11 +262,11 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         return true
       }
       const entry = this[from].at(-1)
-      return this.pendingHistory || (entry && ('pastedAssetId' in entry || 'deletedSceneIds' in entry)) ? this.queueHistoryAction(move) : move()
+      return this.pendingHistory || (entry && ('createdAssetId' in entry || 'sceneArchiveIds' in entry)) ? this.queueHistoryAction(move) : move()
     },
-    async replayPastedAsset(direction: HistoryDirection, entry: PastedAssetHistory) {
+    async replayCreatedAsset(direction: HistoryDirection, entry: CreatedAssetHistory) {
       const epoch = this.loadEpoch.snapshot()
-      const id = entry.pastedAssetId
+      const id = entry.createdAssetId
       const key = assetNodeKey(id)
       const belongs = (nodeKey: string) => nodeKey === key || nodeKey.startsWith(key + '-variant-')
       const touches = (edge: WorkbenchEdge) => belongs(edge.source) || belongs(edge.target)
@@ -306,7 +307,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.persistLayout()
       return true
     },
-    finishRemoteHistory(direction: HistoryDirection, entry: PastedAssetHistory | DeletedShotsHistory) {
+    finishRemoteHistory(direction: HistoryDirection, entry: CreatedAssetHistory | SceneArchiveHistory) {
       const undoing = direction === 'undo'
       const from = undoing ? this.history : this.future
       const index = from.indexOf(entry)
@@ -314,16 +315,27 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       if (!undoing) this.history.push(entry)
       else if (index === from.length) this.future.push(entry)
     },
-    async replayDeletedShots(direction: HistoryDirection, entry: DeletedShotsHistory) {
+    async replaySceneArchive(direction: HistoryDirection, entry: SceneArchiveHistory) {
       const epoch = this.loadEpoch.snapshot()
-      const restoring = direction === 'undo'
-      const { data } = await api.changeSceneArchive(this.chapterId, entry.deletedSceneIds, restoring ? 'restore' : 'archive')
+      const selection = entry.selectionBeforeCreation
+      const restoring = selection ? direction === 'redo' : direction === 'undo'
+      const { data } = await api.changeSceneArchive(this.chapterId, entry.sceneArchiveIds, restoring ? 'restore' : 'archive')
       if (!this.loadEpoch.isCurrent(epoch)) return false
+      if (selection && !restoring) {
+        entry.layout = this.capture()
+        entry.removedKeys = entry.sceneArchiveIds.flatMap(id => [
+          `shot-${id}`, ...(this.videos[id] ?? []).map(video => `video-${video.id}`),
+        ])
+      }
       this.applySceneArchive(data, entry, restoring)
+      if (selection && !restoring) {
+        this.selectedNodeKeys = selection.selectedNodeKeys.filter(key => this.nodesByKey.has(key))
+        this.selectedEdgeKeys = selection.selectedEdgeKeys.filter(key => this.edges.some(edge => edge.key === key))
+      }
       this.finishRemoteHistory(direction, entry)
       return true
     },
-    applySceneArchive(scenes: Scene[], entry: DeletedShotsHistory, restoring: boolean) {
+    applySceneArchive(scenes: Scene[], entry: SceneArchiveHistory, restoring: boolean) {
       const affected = new Set(entry.removedKeys)
       const touches = (edge: WorkbenchEdge) => affected.has(edge.source) || affected.has(edge.target)
       const layout = this.capture()
@@ -696,7 +708,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.mediaEdges.push(link)
         this.edges.push(link)
       }
-      this.recordHistory({ pastedAssetId: created.id, previousSelection: [...this.selectedNodeKeys],
+      this.recordHistory({ createdAssetId: created.id, previousSelection: [...this.selectedNodeKeys],
         previousEdgeSelection: [...this.selectedEdgeKeys] })
       this.selectNode(item.key)
       this.persistLayout()
@@ -736,7 +748,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         if (!this.loadEpoch.isCurrent(epoch)) return false
         const manual = selected.filter(node => isManualNodeKind(node.kind)).map(node => node.key)
         const hiddenKeys = selected.filter(node => node.kind === 'video_result').map(node => node.key)
-        const entry = { deletedSceneIds: ids, layout: this.capture(), hiddenKeys, removedKeys: [
+        const entry = { sceneArchiveIds: ids, layout: this.capture(), hiddenKeys, removedKeys: [
           ...manual, ...active.flatMap(node => [node.key, ...(this.videos[node.id] ?? []).map(video => `video-${video.id}`)]),
         ] }
         this.applySceneArchive(data, entry, false)
@@ -762,7 +774,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       ])
       if (assets.length) {
         const removed = new Set(assets.map(asset => asset.id))
-        const keep = (entry: HistoryEntry) => !('pastedAssetId' in entry && removed.has(entry.pastedAssetId))
+        const keep = (entry: HistoryEntry) => !('createdAssetId' in entry && removed.has(entry.createdAssetId))
         this.history = this.history.filter(keep)
         this.future = this.future.filter(keep)
       }
@@ -1406,6 +1418,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       notice.success(tr('资产描述已保存'))
     },
     async addEmptyAsset(position?: Point) {
+      const epoch = this.loadEpoch.snapshot()
       const names = new Set(this.assets.map(item => item.canonical_name))
       let suffix = 1
       while (names.has(tr('资产 {p0}', { p0: suffix }))) suffix += 1
@@ -1419,11 +1432,15 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
           ...newImageSettings(this.imageModelOptions),
         },
       })).data
+      if (!this.loadEpoch.isCurrent(epoch)) return null
       this.assets.push(created)
       this.rebuildGraph()
       const item = this.nodeByKey(`asset-${created.id}`) || null
       if (item && position) item.position = position
+      const previousSelection = [...this.selectedNodeKeys]
+      const previousEdgeSelection = [...this.selectedEdgeKeys]
       if (item) this.selectNode(item.key)
+      this.recordHistory({ createdAssetId: created.id, previousSelection, previousEdgeSelection })
       this.persistLayout()
       notice.success(tr('已添加空资产'))
       return item
@@ -1738,16 +1755,25 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       }
     },
     async addShot(position?: Point) {
+      const epoch = this.loadEpoch.snapshot()
       const created = (await api.createScene({
         chapter_id: this.chapterId,
         sequence: Math.max(0, ...this.scenes.map(item => item.sequence)) + 1,
         description: tr('新镜头'), prompt: '',
         ...newVideoSettings(this.videoModelOptions, this.projectConfig),
       })).data
+      if (!this.loadEpoch.isCurrent(epoch)) return null
       this.scenes.push(created); this.videos[created.id] = []; this.rebuildGraph()
       const item = this.nodeByKey(`shot-${created.id}`) || null
       if (item && position) item.position = position
+      const previousSelection = [...this.selectedNodeKeys]
+      const previousEdgeSelection = [...this.selectedEdgeKeys]
       if (item) this.selectNode(item.key)
+      this.recordHistory({
+        sceneArchiveIds: [created.id], removedKeys: [`shot-${created.id}`], hiddenKeys: [],
+        layout: this.capture(),
+        selectionBeforeCreation: { selectedNodeKeys: previousSelection, selectedEdgeKeys: previousEdgeSelection },
+      })
       this.persistLayout()
       notice.success(tr('已添加镜头'))
       return item
