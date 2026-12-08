@@ -9,6 +9,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for, validate_selection
 from services.video.content import prepare_video_content
@@ -33,10 +34,10 @@ def _workflow_endpoint(base_url: str) -> str:
 
 
 class AutoDLVideoGenerator(BaseVideoGenerator):
-    async def _request(self, method: str, url: str, payload: dict | None = None) -> tuple[dict, dict[str, str]]:
+    async def _request(self, method: str, url: str, payload: dict | None = None, **client_options) -> tuple[dict, dict[str, str]]:
         headers = {"Authorization": self.config.api_key, "Content-Type": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=30) as client:
+            async with httpx.AsyncClient(timeout=30, **client_options) as client:
                 response = await client.request(method, url, headers=headers, json=payload)
         except httpx.HTTPError as exc:
             raise AutoDLGenerationError("AutoDL 视频接口网络请求失败") from exc
@@ -112,7 +113,7 @@ class AutoDLVideoGenerator(BaseVideoGenerator):
             safe_endpoint(url), prepared.reference_image_count, prepared.reference_audio_count,
             selection.duration, payload["resolution"],
         )
-        data, _ = await self._request("POST", url, payload)
+        data, _ = await self._request("POST", url, payload, **submission_options(self.config, kwargs))
         task_id = data.get("task_id")
         if not isinstance(task_id, str) or not task_id.strip():
             raise AutoDLGenerationError("AutoDL 未返回任务 ID")

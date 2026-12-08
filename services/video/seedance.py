@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from services.platform.http_contract import check_upstream_response, public_task_error
 
+from services.video.cat_recovery import submission_options
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for
 from services.video.content import prepare_video_content, process_subject_prompt
@@ -136,7 +137,7 @@ class SeedanceGenerator(BaseVideoGenerator):
             generate_audio,
             return_last_frame,
         )
-        async with httpx.AsyncClient(timeout=600) as client:
+        async with httpx.AsyncClient(timeout=600, **submission_options(self.config, kwargs)) as client:
             try:
                 resp = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:

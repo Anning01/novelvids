@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { modelDuration } from '@/shared/videoDuration'
 import { tr } from '@/i18n'
+import { videoRecoveryLabel } from '@/shared/videoRecovery'
 
 import type { NodeProps } from '@vue-flow/core'
 import type { MaterialMention, MaterialMentionMode, MaterialMentionOption } from '../components/materialMentionTypes'
@@ -554,8 +555,10 @@ watch([selectedModel, generationMode], ([model]) => {
           :title="tr('视频 {p0}', { p0: String(scene.sequence).padStart(2, '0') })"
           :ratio="displayedVideoRatio"
           :running="activeVideoRunning"
+          :running-label="videoRecoveryLabel(activeVideo)"
+          :failure-label="videoRecoveryLabel(activeVideo)"
           :failed="activeVideoFailed"
-          :error="activeVideoFailed ? tr('视频生成失败') : ''"
+          :error="activeVideoFailed ? String(activeVideo?.metadata?.error || tr('视频生成失败')) : ''"
           :empty-label="tr('视频尚未生成')"
           @metadata="measuredVideoSize = $event"
         />

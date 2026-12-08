@@ -16,6 +16,8 @@ def _resolve_video_metadata(metadata: Any) -> Any:
     if not isinstance(metadata, dict):
         return metadata
     metadata = dict(metadata)
+    for internal in ("cloud_result", "recovery_lease_token", "recovery_lease_until"):
+        metadata.pop(internal, None)
     if isinstance(metadata.get('error'), (dict, list)):
         from services.platform.call_errors import platform_error_text
         metadata['error'] = platform_error_text(metadata['error'])

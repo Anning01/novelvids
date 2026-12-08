@@ -41,3 +41,21 @@ it('reports missing timestamps honestly and stops its timer for finished records
   expect(vi.getTimerCount()).toBe(0)
   wrapper.unmount()
 })
+
+it.each(['light', 'dark'])('distinguishes cloud success from submission uncertainty and shows the server deadline (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const wrapper = mount(VideoGenerationProgress, { props: { video: { ...running,
+    metadata: { cloud_generation_status: 'completed', recovery_deadline_at: '2026-11-14T12:00:00Z' } } } })
+  expect(wrapper.get('[role="status"]').text()).toBe('云端已生成，正在同步')
+  expect(wrapper.text()).toContain('不会重新生成')
+  await wrapper.get('button').trigger('click')
+  expect(wrapper.emitted('retry')).toHaveLength(1)
+  await wrapper.setProps({ retrying: true })
+  expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('自动恢复截止')
+  expect(wrapper.find('time[datetime="2026-11-14T12:00:00Z"]').exists()).toBe(true)
+  await wrapper.setProps({ video: { ...running, metadata: { sync_state: 'checking' } } })
+  expect(wrapper.get('[role="status"]').text()).toBe('正在核对原任务')
+  expect(wrapper.text()).toContain('请勿重复生成')
+  wrapper.unmount()
+})

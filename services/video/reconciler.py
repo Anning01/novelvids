@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
 from models.video import Video
+from services.video import recovery
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 logger = logging.getLogger(__name__)
@@ -36,6 +37,8 @@ class VideoTaskReconciler:
         self._batch_size = max(1, int(batch_size))
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._cursor = 0
+        self._failed_cursor = 0
 
     async def start(self) -> None:
         if self._task is not None and not self._task.done():
@@ -75,14 +78,29 @@ class VideoTaskReconciler:
                 continue
 
     async def reconcile_once(self) -> int:
+        await self._recover_uncertain_failures()
+        expired = await Video.filter(status__in=_ACTIVE_STATUSES,
+            created_at__lte=datetime.now(timezone.utc) - recovery.RECOVERY_WINDOW).limit(self._batch_size)
+        for video in expired:
+            await recovery.expire(video)
         await self._expire_incomplete_submissions()
-        candidates = await Video.filter(
+        query = Video.filter(
             status__in=_ACTIVE_STATUSES,
             external_task_id__not_isnull=True,
-        ).order_by("updated_at", "id").limit(self._batch_size)
+        )
+        candidates = await query.filter(id__gt=self._cursor).order_by("id").limit(self._batch_size)
+        if not candidates:
+            self._cursor = 0
+            candidates = await query.order_by("id").limit(self._batch_size)
+        count = 0
         for candidate in candidates:
+            self._cursor = candidate.id
             if not candidate.external_task_id:
                 continue
+            next_check = (candidate.metadata or {}).get("recovery_next_check_at")
+            if next_check and datetime.fromisoformat(next_check) > datetime.now(timezone.utc):
+                continue
+            count += 1
             try:
                 await self._query_status(candidate.id)
             except asyncio.CancelledError:
@@ -96,7 +114,25 @@ class VideoTaskReconciler:
                 await self._record_attempt(candidate.id, error_type=type(error).__name__)
             else:
                 await self._record_attempt(candidate.id)
-        return len(candidates)
+        return count
+
+    async def _recover_uncertain_failures(self) -> None:
+        # A bounded keyset scan repairs old client-side false failures without
+        # guessing task ownership or reviving confirmed failures/cancellations.
+        candidates = await Video.filter(status=TaskStatusEnum.failed.value,
+            created_at__gt=datetime.now(timezone.utc) - recovery.RECOVERY_WINDOW,
+            id__gt=self._failed_cursor).order_by("id").limit(self._batch_size)
+        if not candidates:
+            self._failed_cursor = 0
+        for video in candidates:
+            self._failed_cursor = video.id
+            if recovery.recoverable(video) and datetime.now(timezone.utc) < recovery.deadline(video):
+                metadata = {**video.metadata, "sync_state": "checking", "recovery_from_uncertain": True}
+                metadata.pop("error", None)
+                await Video.filter(id=video.id, status=TaskStatusEnum.failed.value, metadata=video.metadata).update(
+                    status=TaskStatusEnum.pending.value, metadata=metadata,
+                    external_task_id=video.external_task_id or "req-" + metadata["platform_request_key"],
+                    updated_at=datetime.now(timezone.utc))
 
     async def _expire_incomplete_submissions(self) -> None:
         # Reuse the task system's submission deadline. A crashed HTTP worker
@@ -126,6 +162,8 @@ class VideoTaskReconciler:
         if video is None:
             return
         metadata = video.metadata if isinstance(video.metadata, dict) else {}
+        if metadata.get("recovery_deadline_at"):
+            return  # The controller has already persisted its bounded retry schedule.
         reconcile_metadata = {
             **metadata,
             "last_reconciled_at": datetime.now(timezone.utc).isoformat(),
