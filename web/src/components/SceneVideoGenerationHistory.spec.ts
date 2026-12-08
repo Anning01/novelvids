@@ -27,6 +27,18 @@ function record(overrides: Partial<Video>): Video {
 }
 
 describe('SceneVideoGenerationHistory', () => {
+  it.each(['light', 'dark'])('labels expired recovery separately and does not suggest a new paid order (%s)', async theme => {
+    document.documentElement.dataset.appTheme = theme
+    const expired = record({ status: TaskStatusEnum.FAILED, url: undefined,
+      metadata: { recovery_expired: true, cloud_generation_status: 'completed', error: '已超过自动恢复期限，已停止同步。费用单独核对。' } })
+    const wrapper = mount(SceneVideoGenerationHistory, { props: { records: [expired] }, global: { stubs: { Teleport: true } } })
+    expect(wrapper.text()).toContain('同步已停止')
+    await wrapper.get('.video-history__version').trigger('click')
+    expect(wrapper.get('[role="dialog"]').text()).toContain('费用单独核对')
+    expect(wrapper.find('.video-history-error-dialog__retry').exists()).toBe(false)
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  })
   it('permanently deletes only the selected version after confirmation', async () => {
     const current = record({ id: 3 })
     const previous = record({ id: 2 })

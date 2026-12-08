@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Clock3, LoaderCircle, RefreshCw } from 'lucide-vue-next'
-import { tr } from '@/i18n'
+import { dateLocale, tr } from '@/i18n'
 import { TaskStatusEnum, type Video } from '@/types'
+import AppButton from '@/components/AppButton.vue'
 
-const props = defineProps<{ video?: Video; syncDelayed?: boolean }>()
+const props = defineProps<{ video?: Video; syncDelayed?: boolean; retrying?: boolean }>()
+const emit = defineEmits<{ retry: [] }>()
 const now = ref(Date.now())
 const submittedLocallyAt = Date.now()
 const active = computed(() => !props.video || [TaskStatusEnum.PENDING, TaskStatusEnum.PROCESSING, TaskStatusEnum.QUEUED].includes(props.video.status))
@@ -26,7 +28,10 @@ const elapsed = computed(() => {
     : tr('{p0} 分 {p1} 秒', { p0: Math.floor(seconds / 60), p1: seconds % 60 })
 })
 const queued = computed(() => props.video && [TaskStatusEnum.PENDING, TaskStatusEnum.QUEUED].includes(props.video.status))
-const title = computed(() => props.syncDelayed ? tr('视频状态暂未同步')
+const syncing = computed(() => props.video?.metadata?.cloud_generation_status === 'completed')
+const checking = computed(() => props.video?.metadata?.sync_state === 'checking')
+const title = computed(() => syncing.value ? tr('云端已生成，正在同步')
+  : checking.value ? tr('正在核对原任务') : props.syncDelayed ? tr('视频状态暂未同步')
   : !props.video ? tr('正在提交生成请求') : queued.value ? tr('排队等待生成') : tr('视频生成中'))
 </script>
 
@@ -39,7 +44,9 @@ const title = computed(() => props.syncDelayed ? tr('视频状态暂未同步')
       <time v-if="elapsedSeconds !== null" :datetime="`PT${elapsedSeconds}S`">{{ elapsed }}</time>
       <span v-else class="video-generation-progress__unknown">{{ elapsed }}</span>
     </div>
-    <p>{{ syncDelayed ? tr('可刷新视频状态，不必重新生成') : video ? tr('从提交起计时，完成后将在这里自动播放') : tr('正在保存任务，请稍候') }}</p>
+    <p>{{ syncing ? tr('正在保存原视频，不会重新生成') : checking ? tr('提交结果待确认，请勿重复生成') : syncDelayed ? tr('可刷新视频状态，不必重新生成') : video ? tr('从提交起计时，完成后将在这里自动播放') : tr('正在保存任务，请稍候') }}</p>
+    <p v-if="video?.metadata?.recovery_deadline_at">{{ tr('自动恢复截止') }}：<time :datetime="String(video.metadata.recovery_deadline_at)">{{ new Date(String(video.metadata.recovery_deadline_at)).toLocaleString(dateLocale) }}</time></p>
+    <AppButton v-if="syncing && active" type="button" size="sm" variant="soft" :loading="retrying" :disabled="retrying" @click="emit('retry')">{{ tr('重试同步') }}</AppButton>
   </div>
 </template>
 

@@ -391,6 +391,71 @@ async def test_wan3_uploads_local_media_to_dashscope_temporary_storage(monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["wan3.0-video", "wan3.0-video-prime"])
+async def test_wan_gateway_inlines_local_keyframes_and_sends_key_only_to_gateway(monkeypatch, tmp_path, model):
+    from config import settings
+
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path))
+    (tmp_path / "frame.png").write_bytes(b"frame")
+    config = await _wan_config("https://gateway.example/ai-open-platform-api")
+    config.model = model
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.url.host == "gateway.example"
+        assert request.url.path == "/ai-open-platform-api/api/v1/services/aigc/video-generation/video-synthesis"
+        assert request.headers["authorization"] == "Bearer dashscope-secret"
+        assert "X-DashScope-OssResourceResolve" not in request.headers
+        payload = json.loads(request.content)
+        assert payload["model"] == model
+        assert payload["input"]["media"] == [
+            {"type": "first_frame", "url": "data:image/png;base64,ZnJhbWU="},
+            {"type": "last_frame", "url": "data:image/png;base64,ZW5k"},
+        ]
+        return httpx.Response(200, json={"output": {"task_id": "gateway-task", "task_status": "PENDING"}})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr("services.video.wan.httpx.AsyncClient",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
+    assert await get_generator(config).submit("首尾衔接", generation_mode="keyframes",
+        first_frame_url="/media/frame.png", last_frame_url="data:image/png;base64,ZW5k") == "gateway-task"
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_wan_gateway_uses_public_urls_for_audio_and_video(monkeypatch):
+    from services.video.public_media import PublicMediaResolver
+
+    config = await _wan_config("https://maas.aliyuncs.com.gateway.example/ai-open-platform-api")
+    sources = []
+
+    async def publish(self, source):
+        assert self.model_config == config and self.team_id == 3
+        sources.append(source)
+        return f"https://cdn.example/{len(sources)}"
+
+    def respond(request):
+        assert request.url.host == "maas.aliyuncs.com.gateway.example"
+        assert json.loads(request.content)["input"]["media"] == [
+            {"type": "reference_image", "url": "data:image/png;base64,YQ=="},
+            {"type": "reference_video", "url": "https://cdn.example/1"},
+            {"type": "reference_audio", "url": "https://cdn.example/2"},
+        ]
+        return httpx.Response(200, json={"output": {"task_id": "wan-media"}})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(PublicMediaResolver, "resolve", publish)
+    monkeypatch.setattr("services.video.wan.httpx.AsyncClient",
+                        lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
+    await get_generator(config).submit(
+        prompt="参考动作和声音", reference_images=["data:image/png;base64,YQ=="],
+        reference_videos=["/media/motion.mp4"], reference_audios=["data:audio/mpeg;base64,Yg=="], team_id=3,
+    )
+    assert sources == ["/media/motion.mp4", "data:audio/mpeg;base64,Yg=="]
+
+
+@pytest.mark.asyncio
 async def test_minimax_h3_request_adapter_uses_v2_contract(monkeypatch):
     config = await _minimax_config("https://api.minimaxi.com/v2/video_generation")
 
