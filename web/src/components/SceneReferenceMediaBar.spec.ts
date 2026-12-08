@@ -136,6 +136,28 @@ describe('SceneReferenceMediaBar', () => {
     expect(lightbox.get('img').attributes('alt')).toBe('首帧参考.png')
   })
 
+  it('opens the video preview dialog when a reference video thumbnail is clicked and highlights over-limit videos', async () => {
+    const limitedModel = {
+      ...model,
+      capabilities: { ...model.capabilities, max_reference_videos: 0, reference_video_total_duration_max: 0 },
+    }
+    const wrapper = mount(SceneReferenceMediaBar, {
+      props: {
+        model: limitedModel,
+        assetImageCount: 0,
+        media: [{ type: 'video', url: '/media/move.mp4', name: '123', duration: 8 }],
+      },
+      global: { components: { AppButton }, stubs: { Teleport: true } },
+    })
+
+    expect(wrapper.get('.reference-summary .is-over-limit').text()).toContain('视频 1/0')
+    await wrapper.get('[aria-label="播放预览 123"]').trigger('click')
+
+    const dialog = wrapper.get('.video-preview-dialog')
+    expect(dialog.attributes('aria-label')).toBe('123视频预览')
+    expect(dialog.get('video').attributes('src')).toBe('/media/move.mp4')
+  })
+
   it('hides a missing uploaded preview instead of showing a broken image icon', async () => {
     const wrapper = mount(SceneReferenceMediaBar, {
       props: { model, assetImageCount: 0, media: [{ type: 'image', url: '/media/missing.png', name: '已失效图片' }] },

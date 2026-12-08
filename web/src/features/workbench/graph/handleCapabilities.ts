@@ -1,11 +1,13 @@
 
 import { tr } from '@/i18n'
+import { SHEET_ID } from '@/shared/storyboardSheetReference'
 import type {
   SupportedWorkbenchEdgeType,
   WorkbenchNode,
   WorkbenchNodeData,
   WorkbenchNodeKind,
 } from '../types/workbenchTypes'
+import { isAutoSceneReferenceNode, shotCompletedActiveVideo } from './sceneReferenceMediaSync'
 
 export interface WorkbenchHandleCapability {
   id: string
@@ -70,7 +72,13 @@ export function workbenchNodeHandles(kind: WorkbenchNodeKind, data?: Partial<Wor
   source.push(...configured.filter(handle => handle.type === 'source'))
 
   if (kind === 'asset') target.push({ ...assetInput, get label() { return tr('参考图片') } })
-  if (kind === 'shot') target.push(assetInput, sequenceInput, watermarkInput)
+  if (kind === 'image_media' && isAutoSceneReferenceNode({ data: data ?? {} }) && data?.mention_url === SHEET_ID) {
+    target.push({ ...assetInput, get label() { return tr('资产或参考图输入') } })
+  }
+  if (kind === 'shot') {
+    target.push(assetInput, sequenceInput, watermarkInput)
+    if (shotCompletedActiveVideo({ kind: 'shot', data: data ?? {} })) source.push(assetOutput)
+  }
   if (kind === 'video_result') target.push(outputInput)
   if (kind === 'video_enhancement') target.push({ ...composerVideoInput, required: true, maxConnections: 1 })
   if (kind === 'watermark') target.push(watermarkVideoInput)
@@ -122,8 +130,14 @@ export function classifyWorkbenchHandles(
     && sourceNode
     && ((targetNode?.kind === 'asset'
       && ['asset', 'digital_human', 'image_media'].includes(sourceNode.kind))
+      || (targetNode?.kind === 'image_media'
+        && isAutoSceneReferenceNode(targetNode)
+        && targetNode.data.mention_url === SHEET_ID
+        && sourceNode !== targetNode
+        && ['asset', 'digital_human', 'image_media'].includes(sourceNode.kind))
       || (targetNode?.kind === 'shot'
-        && ['asset', 'digital_human', 'image_media', 'video_media', 'audio_media', 'audio_reference', 'video_result'].includes(sourceNode.kind)))) {
+        && (['asset', 'digital_human', 'image_media', 'video_media', 'audio_media', 'audio_reference', 'video_result'].includes(sourceNode.kind)
+          || (sourceNode.kind === 'shot' && sourceNode !== targetNode && Boolean(shotCompletedActiveVideo(sourceNode))))))) {
     return 'asset_reference'
   }
   if (sourceHandle === 'sequence-output'

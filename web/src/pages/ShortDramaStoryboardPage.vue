@@ -1783,11 +1783,34 @@ function selectSceneById(sceneId: number) {
 
 // Result cards can change only the query while Vue keeps this page mounted.
 // Wait for the storyboard view to render before revealing its target.
-watch(() => [route.query.scene, route.query.chapter, workspaceView.value], async () => {
+watch(() => [route.query.scene, route.query.chapter, workspaceView.value], async ([, , currentView], [, , previousView]) => {
   const chapterId = Number(route.query.chapter)
+  let chapterReloaded = false
   if (chapterId && chapterId !== activeChapterId.value && chapters.value.some(item => item.id === chapterId)) {
     await flushPendingSceneSaves()
-    if (chapterId !== activeChapterId.value) await loadChapter(chapterId)
+    if (chapterId !== activeChapterId.value) {
+      await loadChapter(chapterId)
+      chapterReloaded = true
+    }
+  }
+  if (!chapterReloaded && previousView === 'workflow' && currentView === 'storyboard' && activeChapterId.value) {
+    const targetChapterId = activeChapterId.value
+    const loadVersion = chapterLoadVersion
+    const previousSceneId = activeSceneId.value
+    await workbenchStore.flushPendingSceneSaves()
+    if (alive && loadVersion === chapterLoadVersion && activeChapterId.value === targetChapterId && workspaceView.value === 'storyboard') {
+      try {
+        const rows = await fetchChapterScenes(targetChapterId)
+        if (alive && loadVersion === chapterLoadVersion && activeChapterId.value === targetChapterId && workspaceView.value === 'storyboard') {
+          showChapterScenes(rows)
+          if (!Number(route.query.scene) && rows.scenes.some(item => item.id === previousSceneId)) {
+            activeSceneId.value = previousSceneId
+          }
+        }
+      } catch (error) {
+        if (alive) notice.error(error instanceof Error ? error.message : tr('刷新分镜数据失败'))
+      }
+    }
   }
   await nextTick()
   if (workspaceView.value === 'storyboard' && !loading.value) {
@@ -2582,12 +2605,13 @@ async function batchGenerateVideos(request: BatchVideoGenerationRequest) {
   }
 }
 
-function selectWorkspaceView(view: 'workflow' | 'storyboard') {
+async function selectWorkspaceView(view: 'workflow' | 'storyboard') {
   if (workspaceView.value === view) return
+  if (view === 'workflow') await flushPendingSceneSaves()
   const query = { ...route.query }
   if (view === 'workflow') query.view = 'workflow'
   else delete query.view
-  void router.replace({ query })
+  await router.replace({ query })
 }
 
 async function renameCanvas(name: string) {

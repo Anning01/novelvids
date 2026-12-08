@@ -719,7 +719,11 @@
 .workbench-prompt-reference__thumbnail:hover {
   border-color: var(--vf-border-strong);
 }
-.workbench-prompt-reference__thumbnail img {
+.workbench-prompt-reference__thumbnail.is-video {
+  cursor: pointer;
+}
+.workbench-prompt-reference__thumbnail img,
+.workbench-prompt-reference__thumbnail video {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -783,7 +787,8 @@
   top: calc(100% + 38px);
   bottom: auto;
 }
-.workbench-prompt-reference__preview img {
+.workbench-prompt-reference__preview img,
+.workbench-prompt-reference__preview video {
   display: block;
   width: auto;
   height: auto;

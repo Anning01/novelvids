@@ -428,6 +428,11 @@ export const api = {
     if (restart) await resetGenerationRequest(url)
     return request<SingleResponse<AiTask>>(url, { method: 'POST' })
   },
+  editStoryboardSheet: (sceneId: number, payload: { instruction: string; expected_revision: string; model_config_id?: number; extra_reference_urls?: string[] }) =>
+    request<SingleResponse<AiTask>>(`/scene/${sceneId}/storyboard-sheet/edit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   generateChapterSheets: (chapterId: number, modelConfigId: number) => request<SingleResponse<string[]>>(`/scene/chapter/${chapterId}/storyboard-sheets${qs({model_config_id: modelConfigId})}`, {method: 'POST'}),
   generateScenes: (chapterId: number, replaceExisting = false, assistantModelConfigId?: number, sheetModelConfigId?: number, generateBlockingMaps = false, skillId?: number) => request<SingleResponse<AiTask>>('/scene/generate/', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, skill_id: skillId, generate_blocking_maps: generateBlockingMaps, sheet_model_config_id: sheetModelConfigId, assistant_model_config_id: assistantModelConfigId, ...(replaceExisting ? { replace_existing: true } : {}) }) }),
   storyboardStrategies: () => request<SingleResponse<StoryboardStrategy[]>>('/scene/strategies'),

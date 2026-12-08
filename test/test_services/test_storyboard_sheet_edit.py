@@ -253,3 +253,60 @@ async def test_followup_edit_uses_current_image_without_recursively_wrapping_old
     assert '第一轮修改' not in second.request_params['sheet']['image_prompt']
     await run(second)
     assert generate.call_args.kwargs['reference_images']==['resolved:/media/new.png']
+
+
+@pytest.mark.asyncio
+async def test_sheet_history_exposes_model_config_id_and_current_prompt(monkeypatch):
+    scene, config, _, _, _ = await fixture(monkeypatch)
+    await Scene.filter(id=scene.id).update(prompt_params={'environment': '露天矿场', 'visual_prose': '两人对峙'})
+    await scene.refresh_from_db()
+    initial = await sheet_history(scene.id)
+    assert initial['model_config_id'] == config.id
+    assert initial['current_prompt'] == '露天矿场\n两人对峙'
+    task = await submit_sheet_edit(scene.id, SheetEditRequest(instruction='把第二格改成特写', expected_revision=initial['revision']))
+    await run(task)
+    updated = await sheet_history(scene.id)
+    assert updated['model_config_id'] == config.id
+    assert updated['current_prompt'] == '把第二格改成特写'
+
+
+@pytest.mark.asyncio
+async def test_edit_includes_linked_and_mentioned_asset_references(monkeypatch):
+    from models.asset import Asset
+    scene, _, _, generate, _ = await fixture(monkeypatch)
+    await scene.fetch_related('chapter')
+    linked = await Asset.create(
+        novel_id=scene.chapter.novel_id,
+        canonical_name='王叔',
+        asset_type=1,
+        base_traits='皮肤黝黑的中年矿工',
+        main_image='/media/wangshu.png',
+    )
+    await scene.assets.add(linked)
+    await Asset.create(
+        novel_id=scene.chapter.novel_id,
+        canonical_name='杨凌',
+        asset_type=1,
+        base_traits='穿灰布工装的青年',
+        main_image='/media/yangling.png',
+    )
+    task = await submit_sheet_edit(
+        scene.id,
+        SheetEditRequest(
+            instruction='调整第二格中@{王叔}与@{杨凌}的站位',
+            expected_revision=sheet_revision(scene),
+            extra_reference_urls=['/media/canvas-ref.png'],
+        ),
+    )
+    result = await run(task)
+    assert result['input_image_count'] == 4
+    args = generate.call_args
+    assert args.kwargs['reference_images'] == [
+        'resolved:/media/old.png',
+        'resolved:/media/wangshu.png',
+        'resolved:/media/yangling.png',
+        'resolved:/media/canvas-ref.png',
+    ]
+    assert 'reference_assets' in args.args[0]['base_traits']
+    assert '王叔' in args.args[0]['base_traits']
+    assert '杨凌' in args.args[0]['base_traits']

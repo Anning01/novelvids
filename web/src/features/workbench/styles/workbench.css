@@ -275,6 +275,10 @@
 .viral-workbench-canvas .vue-flow__node-shot > .workbench-node-component > .workbench-node-frame.is-borderless-media {
   border: 0;
 }
+.viral-workbench-canvas .vue-flow__node-image_media > .workbench-node-component > .workbench-node-frame.is-borderless-media,
+.viral-workbench-canvas .vue-flow__node-video_media > .workbench-node-component > .workbench-node-frame.is-borderless-media {
+  border: 0;
+}
 .viral-workbench-canvas .vue-flow__node:focus-visible,
 .viral-workbench-canvas .vue-flow__edge:focus-visible,
 .viral-workbench-canvas button:focus-visible {
@@ -394,10 +398,10 @@
 .workbench-node-frame.has-floating-header .workbench-node-context {
   bottom: calc(100% + 44px);
 }
-.viral-workbench-canvas .vue-flow__node-asset .workbench-node-frame.has-floating-header .workbench-node-frame__header {
+.viral-workbench-canvas :is(.vue-flow__node-asset, .vue-flow__node-image_media, .vue-flow__node-video_media) .workbench-node-frame.has-floating-header .workbench-node-frame__header {
   bottom: calc(100% + 8px);
 }
-.viral-workbench-canvas .vue-flow__node-asset .workbench-node-frame.has-floating-header .workbench-node-context {
+.viral-workbench-canvas :is(.vue-flow__node-asset, .vue-flow__node-image_media, .vue-flow__node-video_media) .workbench-node-frame.has-floating-header .workbench-node-context {
   bottom: calc(100% + 50px);
 }
 .workbench-node-frame__title-input {
@@ -609,6 +613,10 @@
   margin-bottom: 14px;
 }
 .viral-workbench-canvas .vue-flow__node-shot .workbench-node-frame__body--flush .workbench-video-production > .workbench-video-result {
+  margin: 0;
+}
+.viral-workbench-canvas .vue-flow__node-image_media .workbench-node-frame__body--flush .workbench-node-content > .workbench-uploaded-image-preview,
+.viral-workbench-canvas .vue-flow__node-video_media .workbench-node-frame__body--flush .workbench-video-production > .workbench-video-result {
   margin: 0;
 }
 .workbench-asset-default-image {
@@ -2108,7 +2116,8 @@
   max-height: none;
   object-fit: contain;
 }
-.viral-workbench-canvas .vue-flow__node-video_result .workbench-media-node video {
+.viral-workbench-canvas .vue-flow__node-video_result .workbench-media-node video,
+.viral-workbench-canvas .vue-flow__node-video_media .workbench-media-node video {
   max-height: none;
   object-fit: contain;
 }
@@ -3491,7 +3500,11 @@
 .workbench-prompt-reference__thumbnail[aria-label*='选择来源节点'] {
   cursor: pointer;
 }
-.workbench-prompt-reference__thumbnail img {
+.workbench-prompt-reference__thumbnail.is-video {
+  cursor: pointer;
+}
+.workbench-prompt-reference__thumbnail img,
+.workbench-prompt-reference__thumbnail video {
   width: 100%;
   height: 100%;
   object-fit: cover;
@@ -3551,7 +3564,8 @@
   top: calc(100% + 38px);
   bottom: auto;
 }
-.workbench-prompt-reference__preview img {
+.workbench-prompt-reference__preview img,
+.workbench-prompt-reference__preview video {
   display: block;
   width: auto;
   height: auto;

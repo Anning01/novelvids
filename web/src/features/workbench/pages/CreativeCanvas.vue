@@ -224,7 +224,7 @@ const flowNodes = computed<Node[]>(() => visibleStoreNodes.value.map(item => {
   const { position } = item
   return {
     id: item.key, type: item.kind, class: neighborClass, position: dragPositions.get(item.key) ?? position, zIndex: item.zIndex, selected: store.selectedNodeKeys.includes(item.key),
-    ...(item.size && item.kind !== 'shot' && item.kind !== 'chapter' ? { dimensions: { ...item.size }, style: { width: `${item.size.width}px`, height: `${item.size.height}px`, ...(item.kind === 'section' ? { '--section-layer': item.zIndex } : {}) } } : {}),
+    ...(item.size && !['shot', 'chapter', 'image_media', 'video_media'].includes(item.kind) ? { dimensions: { ...item.size }, style: { width: `${item.size.width}px`, height: `${item.size.height}px`, ...(item.kind === 'section' ? { '--section-layer': item.zIndex } : {}) } } : {}),
     data: projectedNodeData(item),
   }
 }))
