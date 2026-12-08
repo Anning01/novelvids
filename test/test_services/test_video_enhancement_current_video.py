@@ -161,6 +161,37 @@ async def test_concurrent_application_creates_only_one_video_version(tmp_path, m
     first, second = await asyncio.gather(apply_enhanced_video(export), apply_enhanced_video(export))
     assert first.id == second.id
     assert await Video.filter(scene=scene).count() == 2
+    assert list((tmp_path / 'media' / 'videos').glob('enhanced-*.mp4')) == [export_media.local_path(first.url)]
+
+
+@pytest.mark.asyncio
+async def test_copying_enhanced_media_does_not_block_independent_writes(tmp_path, monkeypatch):
+    import asyncio
+    from models.novel import Novel
+
+    _, _, _, export = await ready_clip(tmp_path, monkeypatch)
+    copying, release = asyncio.Event(), asyncio.Event()
+    original = export_media.store
+
+    async def paused_store(ref, path):
+        copying.set()
+        await release.wait()
+        await original(ref, path)
+
+    monkeypatch.setattr(export_media, 'store', paused_store)
+    applying = asyncio.create_task(apply_enhanced_video(export))
+    writer = None
+    try:
+        await asyncio.wait_for(copying.wait(), timeout=3)
+        writer = asyncio.create_task(Novel.create(name='Independent write while copying'))
+        done, _ = await asyncio.wait({writer}, timeout=1)
+        assert writer in done
+    finally:
+        release.set()
+        video = await applying
+        if writer is not None:
+            await writer
+    assert video and export_media.local_path(video.url).is_file()
 
 
 @pytest.mark.asyncio

@@ -250,6 +250,65 @@ async def test_worker_discovers_queued_jobs_and_keeps_running_after_user_cancels
         await worker.stop()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('use_oss,lease_replaced', [(False, False), (True, False), (False, True)])
+async def test_stopped_export_storage_discards_its_video_and_cover(media, monkeypatch, use_oss, lease_replaced):
+    from types import SimpleNamespace
+    from uuid import uuid4
+    from config import settings
+    from controllers.ai_task import ai_task_controller
+    from models.chapter_export import ChapterExport
+    from services.video_editor.exports import EditorExportWorker
+    from services.video_enhancement.media import export_media
+
+    objects = {}
+
+    async def put(ref, path, content_type):
+        objects[ref] = path.read_bytes()
+
+    async def delete(ref):
+        objects.pop(ref, None)
+
+    monkeypatch.setattr('services.video_enhancement.media.oss', SimpleNamespace(enabled=use_oss, delete=delete))
+    if use_oss:
+        monkeypatch.setattr(export_media, 'put', put)
+    _, chapter, _, video = await project()
+    document = EditDocument(width=320, height=180, clips=[video_clip(video.id)])
+    await save_draft(chapter.id, EditSave(revision=0, document=document), AuthContext())
+    row = await submit_export(chapter.id, 1, AuthContext())
+    wrote_video, release = asyncio.Event(), asyncio.Event()
+    original = export_media.store
+
+    async def paused_store(ref, path):
+        await original(ref, path)
+        if ref.endswith('.mp4'):
+            wrote_video.set()
+            await release.wait()
+
+    monkeypatch.setattr(export_media, 'store', paused_store)
+    worker = EditorExportWorker()
+    running = asyncio.create_task(worker.execute(row.id))
+    next_owner = None
+    try:
+        await asyncio.wait_for(wrote_video.wait(), timeout=15)
+        if lease_replaced:
+            next_owner = uuid4()
+            await ChapterExport.filter(id=row.id).update(collection_owner=next_owner)
+        else:
+            await asyncio.wait_for(ai_task_controller.cancel(row.task_id), timeout=3)
+    finally:
+        release.set()
+        await asyncio.gather(running, return_exceptions=True)
+
+    await row.refresh_from_db()
+    assert (await AiTask.get(id=row.task_id)).status == (2 if lease_replaced else 5)
+    assert row.collection_owner == next_owner
+    assert not row.media_ref and not row.collection_complete
+    assert not objects
+    directory = Path(settings.CHAPTER_EXPORT_PATH) / str(row.id)
+    assert not any(path.is_file() for path in directory.rglob('*'))
+
+
 def test_legacy_subtitle_position_defaults_and_coordinate_validation():
     legacy={'id':'caption','type':'subtitle','start':0,'duration':1,'text':'Legacy'}
     value=EditDocument(clips=[legacy])
