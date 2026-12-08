@@ -82,6 +82,7 @@ def _export_media_refs(exports):
     for row in exports:
         yield _values(ChapterExport, row)
         yield cover_reference(row.id)
+        yield cover_reference(row.id, row.media_ref)
         for kind in ("source", "edited", "enhanced"):
             yield export_media.ref(row, kind)
             yield f"/media/exports/{row.id}/{kind}.mp4"
