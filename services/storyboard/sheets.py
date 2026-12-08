@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 
 from fastapi import HTTPException
 
@@ -90,13 +91,49 @@ async def parent_cancelled(params):
     return bool(identifier and await AiTask.filter(id=identifier, status=TaskStatusEnum.cancelled).exists())
 
 
+async def _scene_asset_references(scene, *, instruction=''):
+    from models.asset import Asset
+    from services.video.asset_resolver import normalize_selected_variant_ids, select_asset_variants
+
+    selected = normalize_selected_variant_ids((scene.metadata or {}).get('asset_variant_ids'))
+    linked = await Asset.filter(scenes__id=scene.id).prefetch_related('variants')
+    seen_ids = {asset.id for asset in linked}
+    assets = list(linked)
+    mentioned = {match.group(1).strip().casefold() for match in re.finditer(r'@\{([^}]+)\}', instruction or '') if match.group(1).strip()}
+    if mentioned:
+        for asset in await Asset.filter(novel_id=scene.chapter.novel_id).prefetch_related('variants'):
+            if asset.id in seen_ids:
+                continue
+            names = {
+                asset.canonical_name.strip().casefold(),
+                *(str(alias).strip().casefold() for alias in (asset.aliases or []) if str(alias).strip()),
+            }
+            if mentioned & names:
+                assets.append(asset)
+                seen_ids.add(asset.id)
+    references, identities = [], []
+    for asset in assets:
+        for variant in select_asset_variants(asset, scene.chapter.number, selected):
+            images = variant.images if variant else []
+            identities.append({
+                'name': asset.canonical_name,
+                'variant': variant.name if variant else None,
+                'visual_description': variant.base_traits if variant else asset.base_traits,
+            })
+            image = next((item.get('url') if isinstance(item, dict) else item for item in images if item), None)
+            if not variant:
+                image = image or asset.main_image
+            if image:
+                references.append(image)
+    return list(dict.fromkeys(references)), identities
+
+
 async def execute_sheet(params):
     from controllers.config import ai_model_config_controller
     from services.creation_agent.skill_execution import current_execution
     from services.reference.generator import generate_for_sora_consistency
     from services.reference.handler import _persist_generated_image
     from services.image_inputs import resolve_reference_images
-    from models.asset import Asset
     execution = current_execution.get()
     if execution:
         await execution.before_request()
@@ -106,19 +143,7 @@ async def execute_sheet(params):
     if not scene.chapter.novel.storyboard_enabled or scene_fingerprint(scene) != params['scene_fingerprint']:
         raise ValueError(localized_message('分镜或故事版设置已修改，请重新生成'))
     config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, params['model_config_id'], team_id=params.get('team_id'))
-    from services.video.asset_resolver import normalize_selected_variant_ids, select_asset_variants
-    selected = normalize_selected_variant_ids((scene.metadata or {}).get('asset_variant_ids'))
-    references, identities = [], []
-    for asset in await Asset.filter(scenes__id=scene.id).prefetch_related('variants'):
-        for variant in select_asset_variants(asset, scene.chapter.number, selected):
-            images = variant.images if variant else []
-            identities.append({'name': asset.canonical_name, 'variant': variant.name if variant else None,
-                'visual_description': variant.base_traits if variant else asset.base_traits})
-            image = next((item.get('url') if isinstance(item, dict) else item for item in images if item), None)
-            if not variant:
-                image = image or asset.main_image
-            if image:
-                references.append(image)
+    references, identities = await _scene_asset_references(scene)
     references = resolve_reference_images(references, cat_api=is_cat_media_model(config))
     selection = validate_selection(config.image_model_type, clarity=params['clarity'], aspect_ratio=params['aspect_ratio'], output_format='png', generation_count=1)
     images = await generate_for_sora_consistency({'base_traits': params['sheet']['image_prompt'] + '\n\n' + json.dumps({'reference_assets': identities}, ensure_ascii=False)},
@@ -196,6 +221,7 @@ async def submit_sheet_edit(scene_id, request, *, team_id=None, user_id=None):
             model=config.model, prompt_language=language, clarity=selection.clarity, resolution=selection.provider_size,
             aspect_ratio=selection.aspect_ratio, output_format='png', generation_count=1,
             source_sheet=deepcopy(source), original_image_prompt=original, edit_instruction=request.instruction, sheet=sheet,
+            extra_reference_urls=[url.strip() for url in request.extra_reference_urls if url and url.strip()],
             scene_fingerprint=scene_fingerprint(scene), edit_fingerprint=sheet_edit_fingerprint(scene), source_revision=request.expected_revision)
         prepared = await prepare_media_task(params)
         for key in ('creation_plan_id', 'creation_step_id', 'creation_run_id'):
@@ -222,19 +248,28 @@ async def execute_sheet_edit(params):
         if not sheet_task_is_current(scene, params):
             raise ValueError(localized_message('当前线稿已变化，请刷新后重试'))
         config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, params['model_config_id'], team_id=params.get('team_id'))
-        references = resolve_reference_images([params['source_sheet']['image_url']], cat_api=is_cat_media_model(config))
-        images = await generate_for_sora_consistency({'base_traits': params['sheet']['image_prompt']},
+        asset_urls, identities = await _scene_asset_references(scene, instruction=params.get('edit_instruction', ''))
+        raw_references = list(dict.fromkeys([
+            params['source_sheet']['image_url'],
+            *asset_urls,
+            *(params.get('extra_reference_urls') or []),
+        ]))
+        references = resolve_reference_images(raw_references, cat_api=is_cat_media_model(config))
+        prompt_text = params['sheet']['image_prompt']
+        if identities:
+            prompt_text = prompt_text + '\n\n' + json.dumps({'reference_assets': identities}, ensure_ascii=False)
+        images = await generate_for_sora_consistency({'base_traits': prompt_text},
             base_url=config.base_url, api_key=config.api_key, model=config.model, api_protocol=config.api_protocol,
             resolution=params['resolution'], aspect_ratio=params['aspect_ratio'], reference_images=references, count=1,
             prompt_language=params['prompt_language'])
         if len(images) != 1:
             raise ValueError(localized_message('故事版须返回一张图片'))
         url = await _persist_generated_image(images[0], scene.id, f'_storyboard_{params["task_id"]}')
-        return {'url': url}
+        return {'url': url, 'input_image_count': len(references)}
 
     generated = await execute_step(params['task_id'], 'sheet:generate', generate, external=True)
     return await execute_step(params['task_id'], 'sheet:apply',
-        lambda: apply_sheet_result(scene, params, generated['url'], 1), atomic=True)
+        lambda: apply_sheet_result(scene, params, generated['url'], generated.get('input_image_count', 1)), atomic=True)
 
 
 async def apply_sheet_result(scene, params, url, input_image_count):

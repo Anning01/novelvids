@@ -12,6 +12,50 @@ from services.video_enhancement.media import digest
 from utils.messages import localized_message as msg
 
 SHEET_OPERATIONS = {'storyboard_sheet', 'storyboard_sheet_edit'}
+_VISUAL_FIELDS = (
+    'time_setting',
+    'environment',
+    'spatial_relationships',
+    'shot_size_and_camera',
+    'visual_prose',
+    'camera_movement',
+    'actions',
+    'segments',
+    'blocking_map',
+)
+
+
+def _format_visual_value(value):
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, list):
+        parts = [_format_visual_value(item) for item in value]
+        return '；'.join(part for part in parts if part)
+    if isinstance(value, dict):
+        parts = []
+        for key, item in value.items():
+            formatted = _format_visual_value(item)
+            if formatted:
+                parts.append(formatted if len(value) == 1 else f'{key}: {formatted}')
+        return '；'.join(parts)
+    return '' if value is None else str(value).strip()
+
+
+def _readable_sheet_prompt(scene, active):
+    params = (active.request_params or {}) if active else {}
+    instruction = str(params.get('edit_instruction') or '').strip()
+    if instruction:
+        return instruction
+    prompt_params = scene.prompt_params if isinstance(scene.prompt_params, dict) else {}
+    visual_parts = []
+    for field in _VISUAL_FIELDS:
+        formatted = _format_visual_value(prompt_params.get(field))
+        if formatted:
+            visual_parts.append(formatted)
+    if visual_parts:
+        return '\n'.join(visual_parts)
+    sheet_prompt = str((params.get('sheet') or {}).get('image_prompt') or '').strip()
+    return sheet_prompt or str(scene.prompt or scene.description or '').strip()
 
 
 def current_sheet(scene):
@@ -80,6 +124,8 @@ async def sheet_history(scene_id):
     active = await AiTask.get_or_none(id=current.get('task_id')) if current.get('task_id') else None
     return {'scene_id': scene.id, 'sequence': scene.sequence, 'revision': sheet_revision(scene),
             'task_id': str(active.id) if active else None, 'task_status': active.status if active else None,
+            'model_config_id': (active.request_params or {}).get('model_config_id') if active else None,
+            'current_prompt': _readable_sheet_prompt(scene, active),
             'current_image_url': resolve_media_url(current.get('image_url')) or current.get('image_url'), 'items': history}
 
 

@@ -4,7 +4,8 @@ import { useSceneBlockingMap } from '@/shared/useSceneBlockingMap'
 import { tr } from '@/i18n'
 
 import { computed, inject, h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue'
-import { AtSign, Boxes, Clock3, Film, Image as ImageIcon, Map as MapIcon, Pause, UserRound, Volume2, X } from 'lucide-vue-next'
+import { AtSign, Boxes, Clock3, Film, Image as ImageIcon, Map as MapIcon, Pause, UserRound, Volume2 } from 'lucide-vue-next'
+import VideoPreviewDialog from './VideoPreviewDialog.vue'
 import AppButton from './AppButton.vue'
 import ImageLightbox from './ImageLightbox.vue'
 import { storyboardGalleryKey } from '@/shared/imageGallery'
@@ -820,16 +821,12 @@ onBeforeUnmount(() => {
       :alt="imagePreview?.label || tr('引用图片')"
       @close="closePreview"
     />
-    <Teleport to="body">
-      <Transition name="scene-prompt-preview">
-        <div v-if="previewOption?.kind === 'video' && previewOption.previewUrl" class="scene-prompt-video-preview" role="dialog" aria-modal="true" :aria-label="tr('{p0}视频预览', { p0: previewOption.label })" @click.self="closePreview">
-          <section>
-            <header><div><Film :size="17" /><strong>{{ previewOption.label }}</strong></div><AppButton type="button" variant="ghost" size="sm" icon-only :aria-label="tr('关闭视频预览')" @click="closePreview"><X :size="18" /></AppButton></header>
-            <video :src="previewOption.previewUrl" controls autoplay playsinline />
-          </section>
-        </div>
-      </Transition>
-    </Teleport>
+    <VideoPreviewDialog
+      :open="Boolean(previewOption?.kind === 'video' && previewOption.previewUrl)"
+      :src="previewOption?.previewUrl || ''"
+      :title="previewOption?.label || tr('参考视频')"
+      @close="closePreview"
+    />
   </section>
 </template>
 
@@ -895,22 +892,12 @@ onBeforeUnmount(() => {
 .scene-duration-editor input:focus { border-color: var(--app-accent); box-shadow: 0 0 0 3px color-mix(in srgb,var(--app-accent) 10%,transparent); }
 .scene-duration-editor > label > span { color: var(--app-text-secondary); font-size: 11px; font-weight: 650; }
 .scene-duration-editor > div { display: flex; justify-content: flex-end; gap: 8px; }
-.scene-prompt-video-preview { position: fixed; inset: 0; z-index: 181; display: grid; place-items: center; padding: 24px; background: rgb(26 29 37 / 76%); backdrop-filter: blur(10px); }
-.scene-prompt-video-preview > section { display: grid; width: min(980px,calc(100vw - 48px)); max-height: calc(100dvh - 48px); grid-template-rows: 54px minmax(0,1fr); overflow: hidden; border-radius: 18px; color: var(--app-text); background: var(--app-surface); box-shadow: 0 24px 72px rgb(12 15 24 / 30%); }
-.scene-prompt-video-preview header { display: flex; align-items: center; justify-content: space-between; padding: 0 14px 0 18px; }
-.scene-prompt-video-preview header > div { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.scene-prompt-video-preview header strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-.scene-prompt-video-preview video { width: 100%; max-height: calc(100dvh - 102px); background: #171a21; object-fit: contain; }
-.scene-prompt-preview-enter-active,.scene-prompt-preview-leave-active { transition: opacity .2s ease; }
-.scene-prompt-preview-enter-from,.scene-prompt-preview-leave-to { opacity: 0; }
 @media (max-width: 520px) {
   .scene-prompt-editor { min-height: 320px; }
   .scene-prompt-editor__input { min-height: 320px; }
-  .scene-prompt-video-preview { padding: 10px; }
-  .scene-prompt-video-preview > section { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
 }
 @media (hover: none) { .scene-prompt-hover-preview { display: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .scene-prompt-menu-enter-active,.scene-prompt-menu-leave-active,.scene-prompt-preview-enter-active,.scene-prompt-preview-leave-active,.scene-prompt-hover-preview-enter-active,.scene-prompt-hover-preview-leave-active { transition-duration: .01ms !important; }
+  .scene-prompt-menu-enter-active,.scene-prompt-menu-leave-active,.scene-prompt-hover-preview-enter-active,.scene-prompt-hover-preview-leave-active { transition-duration: .01ms !important; }
 }
 </style>

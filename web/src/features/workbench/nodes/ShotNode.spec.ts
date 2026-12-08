@@ -215,3 +215,80 @@ it('creates the next shot with the selected model, model-specific resolution, ra
   } })
   expect(draft.metadata?.workbench).not.toHaveProperty('firstFrameUrl')
 })
+
+it('avoids duplicating materialized storyboard sheet mentions and exposes connected shot videos as reference_video', () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useWorkbenchStore()
+  const sheetSyntax = '@{参考图片:novelvids%3Astoryboard-sheet}'
+  const video: Scene = { id: 1, chapter_id: 10, sequence: 1, duration: 5, created_at: '', updated_at: '' }
+  const target: Scene = {
+    id: 2,
+    chapter_id: 10,
+    sequence: 2,
+    duration: 5,
+    prompt: `${sheetSyntax} 跟拍`,
+    metadata: {
+      storyboard_sheet: { image_url: '/media/sheet-2.png', status: 'completed' },
+      video_reference_media: [
+        { type: 'image', url: '/media/sheet-2.png', mention_url: 'novelvids:storyboard-sheet', name: '逐镜线稿故事版' },
+        { type: 'video', url: '/media/videos/shot1.mp4', mention_url: '/media/videos/shot1.mp4', name: '镜头 01', duration: 5 },
+      ],
+    },
+    created_at: '',
+    updated_at: '',
+  }
+  store.chapter = { id: 10, novel_id: 1, number: 1, name: '第一章', content: '', created_at: '', updated_at: '' }
+  store.scenes = [video, target]
+  store.videos = {
+    1: [{ id: 501, scene_id: 1, model_type: 1, status: TaskStatusEnum.COMPLETED, url: '/media/videos/shot1.mp4', metadata: { duration: 5 }, created_at: '', updated_at: '' }],
+    2: [],
+  }
+  store.rebuildGraph()
+
+  const wrapper = mount(ShotNode, {
+    props: {
+      id: 'shot-2',
+      type: 'shot',
+      selected: false,
+      connectable: true,
+      data: {
+        scene: target,
+        videos: [],
+        videoModelOptions: [],
+        prompt_editor_open: true,
+        prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: {} },
+      },
+    } as never,
+    global: {
+      plugins: [pinia],
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub, WorkbenchPromptEditorPanel: true },
+    },
+  })
+
+  const mentions = wrapper.getComponent(WorkbenchPromptEditorPanel).props('mentions') as Array<{
+    nodeKey: string
+    mode: string
+    syntax?: string
+    connectionKey?: string
+  }>
+  expect(mentions.filter(item => item.mode === 'reference_image')).toEqual([
+    expect.objectContaining({
+      nodeKey: 'scene-ref-sheet-2',
+      connectionKey: 'scene-ref-edge-scene-ref-sheet-2-shot-2',
+      syntax: sheetSyntax,
+      mode: 'reference_image',
+    }),
+  ])
+  expect(mentions.filter(item => item.mode === 'reference_video')).toEqual([
+    expect.objectContaining({
+      nodeKey: 'shot-1',
+      syntax: '@{参考视频:%2Fmedia%2Fvideos%2Fshot1.mp4}',
+      mode: 'reference_video',
+    }),
+  ])
+  expect(wrapper.get('header').text()).toContain('图片 1/9')
+  expect(wrapper.get('header').text()).toContain('视频 1/3')
+  expect(wrapper.findComponent({ name: 'StoryboardSheetCard' }).exists()).toBe(false)
+  wrapper.unmount()
+})

@@ -5,6 +5,7 @@ import type { NodeProps } from '@vue-flow/core'
 import { Download, LoaderCircle, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { statusLabel } from '@/api'
+import { videoRecoveryLabel } from '@/shared/videoRecovery'
 import { downloadFile } from '@/shared/downloadFile'
 import { confirmVideoDeletion } from '@/shared/confirmCreativeDeletion'
 import { notice } from '@/shared/notice'
@@ -79,7 +80,7 @@ async function removeVideo() {
 <template>
   <WorkbenchNodeFrame
     v-bind="props"
-    :data="{ ...data, kind: 'video_result', title, status: statusLabel(video.status), body_flush: true, floating_header: true, borderless_media: true }"
+    :data="{ ...data, kind: 'video_result', title, status: videoRecoveryLabel(video) || statusLabel(video.status), body_flush: true, floating_header: true, borderless_media: true }"
   >
     <template v-if="mediaSizeLabel" #meta>
       <span class="workbench-node-frame__media-size">{{ mediaSizeLabel }}</span>
@@ -108,13 +109,15 @@ async function removeVideo() {
         :title="title"
         :ratio="displayedRatio"
         :running="processing"
+        :running-label="videoRecoveryLabel(video)"
+        :failure-label="videoRecoveryLabel(video)"
         :failed="failed"
         :error="failureMessage"
         :progress="video.progress || 0"
         @metadata="measuredVideoSize = $event"
       />
       <AppButton v-if="processing" class="workbench-inline-action" type="button" @click="store.refreshVideo(video.id)">
-        <RefreshCw :size="14" aria-hidden="true" />{{ tr('刷新状态') }} </AppButton>
+        <RefreshCw :size="14" aria-hidden="true" />{{ video.metadata?.download_retry_pending ? tr('重试同步') : tr('刷新状态') }} </AppButton>
       <p v-if="downloadError" role="alert">{{ downloadError }}</p>
     </div>
   </WorkbenchNodeFrame>

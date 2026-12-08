@@ -1,4 +1,31 @@
 {
+  "videoRecovery": {
+    "重试同步": "Retry sync",
+    "云端已生成，正在同步": "Generated in the cloud, syncing video",
+    "正在核对原任务": "Checking the original request",
+    "正在保存原视频，不会重新生成": "Saving the original video without generating again",
+    "提交结果待确认，请勿重复生成": "Submission is being verified. Please do not submit again.",
+    "自动恢复截止": "Automatic recovery deadline",
+    "同步已停止": "Sync stopped",
+    "同步中": "Syncing",
+    "核对中": "Checking"
+  },
+  "canvas_context_actions": {
+    "视频节点操作": "Video node actions",
+    "复制节点": "Copy node",
+    "已复制节点": "Node copied",
+    "创建副本": "Duplicate",
+    "颜色标签": "Color label",
+    "本节点引用了谁": "Inputs to this node",
+    "谁引用了本节点": "Nodes using this node",
+    "添加到对话": "Add to conversation",
+    "暂无关联节点": "No connected nodes",
+    "删除节点": "Delete node",
+    "画布菜单": "Canvas menu",
+    "添加资产": "Add asset",
+    "添加视频": "Add video",
+    "添加便签": "Add note"
+  },
   "videoTariff": {
     "上游未提供具体错误原因。": "The provider did not supply an error reason.",
     "每条视频": "video",
@@ -4801,5 +4828,23 @@
     "故事时点（可选）": "Story time (optional)",
     "起始集号（可选）": "First episode (optional)",
     "结束集号（可选）": "Last episode (optional)"
+  },
+  "workbench_canvas_sync": {
+    "播放预览 {p0}": "Play preview {p0}",
+    "视频加载失败，请检查文件是否仍可访问": "Failed to load video. Check whether the file is still accessible.",
+    "参考视频 {p0}：{p1}，点击播放，双击聚焦来源节点": "Reference video {p0}: {p1}, click to play, double-click to focus source node",
+    "Prompt 参考视频": "Prompt reference videos",
+    "移除参考视频 {p0}：{p1}": "Remove reference video {p0}: {p1}",
+    "移除参考视频": "Remove reference video",
+    "返回": "Back",
+    "资产或参考图输入": "Asset or reference image input",
+    "下载图片": "Download image",
+    "无法获取线稿版本，请稍后重试": "Unable to load sheet revision, please try again later",
+    "按提示词重绘线稿": "Edit sheet by prompt",
+    "重新生成线稿": "Regenerate sheet",
+    "查看当前线稿提示词，或输入需要调整的画面、构图、站位与风格要求": "View the current sheet prompt or enter adjustments for visuals, framing, blocking, and style",
+    "参考图片已连接到线稿故事版": "Reference image connected to storyboard sheet",
+    "参考素材同步失败": "Failed to sync reference media",
+    "刷新分镜数据失败": "Failed to refresh storyboard scenes"
   }
 }

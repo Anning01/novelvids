@@ -3,20 +3,24 @@
   --workbench-asset-collapsed-width: 384px;
 }
 
+.viral-workbench-page .viral-workbench-canvas .vue-flow__node-image_media {
+  width: 384px;
+}
+
 .viral-workbench-page .viral-workbench-canvas :is(
-  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
+  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-video_media, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
 ) {
   width: 448px;
 }
 
 .viral-workbench-page .viral-workbench-canvas :is(
-  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
+  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-video_media, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
 ):has(.workbench-video-result.is-portrait) {
   width: 384px;
 }
 
 .viral-workbench-page .viral-workbench-canvas :is(
-  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
+  .vue-flow__node-shot, .vue-flow__node-video_result, .vue-flow__node-video_media, .vue-flow__node-source_video, .vue-flow__node-video_enhancement
 ):has(.workbench-video-result.is-landscape) {
   width: 544px;
 }

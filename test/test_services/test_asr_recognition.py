@@ -132,11 +132,19 @@ async def test_volc_client_submit_error():
 @pytest.mark.parametrize(("protocol", "endpoint"), [
     ("novelvids", "https://cat.example/v1"), ("volcengine_openspeech", "https://cat.example/v1/api/v3/auc/bigmodel")])
 @pytest.mark.parametrize("terminal_failure", [False, True])
-async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint, terminal_failure):
+@pytest.mark.parametrize("scope", ["studio_platform", "team"])
+async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monkeypatch, protocol, endpoint, terminal_failure, scope):
+    from auth.models import BalanceTransaction, Team, TeamMember, User
+    from models.usage_record import ModelUsageRecord
+
     monkeypatch.setattr("config.settings.STUDIO_PLATFORM_BASE_URL", "https://cat.example/v1")
-    novel = await Novel.create(name="CAT subtitles")
+    team = await Team.create(name="CAT subtitles team", balance=10)
+    user = await User.create(username="cat-subtitle-author")
+    member = await TeamMember.create(team=team, user=user, role="creator")
+    novel = await Novel.create(name="CAT subtitles", team_id=team.id)
     chapter = await Chapter.create(novel=novel, number=1, name="Chapter", content="")
-    config = await AiModelConfig.create(task_type=9, name="CAT ASR", scope="studio_platform",
+    config = await AiModelConfig.create(task_type=9, name="CAT ASR", scope=scope,
+        team_id=team.id if scope == "team" else None,
         api_protocol=protocol, model="nv-9", api_key="nv_fixture", base_url=endpoint,
         pricing={"type":"asr", "price_per_minute":0.015})
     media_ref = "https://cat-media.invalid/studio-temporary/v1/1/0123456789abcdef0123456789abcdef.mp3"
@@ -146,8 +154,7 @@ async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monke
     monkeypatch.setattr("services.video_editor.recognition.chapter_scope", AsyncMock(return_value=chapter))
     monkeypatch.setattr("services.video_editor.recognition._resolve_asr_config", AsyncMock(return_value=config))
     monkeypatch.setattr("services.video_editor.recognition.extract_timeline_audio",
-                        AsyncMock(return_value=(b"mp3-audio", 1)))
-    monkeypatch.setattr("services.video_editor.recognition.billing_recorder.record_asr", AsyncMock(return_value=None))
+                        AsyncMock(return_value=(b"mp3-audio", 60)))
     def respond(request):
         assert request.headers["x-cat-model"] == "nv-9"
         assert request.headers["x-api-resource-id"] == "volc.seedasr.auc"
@@ -164,7 +171,7 @@ async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monke
         return httpx.Response(200, headers={"X-Api-Status-Code":"20000000"}, json={"result":{"utterances":[]}})
     original = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(**kw, transport=httpx.MockTransport(respond)))
-    operation = recognize_and_apply_subtitles(chapter.id, SimpleNamespace(team_id=None,user=None),
+    operation = recognize_and_apply_subtitles(chapter.id, SimpleNamespace(team_id=team.id, user=user),
         EditDocument(width=1280, height=720, fps=24, clips=[]))
     if terminal_failure:
         from fastapi import HTTPException
@@ -174,6 +181,14 @@ async def test_cat_editor_recognition_posts_uploaded_audio_to_native_route(monke
         assert "请裁剪第二段音频。" in rejected.value.detail and "cat-trace" in rejected.value.detail
     else:
         assert (await operation)["subtitles_created"] == 0
+    await team.refresh_from_db()
+    await member.refresh_from_db()
+    expected_cost = Decimal("0") if terminal_failure else Decimal("0.015000")
+    expected_debit = expected_cost if scope == "studio_platform" else Decimal("0")
+    assert team.balance == Decimal("10") - expected_debit
+    assert member.total_cost == expected_cost
+    assert await ModelUsageRecord.filter(team_id=team.id, billing_type="asr").count() == int(not terminal_failure)
+    assert await BalanceTransaction.filter(team_id=team.id, type="consume").count() == int(expected_debit > 0)
     media = resolve.await_args.args[0]
     assert (media.content, media.content_type) == (b"mp3-audio", "audio/mpeg")
 

@@ -1,5 +1,6 @@
 """Ask the selected text model to stage a shot when its storyboard lacks a diagram."""
 from schemas.scene import BlockingMap, SceneLayout
+from services.storyboard.blocking_diagram import build
 from services.storyboard.validation import validate_blocking_map
 from utils.messages import localized_message
 
@@ -72,9 +73,12 @@ async def fill_saved_shots(params):
     for scene in scenes:
         await execution.before_request()
         data = scene.prompt_params or {}
-        structure = {key: value for key, value in data.items() if key in SoraScenePromptConfig.model_fields}
+        structure = {key: value for key, value in data.items()
+                     if key in SoraScenePromptConfig.model_fields and key != 'blocking_map'}
         shot = SoraScenePromptConfig.model_validate({**structure, 'sequence':scene.sequence,
-            'duration':f'{scene.duration:g}s', 'description':scene.description, 'prompt':scene.prompt})
+            'duration':f'{scene.duration:g}s', 'description':scene.description, 'prompt':scene.prompt,
+            # A stored plan may predate the current shape; rebuild it so staging can still resume.
+            'blocking_map': build(data.get('blocking_map'))})
         number = data.get('source_scene_number')
         continuation = previous is not None and (
             number == previous_scene if number else not previous_scene and shot.duration_split_part is not None)

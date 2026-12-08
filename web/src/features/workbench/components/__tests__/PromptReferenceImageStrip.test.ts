@@ -1,7 +1,9 @@
 import type { MaterialMention } from '../materialMentionTypes';
 import { fireEvent, render, screen } from '@testing-library/vue';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import PromptReferenceImageStrip from '../PromptReferenceImageStrip.vue';
+
+afterEach(() => vi.useRealTimers());
 
 const imageMention: MaterialMention = {
   nodeKey: 'asset-character',
@@ -58,5 +60,39 @@ describe('promptReferenceImageStrip', () => {
     });
 
     expect(screen.queryByLabelText('Prompt 参考图片')).not.toBeInTheDocument();
+  });
+
+  it('previews reference images in a lightbox and reference videos in a video player on click', async () => {
+    vi.useFakeTimers();
+    const videoMention: MaterialMention = {
+      nodeKey: 'video-123',
+      connectionKey: 'edge-video',
+      edgeKey: 'edge-video:video:0',
+      name: '123',
+      sourceName: '123',
+      prompt: '',
+      previewUrl: '/media/123.mp4',
+      hasImage: false,
+      mediaKind: 'video',
+      mode: 'reference_video',
+    };
+    render(PromptReferenceImageStrip, {
+      props: { mentions: [imageMention, videoMention] },
+      global: { stubs: { Teleport: true } },
+    });
+
+    const imageThumb = screen.getByRole('button', { name: '参考图片 1：将军-图1，双击聚焦来源节点' });
+    await fireEvent.click(imageThumb);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(screen.getByRole('dialog', { name: '图片放大查看' })).toBeInTheDocument();
+
+    const videoThumb = screen.getByRole('button', { name: '参考视频 1：123，点击播放，双击聚焦来源节点' });
+    await fireEvent.mouseEnter(videoThumb.closest('li')!);
+    expect(screen.getByLabelText('123视频预览')).toBeInTheDocument();
+
+    await fireEvent.click(videoThumb);
+    await vi.advanceTimersByTimeAsync(200);
+    const videoDialog = screen.getByRole('dialog', { name: '123视频预览' });
+    expect(videoDialog.querySelector('video')?.getAttribute('src')).toBe('/media/123.mp4');
   });
 });

@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils'
 import { expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import type { WorkbenchCapabilities } from '@/types'
 import { selectedRunState } from '../execution/workbenchCapabilities'
 import WorkbenchToolbar from './WorkbenchToolbar.vue'
@@ -73,6 +74,25 @@ it('keeps the three upload inputs visually hidden and emits every chosen file', 
   await imageInput.trigger('change')
 
   expect(wrapper.emitted('uploadImage')).toEqual([[firstFile], [secondFile]])
+})
+
+it('keeps focus on the add button after a mouse click and enters the menu on ArrowDown', async () => {
+  const wrapper = mount(WorkbenchToolbar, {
+    attachTo: document.body,
+    props: { runState: selectedRunState([], capabilities) },
+  })
+  try {
+    const trigger = wrapper.get<HTMLButtonElement>('.workbench-toolbar__add-trigger')
+    trigger.element.focus()
+    trigger.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger.element)
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(wrapper.get('[aria-label="新增资产"]').element)
+    await wrapper.get('[aria-label="新增资产"]').trigger('keydown', { key: 'Escape' })
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger.element)
+  } finally { wrapper.unmount() }
 })
 
 it('emits the automatic layout action from the grid button', async () => {

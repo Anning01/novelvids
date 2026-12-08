@@ -23,7 +23,7 @@ export interface UploadedMediaData {
 }
 export interface WorkbenchPromptEditor {
   editorKey: string
-  nodeKind: 'asset' | 'shot'
+  nodeKind: 'asset' | 'shot' | 'image_media'
   fieldKey: string
   label: string
   placeholder: string

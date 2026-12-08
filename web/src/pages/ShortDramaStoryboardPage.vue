@@ -1783,11 +1783,34 @@ function selectSceneById(sceneId: number) {
 
 // Result cards can change only the query while Vue keeps this page mounted.
 // Wait for the storyboard view to render before revealing its target.
-watch(() => [route.query.scene, route.query.chapter, workspaceView.value], async () => {
+watch(() => [route.query.scene, route.query.chapter, workspaceView.value], async ([, , currentView], [, , previousView]) => {
   const chapterId = Number(route.query.chapter)
+  let chapterReloaded = false
   if (chapterId && chapterId !== activeChapterId.value && chapters.value.some(item => item.id === chapterId)) {
     await flushPendingSceneSaves()
-    if (chapterId !== activeChapterId.value) await loadChapter(chapterId)
+    if (chapterId !== activeChapterId.value) {
+      await loadChapter(chapterId)
+      chapterReloaded = true
+    }
+  }
+  if (!chapterReloaded && previousView === 'workflow' && currentView === 'storyboard' && activeChapterId.value) {
+    const targetChapterId = activeChapterId.value
+    const loadVersion = chapterLoadVersion
+    const previousSceneId = activeSceneId.value
+    await workbenchStore.flushPendingSceneSaves()
+    if (alive && loadVersion === chapterLoadVersion && activeChapterId.value === targetChapterId && workspaceView.value === 'storyboard') {
+      try {
+        const rows = await fetchChapterScenes(targetChapterId)
+        if (alive && loadVersion === chapterLoadVersion && activeChapterId.value === targetChapterId && workspaceView.value === 'storyboard') {
+          showChapterScenes(rows)
+          if (!Number(route.query.scene) && rows.scenes.some(item => item.id === previousSceneId)) {
+            activeSceneId.value = previousSceneId
+          }
+        }
+      } catch (error) {
+        if (alive) notice.error(error instanceof Error ? error.message : tr('刷新分镜数据失败'))
+      }
+    }
   }
   await nextTick()
   if (workspaceView.value === 'storyboard' && !loading.value) {
@@ -2582,12 +2605,13 @@ async function batchGenerateVideos(request: BatchVideoGenerationRequest) {
   }
 }
 
-function selectWorkspaceView(view: 'workflow' | 'storyboard') {
+async function selectWorkspaceView(view: 'workflow' | 'storyboard') {
   if (workspaceView.value === view) return
+  if (view === 'workflow') await flushPendingSceneSaves()
   const query = { ...route.query }
   if (view === 'workflow') query.view = 'workflow'
   else delete query.view
-  void router.replace({ query })
+  await router.replace({ query })
 }
 
 async function renameCanvas(name: string) {
@@ -2731,7 +2755,7 @@ onBeforeUnmount(() => {
           <AppButton variant="secondary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" aria-hidden="true" />{{ creatingManualScene ? tr('创建中') : tr('手动创建分镜') }}</AppButton>
         </div>
         <div v-else-if="workspaceView === 'workflow'" class="workflow-canvas-shell">
-          <CreativeCanvas :key="`workflow-${activeChapterId}`" :novel-id="projectId" :chapter-id="activeChapterId" :aspect-ratio="project?.aspectRatio || '9:16'" :resolution="project?.resolution || '720p'" />
+          <CreativeCanvas assistant :key="`workflow-${activeChapterId}`" :novel-id="projectId" :chapter-id="activeChapterId" :aspect-ratio="project?.aspectRatio || '9:16'" :resolution="project?.resolution || '720p'" />
         </div>
         <div v-else class="shot-editor-list">
           <article v-for="scene in scenes" :id="`scene-${scene.id}`" :key="scene.id" class="shot-editor" :class="{ 'is-active': activeSceneId === scene.id }" :data-scene-id="scene.id">
@@ -2883,6 +2907,7 @@ onBeforeUnmount(() => {
                   <VideoGenerationErrorState
                     v-if="sceneVideoError(scene)"
                     :error="sceneVideoError(scene)"
+                    :recovery-expired="selectedVideoFor(scene)?.metadata?.recovery_expired === true"
                     :busy="generatingVideoSceneIds.has(scene.id)"
                     :reference="problemImageReference(scene)"
                     @retry="generateVideo(scene)"
@@ -2894,7 +2919,7 @@ onBeforeUnmount(() => {
                     :poster="videoCoverUrl(selectedVideoFor(scene)!)"
                     :title="tr('分镜 {p0} 视频预览', { p0: scene.sequence })"
                   />
-                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :sync-delayed="videoSyncErrors[scene.id]?.stopped" />
+                  <VideoGenerationProgress v-else-if="videoSyncErrors[scene.id]?.stopped || generatingVideoSceneIds.has(scene.id) || (selectedVideoFor(scene) && !terminalTaskStatuses.has(selectedVideoFor(scene)!.status))" :video="selectedVideoFor(scene)" :sync-delayed="videoSyncErrors[scene.id]?.stopped" :retrying="refreshingVideoHistorySceneIds.has(scene.id)" @retry="refreshVideoHistory(scene)" />
                   <div v-else class="preview-empty"><MonitorPlay :size="32" /><strong>{{ tr('等待生成视频') }}</strong><span>{{ tr('完善提示词后点击“生成视频”') }}</span></div>
                 </div>
                 <p v-if="videoSyncErrors[scene.id]" class="video-sync-note" role="status">{{ videoSyncErrors[scene.id].message }}</p>

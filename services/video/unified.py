@@ -84,7 +84,7 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         except ValueError:
             data = None
         if self.config.api_protocol == "novelvids" and not submitting and response.status_code == 404 and (task_id or "").startswith("req-"):
-            return {"id":task_id, "status":"failed", "error":localized_message("平台没有此视频请求的受理记录")}
+            raise VideoProviderError(localized_message("暂未查到原视频请求，后台将继续核对，请勿重新生成。"), status_code=404)
         check_upstream_response(response)
         platform = self.config.api_protocol == "novelvids"
         trace = (response.headers.get("x-cat-request-id") if platform else None) or request_id(response)

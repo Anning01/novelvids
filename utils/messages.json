@@ -1,4 +1,11 @@
 {
+  "已超过自动恢复期限，已停止同步。原任务记录已保留，费用单独核对。": "The automatic recovery window has ended and syncing has stopped. The original task is retained; billing is reviewed separately.",
+  "原任务的平台连接已变更，请恢复原连接后同步。请勿重新生成。": "The original platform connection has changed. Restore it to sync the original task. Please do not generate again.",
+  "提交结果待确认，后台将核对原任务，请勿重新生成。": "Submission is being verified in the background. Please do not generate again.",
+  "暂未查到原视频请求，后台将继续核对，请勿重新生成。": "The original video request has not been found yet. Background verification will continue. Please do not generate again.",
+  "暂时无法同步原视频，后台将继续核对，请勿重新生成。": "The original video cannot be synced yet. Background verification will continue. Please do not generate again.",
+  "云端已生成，正在重试同步原视频，请勿重新生成。": "The cloud video is ready. Retrying the original download; please do not generate again.",
+  "云端已生成，正在等待可用的成片地址，请勿重新生成。": "The cloud video is ready. Waiting for a working download link; please do not generate again.",
   "请更新媒体工作机以支持项目分镜时长": "Update the media worker to support the project shot duration limit.",
   "五分钟内未完成，已停止后续请求并保留已返回的分镜": "The five-minute limit was reached. Further requests stopped and returned shots were retained.",
   "上次任务因旧版五分钟限制停止，可重试未完成部分。": "The previous run stopped at the old five-minute limit. You can retry the unfinished work.",
