@@ -4828,5 +4828,23 @@
     "故事时点（可选）": "Story time (optional)",
     "起始集号（可选）": "First episode (optional)",
     "结束集号（可选）": "Last episode (optional)"
+  },
+  "workbench_canvas_sync": {
+    "播放预览 {p0}": "Play preview {p0}",
+    "视频加载失败，请检查文件是否仍可访问": "Failed to load video. Check whether the file is still accessible.",
+    "参考视频 {p0}：{p1}，点击播放，双击聚焦来源节点": "Reference video {p0}: {p1}, click to play, double-click to focus source node",
+    "Prompt 参考视频": "Prompt reference videos",
+    "移除参考视频 {p0}：{p1}": "Remove reference video {p0}: {p1}",
+    "移除参考视频": "Remove reference video",
+    "返回": "Back",
+    "资产或参考图输入": "Asset or reference image input",
+    "下载图片": "Download image",
+    "无法获取线稿版本，请稍后重试": "Unable to load sheet revision, please try again later",
+    "按提示词重绘线稿": "Edit sheet by prompt",
+    "重新生成线稿": "Regenerate sheet",
+    "查看当前线稿提示词，或输入需要调整的画面、构图、站位与风格要求": "View the current sheet prompt or enter adjustments for visuals, framing, blocking, and style",
+    "参考图片已连接到线稿故事版": "Reference image connected to storyboard sheet",
+    "参考素材同步失败": "Failed to sync reference media",
+    "刷新分镜数据失败": "Failed to refresh storyboard scenes"
   }
 }
