@@ -20,6 +20,7 @@ import CanvasToolSwitcher from '../components/CanvasToolSwitcher.vue'
 import VideoNodeMenu from '../components/VideoNodeMenu.vue'
 import ConnectionNodePicker from '../components/ConnectionNodePicker.vue'
 import WorkbenchRunStatus from '../components/WorkbenchRunStatus.vue'
+import WorkbenchAddMenu from '../components/WorkbenchAddMenu.vue'
 import WorkbenchToolbar from '../components/WorkbenchToolbar.vue'
 import { detailOnlyReferences } from '../edges/referenceOverview'
 import AssetReferenceEdge from '../edges/AssetReferenceEdge.vue'
@@ -126,7 +127,7 @@ async function locateMenuNode(key: string) {
   await fitView({ nodes: [key], maxZoom: 1, padding: 0.25 })
   moveEnd()
 }
-const paneMenu = ref<HTMLElement | null>(null)
+const paneMenu = ref<InstanceType<typeof WorkbenchAddMenu>>()
 let menuPosition: Point = { x: 0, y: 0 }
 
 function openPaneMenu(event: MouseEvent) {
@@ -136,10 +137,17 @@ function openPaneMenu(event: MouseEvent) {
   if (!menu) return
   connectionPicker.value = null
   menuPosition = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
-  menu.showPopover()
-  menu.style.left = Math.max(0, Math.min(event.clientX, window.innerWidth - menu.offsetWidth)) + 'px'
-  menu.style.top = Math.max(0, Math.min(event.clientY, window.innerHeight - menu.offsetHeight)) + 'px'
-  menu.querySelector('button')?.focus({ preventScroll: true })
+  menu.openAt(event)
+}
+
+async function addFromPane(action: 'addAsset' | 'addShot' | 'addNote' | 'addWatermark' | 'addComposer') {
+  paneMenu.value?.close()
+  const create = { addAsset, addShot, addNote, addWatermark, addComposer: addVideoComposer }[action]
+  try {
+    await create(menuPosition)
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('操作失败'))
+  }
 }
 
 function scrollCanvas(event: WheelEvent) {
@@ -812,17 +820,20 @@ async function autoArrange() {
   store.persistLayout()
   notice.success(tr('画布布局已自动整理'))
 }
-async function undoCanvasAction() {
-  if (!await store.undo()) return
+async function syncHistoryViewport() {
   await nextTick()
-  await setViewport(store.viewport)
-  saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
+  const current = getViewport()
+  const saved = store.viewport
+  if (current.x !== saved.x || current.y !== saved.y || current.zoom !== saved.zoom) {
+    await setViewport(saved)
+  }
+  saveWorkbenchViewport(String(props.chapterId), saved, canvasSize())
+}
+async function undoCanvasAction() {
+  if (await store.undo()) await syncHistoryViewport()
 }
 async function redoCanvasAction() {
-  if (!await store.redo()) return
-  await nextTick()
-  await setViewport(store.viewport)
-  saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
+  if (await store.redo()) await syncHistoryViewport()
 }
 function createSection() {
   if (!canCreateSection.value) return
@@ -982,12 +993,7 @@ onBeforeUnmount(() => { mounted = false; store.cancelPendingWork(); stopSelectio
       <div v-if="visibleStoreNodes.length === 0" class="workbench-empty" role="status"><span>{{ tr('画布还是空的') }}</span><AppButton type="button" @click="addShot()">{{ tr('添加第一个视频') }}</AppButton></div>
     </VueFlow>
     <VideoNodeMenu ref="videoMenu" :edges="visibleStoreEdges" :assistant="Boolean(assistant)" @locate="locateMenuNode" />
-    <div ref="paneMenu" popover="auto" class="canvas-pane-menu" role="group" :aria-label="tr('画布菜单')"
-      @keydown.stop @click="paneMenu?.hidePopover()">
-      <button type="button" @click="addAsset(menuPosition)">{{ tr('添加资产') }}</button>
-      <button type="button" @click="addShot(menuPosition)">{{ tr('添加视频') }}</button>
-      <button type="button" @click="addNote(menuPosition)">{{ tr('添加便签') }}</button>
-    </div>
+    <WorkbenchAddMenu ref="paneMenu" context watermark-enabled composer-enabled @select="addFromPane" />
     <div v-if="canDropFiles && fileDragDepth" class="canvas-file-drop" aria-hidden="true">
       <span>{{ tr('松开即可将图片或视频添加到画布') }}</span>
     </div>
@@ -996,9 +1002,6 @@ onBeforeUnmount(() => { mounted = false; store.cancelPendingWork(); stopSelectio
 </template>
 
 <style scoped>
-.canvas-pane-menu { position: fixed; inset: auto; margin: 0; min-width: 132px; padding: 4px; border: 1px solid var(--app-border); border-radius: 10px; color: var(--app-text); background: var(--app-surface); box-shadow: var(--app-shadow); }
-.canvas-pane-menu button { display: block; width: 100%; padding: 8px 12px; border: 0; border-radius: 6px; text-align: start; color: inherit; background: transparent; cursor: pointer; }
-.canvas-pane-menu button:hover, .canvas-pane-menu button:focus-visible { background: var(--app-accent-soft); }
 .viral-workbench-page { position: relative; }
 .canvas-file-drop {
   position: absolute; z-index: 40; inset: 6px; display: grid; place-items: center;
