@@ -1,6 +1,7 @@
 """Resolve a shot's actual overhead plan to a still image accepted by video providers."""
 import asyncio
 import hashlib
+import logging
 from pathlib import Path
 import re
 import sys
@@ -12,14 +13,16 @@ from fastapi import HTTPException
 
 from config import settings
 from services.media_processing import remote_processing_enabled, run_media_async
+from services.remake.remote_media import RemoteMediaError
 from utils.messages import localized_message
 
 
 BLOCKING_ID = "novelvids:blocking-map"
+logger = logging.getLogger(__name__)
 
 
 def has_drawable_plan(params):
-    plan = (params or {}).get("blocking_map")
+    plan = params.get("blocking_map") if isinstance(params, dict) else None
     return isinstance(plan, dict) and bool(plan.get("cameras")) and bool(plan.get("assets"))
 
 
@@ -29,12 +32,45 @@ def drawable_plan(params):
     return drawable(params)
 
 
+def blocking_sources(scene_id: int, metadata) -> tuple[str, ...]:
+    imported = metadata.get("imported_media") if isinstance(metadata, dict) else None
+    urls = [item['url'] for item in (imported if isinstance(imported, list) else [])
+            if isinstance(item, dict) and item.get('role') == 'blocking'
+            and isinstance(item.get('url'), str) and item['url']]
+    return (*dict.fromkeys(urls), f"/api/scene/{scene_id}/blocking-map.svg")
+
+
+def _imported_image_path(source: str) -> Path | None:
+    if re.fullmatch(r"/media/(?:work-packages|project-imports/[0-9a-f]{32})/[0-9a-f]{64}\.(svg|png|jpe?g|webp)", source):
+        return Path(settings.MEDIA_PATH) / source.removeprefix("/media/")
+    return None
+
+
 def blocking_source(scene_id, metadata, params):
-    for item in (metadata.get("imported_media") or []) if isinstance(metadata, dict) else []:
-        if isinstance(item, dict) and item.get("role") == "blocking" and isinstance(item.get("url"), str) and item["url"]:
-            return item["url"]
-    if drawable_plan(params):
-        return f"/api/scene/{scene_id}/blocking-map.svg"
+    *imported, built_in = blocking_sources(scene_id, metadata)
+    for source in imported:
+        path = _imported_image_path(source)
+        try:
+            if path and path.is_file() and path.stat().st_size:
+                return source
+        except OSError:
+            continue
+    return built_in if drawable_plan(params) else None
+
+
+async def resolve_provider_image(scene, sources: tuple[str, ...]) -> str | None:
+    """Try imported images before the built-in diagram for this optional reference."""
+    candidates = sources if has_drawable_plan(scene.prompt_params) else sources[:-1]
+    for source in candidates:
+        try:
+            return await provider_image(scene, source)
+        except HTTPException as error:
+            if error.status_code != 422:
+                raise
+        except (OSError, RemoteMediaError):
+            pass
+        logger.info('Skipping unavailable blocking image for scene_id=%s', scene.id)
+    return None
 
 
 def standalone_svg(content: bytes) -> bytes:
@@ -77,12 +113,19 @@ async def provider_image(scene, source):
         except (KeyError, TypeError, ValueError) as error:
             raise HTTPException(422, localized_message("空间定位图无法转为视频参考图，请提供 PNG 定位图")) from error
     else:
-        if not re.fullmatch(r"/media/(?:work-packages|project-imports/[0-9a-f]{32})/[0-9a-f]{64}\.(svg|png|jpe?g|webp)", source):
+        path = _imported_image_path(source)
+        if path is None:
             raise HTTPException(422, localized_message("空间定位图来源无效"))
-        path = Path(settings.MEDIA_PATH) / source.removeprefix("/media/")
         if not path.is_file():
             raise HTTPException(422, localized_message("空间定位图文件不存在"))
         if path.suffix != ".svg":
+            import cv2
+            try:
+                image = await asyncio.to_thread(cv2.imread, str(path), cv2.IMREAD_REDUCED_GRAYSCALE_8)
+            except cv2.error:
+                image = None
+            if image is None or not image.size:
+                raise HTTPException(422, localized_message("空间定位图数据无效"))
             return source
         svg = await asyncio.to_thread(path.read_bytes)
     key = hashlib.sha256(svg).hexdigest() + ".png"

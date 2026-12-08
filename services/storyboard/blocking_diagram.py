@@ -7,65 +7,66 @@ pydantic text.  Normalizing first keeps a usable diagram instead of losing it;
 a plan that is still invalid afterwards means "this shot has no diagram".
 """
 
-import logging
-
 from pydantic import ValidationError
 
 from schemas.scene import BlockingMap
-
-logger = logging.getLogger(__name__)
 
 ASSET_KINDS = {'person', 'animal', 'prop', 'anchor'}
 MINIMUM_POINTS = {'wall': 2, 'opening': 2, 'path': 3, 'footprint': 3}
 
 
-def _unit(value):
-    """Drawing coordinates are integers from 0 to 100; outside values cannot be plotted."""
+def _rounded_number(value):
+    if isinstance(value, bool):
+        return None
     try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 0
-    return min(100, max(0, int(round(number))))
+        return round(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _heading(value):
     """Facing is a clockwise angle from the top of the plan, so it wraps instead of clamping."""
-    if value is None:
-        return None
-    try:
-        return int(round(float(value))) % 360
-    except (TypeError, ValueError):
-        return None
+    number = _rounded_number(value)
+    return None if number is None else number % 360
 
 
 def _text(value, limit=None):
-    text = '' if value is None else str(value).strip()
+    text = value.strip() if isinstance(value, str) else ''
     return text if limit is None or len(text) <= limit else text[:limit]
 
 
 def _point(value):
     if not isinstance(value, dict):
         return None
-    return {'x': _unit(value.get('x')), 'y': _unit(value.get('y'))}
+    x, y = _rounded_number(value.get('x')), _rounded_number(value.get('y'))
+    if x is None or y is None:
+        return None
+    return {'x': min(100, max(0, x)), 'y': min(100, max(0, y))}
+
+
+def _items(values):
+    return values if isinstance(values, (list, tuple)) else ()
 
 
 def _points(values):
-    return [point for value in values or [] if (point := _point(value)) is not None]
+    return [point for value in _items(values) if (point := _point(value)) is not None]
 
 
 def _assets(values):
     assets = []
-    for value in values or []:
-        if not isinstance(value, dict):
+    for value in _items(values):
+        point = _point(value)
+        if point is None:
             continue
         name = _text(value.get('name'), 100)
         if not name:
             continue
+        kind = _text(value.get('kind'))
         assets.append({
-            **_point(value), 'name': name, 'end': _point(value.get('end')),
+            **point, 'name': name, 'end': _point(value.get('end')),
             'facing': _text(value.get('facing'), 80),
             'asset_name': _text(value.get('asset_name'), 100) or None,
-            'kind': value.get('kind') if value.get('kind') in ASSET_KINDS else 'anchor',
+            'kind': kind if kind in ASSET_KINDS else 'anchor',
             'heading': _heading(value.get('heading')),
             'route': _points(value.get('route')),
         })
@@ -74,27 +75,28 @@ def _assets(values):
 
 def _unique_names(assets):
     """Repeats are separate instances of one registered asset: 门 becomes 门#2."""
+    registered = {asset['name'] for asset in assets}
     taken = set()
     for asset in assets:
         base, name, count = asset['name'], asset['name'], 1
-        while name in taken:
+        while name in taken or (name != base and name in registered):
             count += 1
-            name = f'{base}#{count}'
+            suffix = f'#{count}'
+            name = base[:100 - len(suffix)] + suffix
         if name != base:
             asset['name'] = name
             asset['asset_name'] = asset['asset_name'] or base
         taken.add(name)
 
 
-def _reaim(target, names, fallback):
-    """Point a label at a drawn subject, or fall back to what the camera watches."""
+def _match_subject(target, names):
+    """Resolve unambiguous label variants without changing the shot's subject."""
     if target in names:
         return target
     if len(target) >= 2:
         matched = [name for name in names if name in target or (len(name) >= 2 and target in name)]
         if len(matched) == 1:
             return matched[0]
-    return fallback
 
 
 def _frame(value, origin):
@@ -115,15 +117,16 @@ def _frame(value, origin):
     return None
 
 
-def _cameras(values, names, fallback):
+def _cameras(values, names):
     cameras = []
-    for value in values or []:
-        if not isinstance(value, dict):
-            continue
+    for value in _items(values):
         origin = _point(value)
-        target = _reaim(_text(value.get('target'), 100), names, fallback)
+        if origin is None:
+            return []
+        target = _match_subject(_text(value.get('target'), 100), names)
         if not target:
-            continue
+            # Dropping a camera would change the numbering used by the shot prompt.
+            return []
         cameras.append({
             **origin, 'target': target, 'frame': _frame(value.get('frame'), origin),
             'framing': _text(value.get('framing')), 'beat': _text(value.get('beat')),
@@ -135,13 +138,15 @@ def _layout(value, orientation, cameras):
     if not isinstance(value, dict):
         return None
     features = []
-    for feature in value.get('features') or []:
-        if not isinstance(feature, dict) or feature.get('kind') not in MINIMUM_POINTS:
+    for feature in _items(value.get('features')):
+        if not isinstance(feature, dict):
+            continue
+        kind = _text(feature.get('kind'))
+        if kind not in MINIMUM_POINTS:
             continue
         points = _points(feature.get('points'))
-        if len(points) >= MINIMUM_POINTS[feature['kind']]:
-            features.append({'name': _text(feature.get('name')) or feature['kind'],
-                             'kind': feature['kind'], 'points': points})
+        if len(points) >= MINIMUM_POINTS[kind]:
+            features.append({'name': _text(feature.get('name')) or kind, 'kind': kind, 'points': points})
     # A base map is only usable when its geometry and every camera's view survive.
     if not features or not cameras or any(not camera['frame'] or not camera['framing'] for camera in cameras):
         return None
@@ -150,13 +155,13 @@ def _layout(value, orientation, cameras):
     return layout if layout['id'] and layout['name'] and layout['orientation'] else None
 
 
-def _axis(value, names, fallback):
+def _axis(value, names):
     if isinstance(value, dict):
         value = [value.get('first'), value.get('second')]
     if not isinstance(value, (list, tuple)) or len(value) != 2:
         return None
-    first = _reaim(_text(value[0], 100), names, fallback)
-    second = _reaim(_text(value[1], 100), names, fallback)
+    first = _match_subject(_text(value[0], 100), names)
+    second = _match_subject(_text(value[1], 100), names)
     return [first, second] if first and second and first != second else None
 
 
@@ -166,23 +171,23 @@ def normalize(plan):
     assets = _assets(plan.get('assets'))
     _unique_names(assets)
     names = [asset['name'] for asset in assets]
-    fallback = next((a['name'] for a in assets if a['kind'] in {'person', 'animal'}), names[0] if names else None)
-    cameras = _cameras(plan.get('cameras'), names, fallback)
+    cameras = _cameras(plan.get('cameras'), names)
     return {'orientation': orientation, 'layout': _layout(plan.get('layout'), orientation, cameras),
-            'axis': _axis(plan.get('axis'), names, fallback), 'assets': assets, 'cameras': cameras}
+            'axis': _axis(plan.get('axis'), names), 'assets': assets, 'cameras': cameras}
 
 
 def build(plan):
     """Return a drawable ``BlockingMap`` for one stored plan, or ``None``."""
     if not isinstance(plan, dict):
         return None
-    for candidate in (plan, normalize(plan)):
-        try:
-            return BlockingMap.model_validate(candidate)
-        except (ValidationError, KeyError, TypeError, ValueError):
-            continue
-    logger.debug("Undrawable blocking plan dropped: %s", plan)
-    return None
+    try:
+        return BlockingMap.model_validate(plan)
+    except ValidationError:
+        pass
+    try:
+        return BlockingMap.model_validate(normalize(plan))
+    except ValidationError:
+        return None
 
 
 def drawable(params):

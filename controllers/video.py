@@ -396,18 +396,24 @@ class VideoController(CRUDBase[Video, dict, dict]):
         general = (metadata.get("generic_video_prompt") or (scene.prompt_params or {}).get("generic_prompt")
                    or ((metadata.get("work_package") or {}).get("drafts") or {}).get("general")
                    or (metadata.get("work_package") or {}).get("prompt") or "")
-        from services.storyboard.blocking_reference import BLOCKING_ID, blocking_source, provider_image
+        from services.storyboard.blocking_reference import BLOCKING_ID, blocking_sources, resolve_provider_image
         from services.video.reference_media import reference_mention_syntax
-        from prompts.storyboard_sheet_binding import bind_blocking, blocking_rules
+        from prompts.storyboard_sheet_binding import bind_blocking, blocking_rules, unbind_blocking
         references = list(req.reference_media)
-        source = blocking_source(scene.id, metadata, scene.prompt_params)
-        if source and req.generation_mode == "reference":
-            image_url = await provider_image(scene, source)
-            reference = VideoReferenceMedia(type="image", url=image_url, mention_url=BLOCKING_ID, name=localized_message("空间定位图"))
-            references = [item for item in references if item.mention_url != BLOCKING_ID and item.url not in {source, image_url}]
-            references.append(reference)
-            rules = blocking_rules(metadata.get("prompt_language", prompt_language))
-            prompt = bind_blocking(prompt, rules.get(prompt_model, rules["general"]), reference_mention_syntax("image", BLOCKING_ID))
+        if req.generation_mode == "reference":
+            sources = blocking_sources(scene.id, metadata)
+            image_url = await resolve_provider_image(scene, sources)
+            references = [item for item in references
+                          if item.mention_url != BLOCKING_ID and item.url not in sources and item.url != image_url]
+            marker = reference_mention_syntax("image", BLOCKING_ID)
+            if image_url:
+                references.append(VideoReferenceMedia(type="image", url=image_url, mention_url=BLOCKING_ID,
+                                                       name=localized_message("空间定位图")))
+                rules = blocking_rules(metadata.get("prompt_language", prompt_language))
+                prompt = bind_blocking(prompt, rules.get(prompt_model, rules["general"]), marker)
+            else:
+                prompt = unbind_blocking(prompt, marker)
+                general = unbind_blocking(general, marker)
         asset_prompt = general + "\n" + prompt if prompt_model else prompt
         try:
             subjects = await resolve_assets(
