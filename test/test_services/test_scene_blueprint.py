@@ -55,6 +55,27 @@ async def test_next_episode_reads_only_its_location_layout():
     assert await existing_scene_layouts(second, [location.model_copy(update={"name": "另一形态"})]) == {}
 
 
+def test_model_plan_is_normalized_before_the_storyboard_is_saved():
+    """Repeats and stray targets used to reach storage, then failed video generation."""
+    from services.storyboard.strict_result import blocking_map
+    plan = blocking_map({"orientation": "北在上", "layout": LAYOUT,
+        "assets": [{"name": "访客", "x": 28, "y": 40, "kind": "person"},
+                   {"name": "访客", "x": 60, "y": 130, "kind": "person"}],
+        "cameras": [{"x": 30, "y": 60, "target": "访客", "frame": {"left": {"x": 17, "y": 30}, "right": {"x": 40, "y": 30}},
+                     "framing": "平视中景", "beat": "访客趋近展台。"}]})
+    assert [asset.name for asset in plan.assets] == ["访客", "访客#2"]
+    assert [asset.x for asset in plan.assets] == [28, 60]
+    assert plan.assets[1].y == 100
+    assert plan.cameras[0].target == "访客" and plan.cameras[0].frame[0].x == 17
+    assert draw(plan.model_dump(exclude_none=True))
+
+
+def test_plan_that_cannot_be_drawn_is_dropped_not_stored():
+    from services.storyboard.strict_result import blocking_map
+    assert blocking_map(None) is None
+    assert blocking_map({"orientation": "", "assets": [], "cameras": [{"x": 1, "y": 1, "target": "谁"}]}) is None
+
+
 @pytest.mark.parametrize("change", [{"id":"another-id"}, {"features": LAYOUT["features"] * 2}])
 def test_generation_cannot_redraw_same_location(change):
     from types import SimpleNamespace
