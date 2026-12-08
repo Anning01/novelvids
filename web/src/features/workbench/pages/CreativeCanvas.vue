@@ -7,7 +7,7 @@ import type { Connection, Edge, Node, NodeChange, NodeDragEvent, NodeTypesObject
 import type { CompatibleNodeCreation, WorkbenchConnectionOrigin, WorkbenchNodeCreationCandidate } from '../graph/nodeCreationRules'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
-import { PanOnScrollMode, SelectionMode, VueFlow } from '@vue-flow/core'
+import { SelectionMode, VueFlow } from '@vue-flow/core'
 import { LockKeyhole, Maximize, Minus, Plus, UnlockKeyhole } from 'lucide-vue-next'
 import { MiniMap } from '@vue-flow/minimap'
 import { type ComputedRef, computed, markRaw, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
@@ -17,15 +17,16 @@ import type { WorkbenchCapabilities } from '@/types'
 import CatalogResourcePicker from '@/features/resource-library/CatalogResourcePicker.vue'
 import type { CatalogResource } from '@/features/resource-library/catalog'
 import CanvasToolSwitcher from '../components/CanvasToolSwitcher.vue'
+import VideoNodeMenu from '../components/VideoNodeMenu.vue'
 import ConnectionNodePicker from '../components/ConnectionNodePicker.vue'
 import WorkbenchRunStatus from '../components/WorkbenchRunStatus.vue'
+import WorkbenchAddMenu from '../components/WorkbenchAddMenu.vue'
 import WorkbenchToolbar from '../components/WorkbenchToolbar.vue'
 import { detailOnlyReferences } from '../edges/referenceOverview'
 import AssetReferenceEdge from '../edges/AssetReferenceEdge.vue'
 import OutputBindingEdge from '../edges/OutputBindingEdge.vue'
 import ShotSequenceEdge from '../edges/ShotSequenceEdge.vue'
 import { buildWorkbenchGroupedAutoLayout, protectedLayoutKeys } from '../layout/workbenchAutoLayout'
-import { canvasZoomModifier } from '../interaction/canvasZoomModifier'
 import { selectionAutoPanDelta, selectionRectAfterAutoPan } from '../interaction/selectionAutoPan'
 import { workbenchSectionActionsKey } from '../interaction/sectionActions'
 import { applyNodeSelectionChanges, isAdditiveSelectionEvent, isInteractiveSelectionTarget, sameSelection, selectionAfterNodeClick, selectionGestureMoved } from '../interaction/workbenchSelection'
@@ -65,7 +66,7 @@ import { focusToViewport, loadWorkbenchViewport, saveWorkbenchViewport, viewport
 import '../styles/workbenchCanvas.css'
 import '../styles/workbenchNodeSizes.css'
 
-const props = withDefaults(defineProps<{ novelId: number; chapterId: number; bootstrap?: ReturnType<typeof api.workbenchBootstrap>; aspectRatio?: string; resolution?: string }>(), {
+const props = withDefaults(defineProps<{ novelId: number; chapterId: number; assistant?: boolean; bootstrap?: ReturnType<typeof api.workbenchBootstrap>; aspectRatio?: string; resolution?: string }>(), {
   aspectRatio: '9:16',
   resolution: '720p',
 })
@@ -110,7 +111,56 @@ const promptEditors = computed<WorkbenchPromptEditor[]>(() => (capabilities.valu
   allowPromptInjection: editor.allow_prompt_injection,
 })))
 const restoredViewportChapterId = ref<number | null>(null)
-const zoomActivationKeyCode = canvasZoomModifier()
+const videoMenu = ref<InstanceType<typeof VideoNodeMenu>>()
+function openVideoMenu(event: MouseEvent) {
+  const target = event.target
+  if (!(target instanceof Element) || target.closest('textarea, input, [contenteditable="true"]')) return
+  const key = target.closest<HTMLElement>('.vue-flow__node')?.dataset.id
+  const node = key && store.nodeByKey(key)
+  if (!node || !['shot', 'video_result', 'video_media', 'video_enhancement', 'video_composer', 'source_video'].includes(node.kind)) return
+  event.preventDefault()
+  event.stopPropagation()
+  void videoMenu.value?.open(event, node.key)
+}
+async function locateMenuNode(key: string) {
+  store.selectNode(key)
+  await fitView({ nodes: [key], maxZoom: 1, padding: 0.25 })
+  moveEnd()
+}
+const paneMenu = ref<InstanceType<typeof WorkbenchAddMenu>>()
+let menuPosition: Point = { x: 0, y: 0 }
+
+function openPaneMenu(event: MouseEvent) {
+  if (!(event.target instanceof Element) || !event.target.matches('.vue-flow__pane')) return
+  event.preventDefault()
+  const menu = paneMenu.value
+  if (!menu) return
+  connectionPicker.value = null
+  menuPosition = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
+  menu.openAt(event)
+}
+
+async function addFromPane(action: 'addAsset' | 'addShot' | 'addNote' | 'addWatermark' | 'addComposer') {
+  paneMenu.value?.close()
+  const create = { addAsset, addShot, addNote, addWatermark, addComposer: addVideoComposer }[action]
+  try {
+    await create(menuPosition)
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('操作失败'))
+  }
+}
+
+function scrollCanvas(event: WheelEvent) {
+  if (event.ctrlKey || !event.deltaY || !(event.target instanceof Element)
+    || !event.target.closest('.vue-flow__viewport') || event.target.closest('.nowheel, textarea, [contenteditable="true"]')) return
+  // Let the browser scroll any enclosing editor or page. A full-screen canvas has no such scrollbar.
+  for (let el: HTMLElement | null = event.target.closest('*'); el; el = el.parentElement) {
+    if (el.scrollHeight > el.clientHeight && (el === document.scrollingElement || /auto|scroll/.test(getComputedStyle(el).overflowY))) return
+  }
+  event.preventDefault()
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvasSize().height : 1
+  if (panBy({ x: 0, y: -event.deltaY * unit })) moveEnd()
+}
 const { findNode, fitView, getNodes, getViewport, panBy, updateNode, screenToFlowCoordinate, setViewport, userSelectionRect, viewport, vueFlowRef } = useWorkbenchFlow()
 const nodeTypes: NodeTypesObject = { chapter: markRaw(ChapterNode), source_video: markRaw(RemakeSourceNode), ai_decomposition: markRaw(RemakeAnalysisNode), asset: markRaw(AssetNode), audio_reference: markRaw(AudioReferenceNode), digital_human: markRaw(DigitalHumanNode), image_media: markRaw(ImageMediaNode), video_media: markRaw(VideoMediaNode), audio_media: markRaw(AudioMediaNode), shot: markRaw(ShotNode), video_result: markRaw(VideoResultNode), video_enhancement: markRaw(VideoEnhancementNode), watermark: markRaw(WatermarkNode), video_composer: markRaw(VideoComposerNode), section: markRaw(SectionNode), note: markRaw(NoteNode) }
 const edgeTypes = { asset_reference: markRaw(AssetReferenceEdge), shot_sequence: markRaw(ShotSequenceEdge), output_binding: markRaw(OutputBindingEdge) }
@@ -591,12 +641,12 @@ async function ensureNodeVisible(key: string) {
   store.viewport = getViewport()
   saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
 }
-async function addShot() {
-  const created = await store.addShot(visibleNodePosition({ width: 384, height: 684 }))
+async function addShot(position = visibleNodePosition({ width: 384, height: 684 })) {
+  const created = await store.addShot(position)
   if (created) await ensureNodeVisible(created.key)
 }
-function addNote() {
-  const created = store.addNote(visibleNodePosition({ width: 320, height: 220 }))
+function addNote(position = visibleNodePosition({ width: 320, height: 220 })) {
+  const created = store.addNote(position)
   void ensureNodeVisible(created.key)
 }
 function addWatermark(position = visibleNodePosition({ width: 360, height: 300 })) {
@@ -609,8 +659,8 @@ function addVideoComposer(position = visibleNodePosition({ width: 390, height: 4
   void ensureNodeVisible(created.key)
   return created
 }
-async function addAsset() {
-  const created = await store.addEmptyAsset(visibleNodePosition({ width: 384, height: 216 }))
+async function addAsset(position = visibleNodePosition({ width: 384, height: 216 })) {
+  const created = await store.addEmptyAsset(position)
   if (created) await ensureNodeVisible(created.key)
 }
 async function uploadMedia(kind: Extract<WorkbenchNodeKind, 'image_media' | 'video_media' | 'audio_media'>, file: File, position?: Point) {
@@ -770,17 +820,20 @@ async function autoArrange() {
   store.persistLayout()
   notice.success(tr('画布布局已自动整理'))
 }
-async function undoCanvasAction() {
-  if (!await store.undo()) return
+async function syncHistoryViewport() {
   await nextTick()
-  await setViewport(store.viewport)
-  saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
+  const current = getViewport()
+  const saved = store.viewport
+  if (current.x !== saved.x || current.y !== saved.y || current.zoom !== saved.zoom) {
+    await setViewport(saved)
+  }
+  saveWorkbenchViewport(String(props.chapterId), saved, canvasSize())
+}
+async function undoCanvasAction() {
+  if (await store.undo()) await syncHistoryViewport()
 }
 async function redoCanvasAction() {
-  if (!await store.redo()) return
-  await nextTick()
-  await setViewport(store.viewport)
-  saveWorkbenchViewport(String(props.chapterId), store.viewport, canvasSize())
+  if (await store.redo()) await syncHistoryViewport()
 }
 function createSection() {
   if (!canCreateSection.value) return
@@ -912,14 +965,14 @@ onBeforeUnmount(() => { mounted = false; store.cancelPendingWork(); stopSelectio
 <template>
   <main class="viral-workbench-page"
     @dragenter="dragFiles" @dragover="dragFiles" @dragleave="fileDragDepth = Math.max(0, fileDragDepth - 1)" @drop="dropFiles"
-    @pointerdown.capture="rememberSelectionIntent" @click.capture="applySelectionIntent">
+    @contextmenu.capture="openVideoMenu" @wheel.capture="scrollCanvas" @pointerdown.capture="rememberSelectionIntent" @click.capture="applySelectionIntent">
     <div v-if="store.loading" class="workbench-state" role="status">{{ tr('正在加载工作区…') }}</div>
     <div v-else-if="loadError" class="workbench-state" role="alert">{{ loadError }} <AppButton @click="openCanvas">{{ tr('重新加载') }}</AppButton></div>
-    <VueFlow v-else :id="WORKBENCH_FLOW_ID" class="viral-workbench-canvas" :class="{ 'is-pan-mode': interactionState.panOnDrag, 'is-manual-pan-mode': canvasTool === 'pan' }" :aria-label="tr('小说视频创作画布')" :nodes="flowNodes" :edges="flowEdges" :node-types="nodeTypes" :edge-types="edgeTypes" :default-viewport="store.viewport" :min-zoom="WORKBENCH_MIN_ZOOM" :max-zoom="WORKBENCH_MAX_ZOOM" :pan-on-drag="interactionState.panOnDrag" :pan-on-scroll="true" :pan-on-scroll-mode="PanOnScrollMode.Vertical" :zoom-on-scroll="false" :zoom-on-pinch="false" :zoom-activation-key-code="zoomActivationKeyCode" :nodes-draggable="interactionState.nodesDraggable" :nodes-connectable="interactionState.nodesConnectable" :elements-selectable="interactionState.elementsSelectable" :select-nodes-on-drag="interactionState.selectNodesOnDrag" :selection-key-code="!interactionState.panOnDrag" :multi-selection-key-code="['Meta', 'Control', 'Shift']" :selection-mode="SelectionMode.Partial" :delete-key-code="null" no-wheel-class-name="nowheel" pan-activation-key-code="Space"
+    <VueFlow v-else :id="WORKBENCH_FLOW_ID" class="viral-workbench-canvas" :class="{ 'is-pan-mode': interactionState.panOnDrag, 'is-manual-pan-mode': canvasTool === 'pan' }" :aria-label="tr('小说视频创作画布')" :nodes="flowNodes" :edges="flowEdges" :node-types="nodeTypes" :edge-types="edgeTypes" :default-viewport="store.viewport" :min-zoom="WORKBENCH_MIN_ZOOM" :max-zoom="WORKBENCH_MAX_ZOOM" :pan-on-drag="interactionState.panOnDrag ? [0, 1, 2] : [1, 2]" :pan-on-scroll="false" :prevent-scrolling="false" :zoom-on-scroll="false" :zoom-on-pinch="true" zoom-activation-key-code="Control" :nodes-draggable="interactionState.nodesDraggable" :nodes-connectable="interactionState.nodesConnectable" :elements-selectable="interactionState.elementsSelectable" :select-nodes-on-drag="interactionState.selectNodesOnDrag" :selection-key-code="!interactionState.panOnDrag" :multi-selection-key-code="['Meta', 'Control', 'Shift']" :selection-mode="SelectionMode.Partial" :delete-key-code="null" no-wheel-class-name="nowheel" pan-activation-key-code="Space"
       @node-mouse-enter="hoveredWireNode = $event.node.type === 'section' ? '' : $event.node.id"
       @node-mouse-leave="hoveredWireNode = ''"
       @focusin="trackWireFocus($event.target)" @focusout="trackWireFocus($event.relatedTarget)"
-      @nodes-initialized="restoreViewport" @node-drag-start="nodeDragStart" @node-drag="nodeDrag" @node-drag-stop="nodeDragStop" @nodes-change="handleNodesChange" @pane-click="clearPane" @selection-start="startSelectionAutoPan" @selection-end="stopSelectionAutoPan" @move-end="moveEnd" @connect="connectNodes" @connect-start="handleConnectStart" @connect-end="handleConnectEnd">
+      @nodes-initialized="restoreViewport" @node-drag-start="nodeDragStart" @node-drag="nodeDrag" @node-drag-stop="nodeDragStop" @nodes-change="handleNodesChange" @pane-click="clearPane" @pane-context-menu="openPaneMenu" @selection-start="startSelectionAutoPan" @selection-end="stopSelectionAutoPan" @move-end="moveEnd" @connect="connectNodes" @connect-start="handleConnectStart" @connect-end="handleConnectEnd">
       <Background variant="dots" pattern-color="var(--canvas-dot)" :gap="24" :size="2.4" aria-hidden="true" />
       <MiniMap aria-hidden="true" :tabindex="-1" :width="152" :height="96" pannable zoomable />
       <CatalogResourcePicker :open="libraryOpen" @close="libraryOpen = false" @choose="addLibraryVideos" />
@@ -937,8 +990,10 @@ onBeforeUnmount(() => { mounted = false; store.cancelPendingWork(); stopSelectio
       <div class="workbench-status-stack"><WorkbenchRunStatus :status="generating ? 'RUNNING' : 'IDLE'" :progress="generating ? 0 : undefined" /></div>
       <ConnectionNodePicker v-if="connectionPicker" :options="connectionPicker.options" :x="connectionPicker.x" :y="connectionPicker.y" :accent-class="connectionPicker.accentClass" @select="createCompatibleNode" @close="connectionPicker = null" />
       <p class="workbench-keyboard-status" role="status" :aria-label="tr('键盘连线状态')" aria-live="polite">{{ keyboardStatus }}</p>
-      <div v-if="visibleStoreNodes.length === 0" class="workbench-empty" role="status"><span>{{ tr('画布还是空的') }}</span><AppButton type="button" @click="addShot">{{ tr('添加第一个视频') }}</AppButton></div>
+      <div v-if="visibleStoreNodes.length === 0" class="workbench-empty" role="status"><span>{{ tr('画布还是空的') }}</span><AppButton type="button" @click="addShot()">{{ tr('添加第一个视频') }}</AppButton></div>
     </VueFlow>
+    <VideoNodeMenu ref="videoMenu" :edges="visibleStoreEdges" :assistant="Boolean(assistant)" @locate="locateMenuNode" />
+    <WorkbenchAddMenu ref="paneMenu" context watermark-enabled composer-enabled @select="addFromPane" />
     <div v-if="canDropFiles && fileDragDepth" class="canvas-file-drop" aria-hidden="true">
       <span>{{ tr('松开即可将图片或视频添加到画布') }}</span>
     </div>

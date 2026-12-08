@@ -2731,7 +2731,7 @@ onBeforeUnmount(() => {
           <AppButton variant="secondary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" aria-hidden="true" />{{ creatingManualScene ? tr('创建中') : tr('手动创建分镜') }}</AppButton>
         </div>
         <div v-else-if="workspaceView === 'workflow'" class="workflow-canvas-shell">
-          <CreativeCanvas :key="`workflow-${activeChapterId}`" :novel-id="projectId" :chapter-id="activeChapterId" :aspect-ratio="project?.aspectRatio || '9:16'" :resolution="project?.resolution || '720p'" />
+          <CreativeCanvas assistant :key="`workflow-${activeChapterId}`" :novel-id="projectId" :chapter-id="activeChapterId" :aspect-ratio="project?.aspectRatio || '9:16'" :resolution="project?.resolution || '720p'" />
         </div>
         <div v-else class="shot-editor-list">
           <article v-for="scene in scenes" :id="`scene-${scene.id}`" :key="scene.id" class="shot-editor" :class="{ 'is-active': activeSceneId === scene.id }" :data-scene-id="scene.id">
