@@ -54,13 +54,9 @@ For an existing standard SQLite Compose installation, run `sh scripts/update/ins
 Join the **NovelVids · 猫影短剧 WeChat group** to discuss AI animation, short dramas, model workflows and open-source deployment.
 
 <p align="center">
-  <a href="docs/images/wechat-group-qr.jpg"><img src="docs/images/wechat-group-qr.jpg" width="320" alt="NovelVids WeChat group QR code, valid before December 5, 2026"></a>
+  <a href="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg"><img src="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg" width="320" alt="猫影短剧 NovelVids 微信交流群二维码，2026 年 12 月 13 日前有效"></a>
 </p>
 
-<p align="center">
-  Scan with WeChat · <strong>Updated November 28, 2026; valid before December 5.</strong><br>
-  Group QR codes expire after 7 days. If this one has expired, check the latest version of the repository home page.
-</p>
 
 ## NovelVids service
 

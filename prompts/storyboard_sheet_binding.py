@@ -44,3 +44,12 @@ def bind_blocking(prompt, rule, marker):
                    if any(line.strip().startswith(h) for h in rule["headings"])), len(lines))
     lines.insert(insert, rule["line"].replace("{image}", marker))
     return "\n".join(lines)
+
+
+def unbind_blocking(prompt: str, marker: str) -> str:
+    if marker not in prompt:
+        return prompt
+    templates = json.loads(read_skill("blocking_prompt"))
+    generated_lines = {line.replace("{image}", marker).strip() for line in templates.values()}
+    return "\n".join(line.replace(marker, "") for line in prompt.splitlines()
+                     if line.strip() not in generated_lines)

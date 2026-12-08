@@ -202,8 +202,10 @@ async def test_delete_selected_shot_video_switches_to_playable_version_and_remov
 
 
 @pytest.mark.asyncio
-async def test_delete_published_export_withdraws_only_its_version_and_cleans_private_files(client, tmp_path, monkeypatch):
+@pytest.mark.parametrize('versioned', [False, True])
+async def test_delete_published_export_withdraws_only_its_version_and_cleans_private_files(client, tmp_path, monkeypatch, versioned):
     from models.portfolio import PortfolioEpisode, PortfolioWork
+    from services.video_editor.finished_media import cover_reference
 
     monkeypatch.setattr(settings, 'MEDIA_PATH', str(tmp_path / 'media'))
     monkeypatch.setattr(settings, 'CHAPTER_EXPORT_PATH', str(tmp_path / 'exports'))
@@ -213,12 +215,13 @@ async def test_delete_published_export_withdraws_only_its_version_and_cleans_pri
         source_version='current', recipe={'kind': 'editor_render'}, collection_complete=True)
     other = await ChapterExport.create(novel_id=project.id, chapter_id=chapter.id, identity_key='edit_older',
         source_version='old', recipe={'kind': 'editor_render'}, collection_complete=True)
-    files = []
+    files, covers = [], []
+    name = f'edited-{"a" * 32}.mp4' if versioned else 'edited.mp4'
     for export in (current, other):
-        ref = f'/media/exports/{export.id}/edited.mp4'
+        ref = f'/media/exports/{export.id}/{name}'
         files.append(put(export_media.local_path(ref)))
+        covers.append(put(export_media.local_path(cover_reference(export.id, ref))))
         await ChapterExport.filter(id=export.id).update(media_ref=ref)
-    cover = put(export_media.local_path(f'/media/exports/{current.id}/cover.jpg'))
     work = await PortfolioWork.create(novel=project, title='作品', status='public')
     await PortfolioEpisode.create(work=work, chapter=chapter, export=current)
     await FinishedEpisodePublication.create(chapter=chapter, export=current)
@@ -230,8 +233,8 @@ async def test_delete_published_export_withdraws_only_its_version_and_cleans_pri
     assert not await PortfolioEpisode.filter(work=work).exists()
     assert not await FinishedEpisodePublication.filter(chapter=chapter).exists()
     await drain_media_deletions()
-    assert not files[0].exists() and not cover.exists()
-    assert files[1].exists()
+    assert not files[0].exists() and not covers[0].exists()
+    assert files[1].exists() and covers[1].exists()
 
 
 @pytest.mark.asyncio

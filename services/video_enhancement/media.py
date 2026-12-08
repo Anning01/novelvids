@@ -5,6 +5,7 @@ from services.media_processing import run_media
 import asyncio
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,9 @@ from services.video.merge import video_merger
 from services.video.reference_media import _probe, _video_stream, _fps
 from services.video_enhancement.contract import MediaProbe
 from utils.messages import localized_message
+
+
+logger = logging.getLogger(__name__)
 
 
 class EnhancedMediaNotReady(ValueError):
@@ -78,6 +82,24 @@ class ExportMedia(ResourceStorage):
                 os.replace(staged, destination)
         else:
             await self.put(ref, path, 'video/mp4')
+
+    async def discard_unpublished(self, refs: tuple[str, ...], team_id: int | None) -> None:
+        """Remove the unique files of an attempt whose result was never published."""
+        failed = []
+        for ref in refs:
+            try:
+                if ref.startswith('/media/'):
+                    await asyncio.to_thread(self.local_path(ref).unlink, missing_ok=True)
+                else:
+                    await oss.delete(ref)
+            except Exception:
+                failed.append(ref)
+        if failed:
+            from services.deleted_media import enqueue_media
+            try:
+                await enqueue_media(failed, team_id)
+            except Exception:
+                logger.exception('Could not queue unpublished video output cleanup')
 
     async def compose(self, export) -> dict:
         with TemporaryDirectory(prefix='chapter-export-') as directory:

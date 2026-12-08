@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 from fastapi import HTTPException
-from tortoise.expressions import Q
+from tortoise.expressions import Q, Subquery
 from config import settings
 from models.ai_task import AiTask
 from models.chapter_export import ChapterExport
@@ -19,7 +19,7 @@ from services.video_editor.assets import editor_storage
 from services.video_editor.drafts import chapter_scope, compact_video_track
 from services.video_editor.sources import EditSources
 from services.video_editor.render import EditRenderer
-from services.video_editor.finished_media import save_cover
+from services.video_editor.finished_media import cover_reference, save_cover
 from services.video_enhancement.media import digest, export_media, file_digest, inspect_media
 from utils.messages import localized_message as msg
 
@@ -116,18 +116,21 @@ class EditorExportWorker:
             id=row.id).update(collection_owner=owner, collection_lease_until=now + timedelta(seconds=30))
         if not claimed:
             return
+        row.collection_owner = owner
         task = await AiTask.get(id=row.task_id)
+        owned_export = ChapterExport.filter(id=row.id, collection_owner=owner)
+        owned_task = AiTask.filter(id=task.id, id__in=Subquery(owned_export.values('task_id')))
 
         async def cancelled():
-            return not await AiTask.filter(id=task.id, status=2).exists()
+            return not await owned_task.filter(status=2).exists()
 
         async def progress(percent, stage):
-            await AiTask.filter(id=task.id, status=2).update(progress=percent, stage=stage)
+            await owned_task.filter(status=2).update(progress=percent, stage=stage)
 
         async def renewal():
             while True:
                 await asyncio.sleep(5)
-                updated = await ChapterExport.filter(id=row.id, collection_owner=owner).update(
+                updated = await owned_export.update(
                     collection_lease_until=datetime.now(timezone.utc) + timedelta(seconds=30))
                 if not updated:
                     raise RuntimeError('Editor lease lost')
@@ -141,8 +144,10 @@ class EditorExportWorker:
             await authorize_run(task.request_params)
             from services.video_enhancement.sources import require_generation_scope
             await require_generation_scope(row.novel_id, task.request_params.get('team_id'))
-            await AiTask.filter(id=task.id, status__in=[1, 2, 6]).update(status=2, stage='editor_checking',
+            started = await owned_task.filter(status__in=[1, 2, 6]).update(status=2, stage='editor_checking',
                 started_at=now, error_message=None)
+            if not started:
+                return
             heartbeat = asyncio.create_task(renewal())
             work = asyncio.create_task(self.render(row, cancelled, progress))
             done, _ = await asyncio.wait({work, heartbeat}, timeout=settings.VIDEO_EDITOR_RENDER_TIMEOUT,
@@ -151,23 +156,21 @@ class EditorExportWorker:
                 raise TimeoutError
             if heartbeat in done:
                 heartbeat.result()
-            result = await work
-            await AiTask.filter(id=task.id, status=2).update(status=3, stage='completed', progress=100,
-                response_data=result, finished_at=datetime.now(timezone.utc), error_message=None)
+            await work
         except asyncio.CancelledError:
-            await AiTask.filter(id=task.id, status=2).update(status=6, stage='editor_queued')
+            await owned_task.filter(status=2).update(status=6, stage='editor_queued')
             raise
         except Exception as error:
             logger.warning('Editor render failed: export_id=%s error_type=%s', row.id, type(error).__name__)
             detail = error.detail if isinstance(error, HTTPException) else str(error) if isinstance(error, ValueError) else msg('成片渲染未完成，请重试或检查素材')
-            await AiTask.filter(id=task.id, status__in=[1, 2, 6]).update(status=4, stage='editor_failed',
+            await owned_task.filter(status__in=[1, 2, 6]).update(status=4, stage='editor_failed',
                 error_message=detail, finished_at=datetime.now(timezone.utc))
         finally:
             for job in (work, heartbeat):
                 if job:
                     job.cancel()
             await asyncio.gather(*(job for job in (work, heartbeat) if job), return_exceptions=True)
-            await ChapterExport.filter(id=row.id, collection_owner=owner).update(collection_owner=None, collection_lease_until=None)
+            await owned_export.update(collection_owner=None, collection_lease_until=None)
 
     async def render(self, row, cancelled, progress):
         document = EditDocument.model_validate(row.recipe['document'])
@@ -198,18 +201,34 @@ class EditorExportWorker:
             with TemporaryDirectory(dir=root, prefix='.editor-render-') as directory:
                 renderer = EditRenderer(cancelled=cancelled, progress=progress)
                 output = await renderer.render(document, sources, Path(directory))
-                ref = export_media.ref(row, 'edited')
+                ref = export_media.ref(row, f'edited-{uuid4().hex}')
                 sha = await asyncio.to_thread(file_digest, output)
                 probe = await asyncio.to_thread(inspect_media, output)
-                async with project_write(row.novel_id):
-                    if await cancelled() or not await ChapterExport.filter(id=row.id).exists():
+                result = {'export_id': row.id, 'duration': float(probe.duration)}
+                if await cancelled():
+                    raise asyncio.CancelledError
+                try:
+                    await save_cover(row.id, output, Path(directory), video_ref=ref)
+                    if await cancelled():
                         raise asyncio.CancelledError
-                    await save_cover(row.id, output, Path(directory))
                     await export_media.store(ref, output)
-                    row.media_ref, row.media_sha256, row.output_probe = ref, sha, probe.model_dump(mode='json')
-                    row.collection_complete = True
-                    await row.save(update_fields=['media_ref', 'media_sha256', 'output_probe', 'collection_complete', 'updated_at'])
-        return {'export_id': row.id, 'duration': float(probe.duration)}
+                    async with project_write(row.novel_id) as db:
+                        finished = await AiTask.filter(id=row.task_id, status=2).using_db(db).update(
+                            status=3, stage='completed', progress=100, response_data=result,
+                            finished_at=datetime.now(timezone.utc), error_message=None)
+                        if not finished:
+                            raise asyncio.CancelledError
+                        saved = await ChapterExport.filter(id=row.id, collection_owner=row.collection_owner).using_db(db).update(
+                            media_ref=ref, media_sha256=sha, output_probe=probe.model_dump(mode='json'),
+                            collection_complete=True, updated_at=datetime.now(timezone.utc))
+                        if not saved:
+                            raise asyncio.CancelledError
+                except BaseException:
+                    # A cancellation during commit can arrive after the row became visible.
+                    if not await ChapterExport.filter(id=row.id, media_ref=ref).exists():
+                        await export_media.discard_unpublished((ref, cover_reference(row.id, ref)), row.team_id)
+                    raise
+        return result
 
 
 editor_export_worker = EditorExportWorker()

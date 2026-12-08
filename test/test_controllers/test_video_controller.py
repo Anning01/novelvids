@@ -1454,3 +1454,61 @@ async def test_blocking_map_sent_as_image_with_its_actual_number(monkeypatch, tm
     assert len(images) == 2 and images[0] == image
     assert images[1].startswith("data:image/png;base64,") and base64.b64decode(images[1].split(",")[1]).startswith(b"\x89PNG\r\n\x1a\n")
     assert tag in parts[0]["text"] and ("机位" in parts[0]["text"] or "camera" in parts[0]["text"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('imported_kind', ['missing', 'invalid_svg', 'invalid_png'])
+@pytest.mark.parametrize('with_drawable_plan', [False, True])
+async def test_video_falls_back_when_an_imported_blocking_image_cannot_be_used(
+    monkeypatch, tmp_path, imported_kind, with_drawable_plan,
+):
+    import json
+    import httpx
+    from config import settings
+    from prompts.storyboard_sheet_binding import bind_blocking, blocking_rules
+    from services.storyboard.blocking_reference import BLOCKING_ID
+
+    monkeypatch.setattr(settings, 'MEDIA_PATH', str(tmp_path))
+    ext = 'svg' if imported_kind == 'invalid_svg' else 'png'
+    source = '/media/work-packages/' + 'b' * 64 + '.' + ext
+    if imported_kind != 'missing':
+        imported = tmp_path / source.removeprefix('/media/')
+        imported.parent.mkdir()
+        imported.write_bytes(b'not an image')
+
+    marker = reference_mention_syntax('image', BLOCKING_ID)
+    rule = blocking_rules('zh')['general']
+    prompt = bind_blocking('门前递窝头', rule, marker)
+    scene, config = await _create_scene_with_config(prompt=prompt)
+    scene.metadata = {'imported_media': [{'role': 'blocking', 'url': source}]}
+    scene.prompt_params = {'blocking_map': {
+        'orientation': '俯视', 'assets': [{'name': '门', 'x': 40, 'y': 50}] if with_drawable_plan else 7,
+        'cameras': [{'x': 10, 'y': 90, 'target': '门'}],
+    }}
+    await scene.save()
+
+    bodies = []
+    real_client = httpx.AsyncClient
+
+    def upstream(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': 'accepted'})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: real_client(
+        **kw, transport=httpx.MockTransport(upstream)))
+    await video_controller._submit_generation(VideoGenerateRequest(
+        scene_id=scene.id, model_config_id=config.id, generate_audio=False,
+        reference_media=[VideoReferenceMedia(type='image', url=source, mention_url=BLOCKING_ID)],
+    ))
+    parts = bodies[0]['content']
+    images = [part['image_url']['url'] for part in parts if part['type'] == 'image_url']
+    if with_drawable_plan:
+        assert len(images) == 1 and images[0].startswith('data:image/png;base64,')
+        assert '机位' in parts[0]['text']
+    else:
+        assert not images
+        assert '机位' not in parts[0]['text']
+    assert '门前递窝头' in parts[0]['text']
+    assert marker not in parts[0]['text'] and source not in parts[0]['text']
+    await scene.refresh_from_db()
+    assert scene.prompt == prompt

@@ -91,14 +91,36 @@
   bottom: calc(100% + 12px);
   max-height: calc(100cqh - var(--canvas-dock-height) - 2 * var(--canvas-inset));
   max-width: calc(100cqw - 2 * var(--canvas-inset) - 10px);
+  transform-origin: bottom left;
+}
+
+.viral-workbench-page :is(.workbench-canvas-dock .workbench-add-menu, .workbench-add-menu--context) {
   border-color: var(--app-border-strong);
   background: var(--app-surface);
   box-shadow: var(--app-shadow);
   backdrop-filter: none;
-  transform-origin: bottom left;
 }
+.viral-workbench-page .workbench-add-menu--context {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+}
+.workbench-add-menu--context:not(:popover-open) { display: none; }
+@supports not selector(:popover-open) {
+  .workbench-add-menu--context { display: none; }
+}
+
 .workbench-canvas-dock .workbench-add-menu button { color: var(--app-text); }
 .workbench-canvas-dock .workbench-add-menu__heading { color: var(--app-text-secondary); border-color: var(--app-border); }
+.viral-workbench-page .workbench-add-menu:focus { outline: none; }
+.viral-workbench-page .workbench-add-menu button:focus-visible {
+  outline: 1px solid var(--app-text-secondary);
+  outline-offset: -2px;
+  background: var(--app-surface-hover);
+}
 
 .viral-workbench-page .viral-workbench-canvas .vue-flow__minimap {
   right: var(--canvas-inset);
