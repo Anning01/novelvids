@@ -18,6 +18,7 @@ class ImageApiProtocol(StrEnum):
     volcengine_mediakit = "volcengine_mediakit"
     volcengine_openspeech = "volcengine_openspeech"
     mimo_voice_design = "mimo_voice_design"
+    wenew_erasure = "wenew_erasure"
 
 
 def cat_api_root(base_url: str) -> str:

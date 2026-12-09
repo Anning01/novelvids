@@ -52,6 +52,7 @@ const categoryOrder = ['image', 'video', 'text']
 const labels = computed<Record<string, string>>(() => ({
   all: tr('全部'), text: tr('文本'), image: tr('图片'), video: tr('视频'),
   media_processing: tr('画质增强'), asr: tr('语音识别'), voice_design: tr('音色设计'),
+  remove_watermark: tr('AI去水印'), remove_subtitles: tr('AI去字幕'),
 }))
 const categories = computed(() => ['all', ...categoryOrder, ...new Set(props.models.flatMap(model => model.kinds))]
   .filter((value, index, values) => values.indexOf(value) === index)

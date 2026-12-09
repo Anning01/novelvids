@@ -1184,3 +1184,30 @@ it.each(['dark', 'light'])('edits only the published fixed-price tier for a sync
     delete document.documentElement.dataset.appTheme
   }
 })
+
+it.each([
+  ['watermark_removal', 'remove_watermark', 13],
+  ['subtitle_removal', 'remove_subtitles', 14],
+] as const)('configures %s model with wenew_erasure protocol and per-second price', async (categoryId, pricingType, taskType) => {
+  baseMocks()
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [] } } as never)
+  const create = vi.spyOn(api, 'createConfig').mockResolvedValue({ data: {} } as never)
+  const wrapper = mountPage(teamAdminStore())
+  await flushPromises()
+  await wrapper.get(`.model-category-card.is-${categoryId}`).trigger('click')
+  await wrapper.get('.model-config-section > header button').trigger('click')
+  await wrapper.get('input[name="model-config-name"]').setValue(`WeNew ${pricingType}`)
+  await wrapper.get('input[name="model-service-api-key"]').setValue('test-key')
+  await wrapper.get('input[name="erasure-price"]').setValue('0.03')
+  await wrapper.get('form.model-modal').trigger('submit')
+  await flushPromises()
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({
+    task_type: taskType,
+    task_types: [taskType],
+    api_protocol: 'wenew_erasure',
+    base_url: 'https://api.wenew.tv',
+    model: pricingType,
+    pricing: expect.objectContaining({ type: pricingType, billing_unit: 'second', price_per_second: 0.03 }),
+  }))
+  wrapper.unmount()
+})

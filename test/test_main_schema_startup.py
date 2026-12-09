@@ -79,3 +79,36 @@ asyncio.run(run())
         "DATABASE_URL": f"sqlite://{tmp_path / 'startup.db'}", "GENERATE_SCHEMAS": "true"},
         capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_video_erasure_params_column_migrated_on_legacy_table(tmp_path):
+    import os
+    import sqlite3
+    import subprocess
+    import sys
+
+    db_path = tmp_path / "legacy_erasure.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE video_erasure_tasks (id CHAR(36) PRIMARY KEY, kind VARCHAR(24))")
+    conn.commit()
+    conn.close()
+
+    script = """
+import asyncio
+from tortoise import Tortoise
+from main import _initialize_database_schema
+async def run():
+    await _initialize_database_schema()
+    conn = Tortoise.get_connection('default')
+    cols = {row['name'] for row in await conn.execute_query_dict('PRAGMA table_info(video_erasure_tasks)')}
+    assert 'params' in cols
+    await Tortoise.close_connections()
+asyncio.run(run())
+"""
+    result = subprocess.run([sys.executable, "-c", script], env={
+        **os.environ,
+        "AUTH_ENABLED": "false",
+        "DATABASE_URL": f"sqlite://{db_path}",
+        "GENERATE_SCHEMAS": "true",
+    }, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

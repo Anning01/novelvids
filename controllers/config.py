@@ -214,6 +214,21 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
     @classmethod
     def _validate_generation_payload(cls, data: dict, instance: AiModelConfig | None = None) -> None:
         tasks = data.get('task_types', (instance.task_types or [instance.task_type]) if instance else [])
+        if any(task in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value} for task in tasks):
+            from services.billing.pricing import validate_erasure_pricing
+            if len(tasks) != 1:
+                raise HTTPException(400, localized_message("AI去水印与AI去字幕须各自独立配置"))
+            expected_kind = "remove_watermark" if tasks[0] == AiTaskTypeEnum.watermark_removal.value else "remove_subtitles"
+            protocol = str(data.get("api_protocol", instance.api_protocol if instance else "novelvids"))
+            if protocol not in {"novelvids", "wenew_erasure"}:
+                raise HTTPException(400, localized_message("请选择受支持的视频擦除协议"))
+            pricing = data.get("pricing", instance.pricing if instance else None)
+            if pricing is not None or data.get("is_active", instance.is_active if instance else False):
+                try:
+                    validate_erasure_pricing(pricing, expected_type=expected_kind)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+            return
         if AiTaskTypeEnum.voice_design.value in tasks:
             from services.billing.pricing import validate_voice_design_pricing
             from services.voice_design_protocol import VOICE_PROTOCOLS
@@ -302,7 +317,7 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
     async def activate(self, config_id: int) -> AiModelConfig:
         """独立启用当前渠道配置，同类型的其他渠道可同时运行。"""
         instance = await self.get(config_id)
-        self._validate_generation_payload({'is_active': True} if instance.task_type == 8 else {}, instance)
+        self._validate_generation_payload({'is_active': True} if instance.task_type in {8, 13, 14} else {}, instance)
         return await self._save_activation(instance, True)
 
     async def _save_activation(self, instance: AiModelConfig, active: bool) -> AiModelConfig:

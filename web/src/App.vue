@@ -4,7 +4,7 @@ import AppSelect from '@/components/AppSelect.vue'
 
 import { ElConfigProvider } from 'element-plus'
 import { elementLocale } from '@/i18n'
-import { BookOpen, KeyRound, Layers, BarChart3, Building2, Clapperboard, Film, FolderKanban, Images, Receipt, RefreshCcw, Settings, Sparkles, UserRound, Users } from 'lucide-vue-next'
+import { BookOpen, Captions, Eraser, KeyRound, Layers, BarChart3, Building2, Clapperboard, Film, FolderKanban, Images, Receipt, RefreshCcw, Settings, Sparkles, UserRound, Users } from 'lucide-vue-next'
 import { useRoute } from 'vue-router'
 import { computed, ref, watch } from 'vue'
 import { mediaUrl } from '@/api'
@@ -32,6 +32,8 @@ const confirmDialogDark = computed(() => resolvedTheme.value === 'dark')
 const creationItems = [
   { path: '/create/short-drama', get label() { return tr('短剧制作') }, icon: Clapperboard, active: () => route.path.startsWith('/create/short-drama') },
   { path: '/create/remake', get label() { return tr('重制工坊') }, icon: RefreshCcw, active: () => route.path.startsWith('/create/remake') },
+  { path: '/create/watermark-removal', get label() { return tr('AI 去水印') }, icon: Eraser, active: () => route.path.startsWith('/create/watermark-removal') },
+  { path: '/create/subtitle-removal', get label() { return tr('AI 去字幕') }, icon: Captions, active: () => route.path.startsWith('/create/subtitle-removal') },
 ]
 // 按角色渲染「我的」导航：成本（管理员/创作者/超管）、设置（管理员/超管）；
 // AUTH_ENABLED=false 时全部可见（vanilla 体验）

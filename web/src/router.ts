@@ -18,6 +18,8 @@ const router = createRouter({
     { path: '/create/short-drama', component: () => import('./pages/ShortDramaPage.vue') },
     { path: '/create/remake', name: 'remake-workshop', component: () => import('./pages/RemakeWorkshopPage.vue') },
     { path: '/create/remake/:projectId/progress', name: 'remake-progress', component: () => import('./pages/RemakeProgressPage.vue'), meta: { fullscreen: true } },
+    { path: '/create/watermark-removal', name: 'watermark-removal', component: () => import('./pages/VideoErasurePage.vue'), props: { kind: 'remove_watermark' } },
+    { path: '/create/subtitle-removal', name: 'subtitle-removal', component: () => import('./pages/VideoErasurePage.vue'), props: { kind: 'remove_subtitles' } },
     { path: '/create/short-drama/agent', redirect: '/create/short-drama' },
     { path: '/create/short-drama/agent/:projectId', name: 'short-drama-agent', component: () => import('./pages/ShortDramaAgentPage.vue'), meta: { fullscreen: true } },
     { path: '/create/short-drama/manual/:projectId', name: 'short-drama-manual', component: () => import('./pages/ShortDramaManualPage.vue'), meta: { fullscreen: true } },

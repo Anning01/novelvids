@@ -8,7 +8,7 @@ it('shares the subtle CSS dot pattern between both creation entry points', () =>
   expect(shell).toContain('background-size: 22px 22px')
   expect(shell).not.toContain('CreationThreadsBackground')
   expect(shell).not.toContain('<canvas')
-  for (const name of ['ShortDramaPage', 'RemakeWorkshopPage']) {
+  for (const name of ['ShortDramaPage', 'RemakeWorkshopPage', 'VideoErasurePage']) {
     expect(readFileSync(`src/pages/${name}.vue`, 'utf8')).toContain('<CreationEntryShell')
   }
   expect(readFileSync('src/app-theme.css', 'utf8')).not.toContain('--creation-bg-image')

@@ -60,6 +60,8 @@ EXECUTOR_TASK_TYPES = (
     AiTaskTypeEnum.project_analysis,
     AiTaskTypeEnum.remake_decomposition,
     AiTaskTypeEnum.creation_agent,
+    AiTaskTypeEnum.watermark_removal,
+    AiTaskTypeEnum.subtitle_removal,
 )
 
 
@@ -409,6 +411,12 @@ class AiTaskExecutor:
                 "服务重启导致任务中断，请重新发起",
                 record_usage=task.task_type == AiTaskTypeEnum.creation_agent.value,
             )
+            if task.task_type in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value}:
+                from models.video_erasure import VideoErasureTask
+                await VideoErasureTask.filter(
+                    ai_task_id=task.id,
+                    status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
+                ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
 
     async def _fail(
         self,

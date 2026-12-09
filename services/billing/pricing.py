@@ -217,3 +217,32 @@ def compute_voice_design_cost(seconds: float, pricing: dict) -> Decimal:
     if type(seconds) not in {int, float} or not isfinite(seconds) or seconds <= 0:
         raise ValueError("Invalid voice design duration")
     return _money(_as_decimal(seconds) * _as_decimal(pricing["price_per_second"]) * _discount(pricing))
+
+
+ERASURE_PRICING_TYPES = {"remove_watermark", "remove_subtitles"}
+
+
+def validate_erasure_pricing(pricing: dict | None, *, expected_type: str | None = None) -> dict:
+    """Validate unified per-second pricing for AI watermark/subtitle removal."""
+    if not isinstance(pricing, dict):
+        raise ValueError("费用配置必须是对象")
+    kind = pricing.get("type")
+    if kind not in ERASURE_PRICING_TYPES or (expected_type and kind != expected_type):
+        raise ValueError("去水印/去字幕费用类型不匹配")
+    if pricing.get("billing_unit") != "second" or pricing.get("currency", "CNY") != "CNY":
+        raise ValueError("去水印/去字幕必须按人民币每秒计费")
+    price = pricing.get("price_per_second")
+    if type(price) not in {int, float} or not isfinite(price) or price < 0:
+        raise ValueError("请填写有效的每秒单价")
+    discount = pricing.get("discount", 1)
+    if type(discount) not in {int, float} or not isfinite(discount) or discount <= 0:
+        raise ValueError("折扣倍数 discount 必须为正数")
+    return pricing
+
+
+def compute_erasure_cost(seconds: float, pricing: dict | None, *, expected_type: str | None = None) -> Decimal:
+    """Compute per-second cost for watermark or subtitle removal."""
+    validate_erasure_pricing(pricing, expected_type=expected_type)
+    if type(seconds) not in {int, float} or not isfinite(seconds) or seconds <= 0:
+        raise ValueError("缺少有效的视频处理时长")
+    return _money(_as_decimal(seconds) * _as_decimal(pricing["price_per_second"]) * _discount(pricing))
