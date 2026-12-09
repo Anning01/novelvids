@@ -710,3 +710,18 @@ async def ensure_model_reasoning_schema() -> None:
         width = columns[0]['character_maximum_length'] if columns else None
         if width is not None and width < 64:
             await connection.execute_script('ALTER TABLE ai_model_configs ALTER COLUMN thinking TYPE VARCHAR(64);')
+
+
+async def ensure_video_erasure_schema() -> None:
+    connection = Tortoise.get_connection('default')
+    if connection.capabilities.dialect == 'sqlite':
+        columns = await connection.execute_query_dict('PRAGMA table_info(video_erasure_tasks)')
+        if not columns:
+            return
+        names = {column['name'] for column in columns}
+        if 'params' not in names:
+            await connection.execute_script('ALTER TABLE video_erasure_tasks ADD COLUMN params JSON;')
+    else:
+        await connection.execute_script(
+            'ALTER TABLE IF EXISTS video_erasure_tasks ADD COLUMN IF NOT EXISTS params JSONB;'
+        )

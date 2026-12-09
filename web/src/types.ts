@@ -161,7 +161,7 @@ export interface AiTask {
   created_at: string
   updated_at?: string
 }
-export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design'
+export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure'
 export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare'
 export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]> }
 export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; capabilities: ImageGenerationCapabilities }
@@ -239,7 +239,7 @@ export interface VideoGenerationCapabilities {
 }
 export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; capabilities: VideoGenerationCapabilities }
 export interface ModelPricing {
-  type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design'
+  type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles'
   currency: string
   input_price_per_1m?: number
   cache_input_price_per_1m?: number
@@ -667,4 +667,115 @@ export interface ShowcaseWork {
   description: string
   author: string
   novel_id?: number | null
+}
+
+export type ErasureKind = 'remove_watermark' | 'remove_subtitles'
+export type ErasureMode = 'auto' | 'regions'
+export type ErasureRegionRole = 'regions' | 'force_regions' | 'protect_regions'
+
+export interface ErasureRegion {
+  unit?: 'ratio' | 'px'
+  x: number
+  y: number
+  width: number
+  height: number
+  start_ms?: number
+  end_ms?: number
+}
+
+export interface ErasureParams {
+  mode: ErasureMode
+  regions?: ErasureRegion[]
+  force_regions?: ErasureRegion[]
+  protect_regions?: ErasureRegion[]
+}
+
+export interface ErasureModelOption {
+  id: number
+  name: string
+  model: string
+  api_protocol: string
+  price_per_second: number
+  discount: number
+  discount_description?: string | null
+  concurrency: number
+}
+
+export interface ErasureCapabilities {
+  kind: ErasureKind
+  extensions: string[]
+  max_bytes: number
+  max_width: number
+  max_height: number
+  models: ErasureModelOption[]
+}
+
+export interface ErasureUploadResult {
+  source_media_ref: string
+  source_url?: string
+  source_filename: string
+  size_bytes: number
+  duration_seconds: number
+  width: number
+  height: number
+}
+
+export interface ErasureHistoryProject {
+  id: number
+  name: string
+  cover?: string | null
+  available_episode_count: number
+}
+
+export interface ErasureHistoryEpisode {
+  chapter_id: number
+  episode_number: number
+  name: string
+  duration_seconds: number
+  size_bytes: number
+  scene_count: number
+  has_export: boolean
+  available: boolean
+  unavailable_reason?: string | null
+}
+
+export interface ErasureTaskCreatePayload {
+  kind: ErasureKind
+  model_config_id: number
+  source_media_ref: string
+  source_filename: string
+  size_bytes: number
+  duration_seconds: number
+  width: number
+  height: number
+  params?: ErasureParams
+}
+
+export interface ErasureTaskItem {
+  id: string
+  kind: ErasureKind
+  status: TaskStatusEnum
+  stage: string
+  progress: number
+  source_filename: string
+  source_media_ref: string
+  source_url: string
+  source_size_bytes: number
+  source_duration_seconds: number
+  source_width: number
+  source_height: number
+  result_media_ref?: string | null
+  result_url?: string | null
+  result_size_bytes?: number | null
+  model_config_id?: number | null
+  model_name?: string | null
+  estimated_cost: number
+  actual_cost?: number | null
+  price_per_second?: number | null
+  discount?: number | null
+  params?: ErasureParams | null
+  error_message?: string | null
+  created_at: string
+  updated_at: string
+  finished_at?: string | null
 }

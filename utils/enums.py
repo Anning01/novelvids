@@ -129,6 +129,8 @@ class AiTaskTypeEnum(NicknameIntEnum):
     screenplay = 10, "生成本集剧本"
     prompt_optimization = 11, "模型提示词优化"
     voice_design = 12, "音色设计"
+    watermark_removal = 13, "AI去水印"
+    subtitle_removal = 14, "AI去字幕"
 
 
 @enum_description

@@ -6,7 +6,9 @@ import { ElDialog } from 'element-plus'
 import '@/features/resource-library/dialog.css'
 import {
   Bot,
+  Captions,
   CheckCircle2,
+  Eraser,
   Eye,
   EyeOff,
   Image,
@@ -34,7 +36,11 @@ import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import type { AiModelConfig, ConfigEnumItem, EnumItem, GenerationCapabilities, ImageApiProtocol, ImageModelType, ModelPricing, VideoGenerationModelType } from '@/types'
 
-type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design'
+type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal'
+const ERASURE_PRICING_TYPES: Partial<Record<ModelCategoryId, 'remove_watermark' | 'remove_subtitles'>> = {
+  watermark_removal: 'remove_watermark',
+  subtitle_removal: 'remove_subtitles',
+}
 
 interface ModelCategory {
   id: ModelCategoryId
@@ -86,9 +92,23 @@ categories.push({
   get description() { return tr('按角色设定生成和绑定参考音色。') },
   taskTypes: [12], icon: Mic,
 })
+categories.push({
+  id: 'watermark_removal', get label() { return tr('AI 去水印') }, eyebrow: 'WATERMARK',
+  get description() { return tr('自动检测并去除视频中的台标与水印，按秒统一计费。') },
+  taskTypes: [13], icon: Eraser,
+})
+categories.push({
+  id: 'subtitle_removal', get label() { return tr('AI 去字幕') }, eyebrow: 'SUBTITLE',
+  get description() { return tr('自动检测并去除视频中的硬字幕，按秒统一计费。') },
+  taskTypes: [14], icon: Captions,
+})
 const voiceProtocolOptions = [
   { value: 'mimo_voice_design', label: 'MiMo VoiceDesign' },
   { value: 'openai_compatible', get label() { return tr('OpenAI 兼容') } },
+  { value: 'novelvids', label: 'Cat API' },
+] as const
+const erasureProtocolOptions = [
+  { value: 'wenew_erasure', label: 'WeNew' },
   { value: 'novelvids', label: 'Cat API' },
 ] as const
 const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; model: string; protocol: ImageApiProtocol }> = {
@@ -205,7 +225,7 @@ const isEditing = computed(() => editingConfigId.value !== null)
 const selectedConfigs = computed(() => configs.value.filter(item => configTaskTypes(item).some(value => selectedCategory.value.taskTypes.includes(value))))
 const taskOptions = computed(() => selectedCategory.value.taskTypes.map(value => ({
   value: String(value),
-  label: tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解与人物提取') }, get 2() { return tr('角色与场景参考图') }, get 3() { return tr('分镜规划与提示词') }, get 4() { return tr('视频片段生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') }, get 8() { return tr('视频画质增强') }, get 9() { return tr('语音识别') } }[value] ?? tr('任务 {p0}', { p0: value })),
+  label: tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解与人物提取') }, get 2() { return tr('角色与场景参考图') }, get 3() { return tr('分镜规划与提示词') }, get 4() { return tr('视频片段生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') }, get 8() { return tr('视频画质增强') }, get 9() { return tr('语音识别') }, get 13() { return tr('AI去水印') }, get 14() { return tr('AI去字幕') } }[value] ?? tr('任务 {p0}', { p0: value })),
 })))
 const imageModelTypeOptions = computed(() => [
   { value: '', label: tr('请选择受支持的模型') },
@@ -320,6 +340,7 @@ function taskLabel(value: number) {
 
 function protocolLabel(value: string) {
   if (value === 'novelvids') return tr('猫影开放平台')
+  if (value === 'wenew_erasure') return 'WeNew'
   if (value === 'volcengine_mediakit') return 'AI MediaKit'
   if (value === 'guangying') return tr('光影')
   if (value === 'autodl') return 'AutoDL ComfyUI'
@@ -386,12 +407,17 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
   const asrPreset = generationCapabilities.value.audio_recognition
   voiceDesignPrice.value = ''
   if (category.id === 'voice_design') form.value.api_protocol = 'mimo_voice_design'
+  if (ERASURE_PRICING_TYPES[category.id]) {
+    form.value.api_protocol = 'wenew_erasure'
+    form.value.base_url = 'https://api.wenew.tv'
+    form.value.model = ERASURE_PRICING_TYPES[category.id]!
+  }
   asrPrice.value = asrPreset?.pricing?.price_per_minute ?? 0
   if (category.id === 'asr' && asrPreset) Object.assign(form.value, { base_url: asrPreset.base_url, model: asrPreset.model, api_protocol: asrPreset.api_protocol })
   textPricing.value = { input_price_per_1m: 0, cache_input_price_per_1m: '', output_price_per_1m: 0 }
-  tierPrices.value = category.id === 'llm' || category.id === 'enhancement' || category.id === 'voice_design'
-    ? {}
-    : defaultPricing(category.id, pricingTierOptions.value).prices ?? {}
+  tierPrices.value = category.id === 'image' || category.id === 'video' || category.id === 'asr'
+    ? (defaultPricing(category.id, pricingTierOptions.value).prices ?? {})
+    : {}
   inputImagePricing.value = { first_free: 1, price_per_image: 0 }
   videoRefPrices.value = {}
   if (category.id === 'video') applyVideoPricingPreset()
@@ -538,9 +564,9 @@ async function saveConfig() {
     notice.error(tr('请选择受支持的视频模型'))
     return
   }
-  if (selectedCategoryId.value === 'voice_design'
+  if ((selectedCategoryId.value === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategoryId.value]))
     && (typeof voiceDesignPrice.value !== 'number' || !Number.isFinite(voiceDesignPrice.value) || voiceDesignPrice.value < 0)) {
-    notice.error(tr('请填写有效的音色设计每秒价格'))
+    notice.error(ERASURE_PRICING_TYPES[selectedCategoryId.value] ? tr('请填写有效的每秒价格') : tr('请填写有效的音色设计每秒价格'))
     return
   }
   const multiplierText = discountPricing.value.discount.trim().normalize('NFKC').replace(/。/g, '.')
@@ -566,6 +592,8 @@ async function saveConfig() {
       pricing = { type: 'asr', currency: 'CNY', billing_unit: 'minute', price_per_minute: asrPrice.value }
     } else if (selectedCategoryId.value === 'voice_design') {
       pricing = { type: 'voice_design', currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
+    } else if (ERASURE_PRICING_TYPES[selectedCategoryId.value]) {
+      pricing = { type: ERASURE_PRICING_TYPES[selectedCategoryId.value]!, currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
     } else if (selectedCategoryId.value === 'llm') {
       pricing = {
         type: 'text',
@@ -887,11 +915,11 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             />
             <small>{{ tr('支持 Seedance 系列与 MiniMax H3；分辨率、比例、时长和请求格式由后台能力与适配器定义。') }}</small>
           </label>
-          <label v-if="selectedCategory.id === 'voice_design'" class="is-full">
+          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id])" class="is-full">
             <span>{{ tr('接口协议') }}</span>
             <AppSelect
               :model-value="form.api_protocol"
-              :options="[...voiceProtocolOptions]"
+              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : voiceProtocolOptions)]"
               :ariaLabel="tr('接口协议')"
               @update:model-value="form.api_protocol = $event as ImageApiProtocol"
             />
@@ -1012,10 +1040,10 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             </label>
           </div>
         </section>
-        <section v-if="selectedCategoryId === 'voice_design'" class="pricing-editor">
-          <span class="pricing-title">{{ tr('音色设计费用（元 / 输出秒）') }}</span>
+        <section v-if="selectedCategoryId === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategoryId])" class="pricing-editor">
+          <span class="pricing-title">{{ ERASURE_PRICING_TYPES[selectedCategoryId] ? tr('按秒计费（元 / 秒）') : tr('音色设计费用（元 / 输出秒）') }}</span>
           <div class="pricing-grid">
-            <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" name="voice-design-price" type="number" required min="0" step="any" /></label>
+            <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" :name="ERASURE_PRICING_TYPES[selectedCategoryId] ? 'erasure-price' : 'voice-design-price'" type="number" required min="0" step="any" /></label>
           </div>
         </section>
         <section v-if="selectedCategoryId === 'asr'" class="pricing-editor"><span class="pricing-title">{{ tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>

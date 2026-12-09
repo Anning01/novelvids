@@ -19,7 +19,15 @@ from models.studio_call import StudioCall
 from models.usage_record import ModelUsageRecord
 from schemas.platform_billing import PlatformReceiptOut
 from services.balance import ensure_solvent
-from services.billing.pricing import pixel_receipt_cost, compute_image_cost, compute_input_image_cost, compute_text_cost, compute_video_cost, compute_voice_design_cost
+from services.billing.pricing import (
+    compute_erasure_cost,
+    compute_image_cost,
+    compute_input_image_cost,
+    compute_text_cost,
+    compute_video_cost,
+    compute_voice_design_cost,
+    pixel_receipt_cost,
+)
 
 
 active_model_call = ContextVar("platform_model_call", default=None)
@@ -180,6 +188,8 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
                     usage.get("input_video_seconds", 0), usage.get("has_video_reference", False), usage.get("input_image_count", 0))
             elif ledger.billing_type == "voice_design":
                 local_cost = compute_voice_design_cost(usage["seconds"], pricing)
+            elif ledger.billing_type in {"remove_watermark", "remove_subtitles"}:
+                local_cost = compute_erasure_cost(usage["seconds"], pricing, expected_type=ledger.billing_type)
             elif ledger.billing_type == "media_processing":
                 from services.video_enhancement.contract import enhancement_cost
                 local_cost = enhancement_cost(usage.get("seconds"), usage.get("short_side"), usage.get("fps"), pricing)

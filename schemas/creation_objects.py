@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from schemas.creation_agent import AgentTarget, StoryboardVisualChanges
-from schemas.scene import SoraScenePromptConfig
+from schemas.scene import MAX_SHOT_DURATION_SECONDS, SoraScenePromptConfig
 
 
 class CreationObjectQuery(BaseModel):
@@ -105,7 +105,7 @@ class CreateScene(ChangeInput):
     # None appends; zero inserts at the beginning; a ref inserts after that scene.
     after: ObjectRef | Literal[0] | None = None
     description: str = Field(min_length=1, max_length=8000)
-    duration: float = Field(ge=1, le=30, allow_inf_nan=False)
+    duration: float = Field(ge=1, le=MAX_SHOT_DURATION_SECONDS, allow_inf_nan=False)
     assets: list[ObjectRef] = Field(default_factory=list, max_length=30)
     variant_refs: list[ObjectRef] = Field(default_factory=list, max_length=30)
     prompt: str | None = Field(None, min_length=1, max_length=32000)
@@ -127,7 +127,7 @@ class SceneContentChanges(StoryboardVisualChanges):
 class SceneFields(ChangeInput):
     prompt_replacements: list[PromptReplacement] | None = Field(None, min_length=1, max_length=30)
     description: str | None = Field(None, min_length=1, max_length=8000)
-    duration: float | None = Field(None, ge=1, le=30, allow_inf_nan=False)
+    duration: float | None = Field(None, ge=1, le=MAX_SHOT_DURATION_SECONDS, allow_inf_nan=False)
     assets: list[ObjectRef] | None = Field(None, max_length=30)
     variant_refs: list[ObjectRef] | None = Field(None, max_length=30)
     after: ObjectRef | Literal[0] | None = None

@@ -55,7 +55,7 @@ def _price(pricing, kind, tier):
     return pricing
 
 
-def _references(payload):
+def resolve_clip_references(payload: ExperienceGenerateIn):
     if payload.reference_binding == 'mentions':
         prompt = render_named_references(payload.prompt, {
             item.mention_name: reference_mention_syntax(item.type, item.mention_url or item.url)
@@ -80,7 +80,7 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
             pricing = _price(config.pricing, 'video', selected.resolution)
             if pricing.get('billing_unit') not in {'second', 'per_video'} and selected.resolution not in TOKENS_PER_SECOND:
                 raise ValueError(localized_message('当前档位无法计算预计价格，请联系管理员'))
-            references = _references(payload)
+            references = resolve_clip_references(payload)
             videos = [item for item in references if item.type == 'video']
             if pricing.get("billing_unit") != "per_video" and any(item.duration is None or not math.isfinite(item.duration) or item.duration <= 0 for item in videos):
                 raise ValueError(localized_message('参考视频时长尚未确认，暂时无法报价'))
@@ -100,7 +100,7 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
                 output_format=payload.output_format, generation_count=1, frame_count=payload.frame_count, frame_duration_ms=payload.frame_duration_ms)
             tier = image_price_tier(config.pricing, selected)
             image_pricing = _price(config.pricing, 'image', tier)
-            references = _references(payload)
+            references = resolve_clip_references(payload)
             input_image_count = sum(item.type == 'image' for item in references)
             total = compute_image_cost(1, tier, image_pricing) + compute_input_image_cost(input_image_count, image_pricing)
             pricing_undiscounted = {**image_pricing, 'discount': 1}

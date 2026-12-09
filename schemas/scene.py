@@ -10,6 +10,9 @@ from services.oss import resolve_media_url
 from utils.enums import AssetTypeEnum, TaskStatusEnum
 
 
+MAX_SHOT_DURATION_SECONDS = 45
+
+
 # ===========================
 # 1. 定义输入数据结构 (场景词/实体)
 # ===========================
@@ -120,7 +123,7 @@ class ScenePromptSegment(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    duration: float = Field(gt=0, le=30, allow_inf_nan=False)
+    duration: float = Field(gt=0, le=MAX_SHOT_DURATION_SECONDS, allow_inf_nan=False)
     description: str = Field(min_length=1)
     shot_size_and_camera: str = Field(min_length=1)
     visual_prose: str = Field(min_length=1)

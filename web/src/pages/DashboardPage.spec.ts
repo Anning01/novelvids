@@ -6,12 +6,12 @@ import { setLocale } from '@/i18n'
 import { useAuthStore } from '@/features/auth/authStore'
 import { appConfirm } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
-import type { ProjectOverview, ProjectOverviewItem } from '@/types'
+import { TaskStatusEnum, type ErasureTaskItem, type ProjectOverview, type ProjectOverviewItem } from '@/types'
 import DashboardPage from './DashboardPage.vue'
 
 vi.mock('@/api', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/api')>()
-  return { ...original, exportDiagnostics: vi.fn(), api: { ...original.api, projectOverview: vi.fn(), billingProjects: vi.fn(), deleteNovel: vi.fn() } }
+  return { ...original, exportDiagnostics: vi.fn(), api: { ...original.api, projectOverview: vi.fn(), billingProjects: vi.fn(), deleteNovel: vi.fn(), erasureTasks: vi.fn(), erasureTask: vi.fn(), deleteErasureTask: vi.fn(), downloadErasureVideo: vi.fn() } }
 })
 vi.mock('@/shared/confirmDialog', () => ({ appConfirm: vi.fn() }))
 vi.mock('@/shared/notice', () => ({ notice: { error: vi.fn(), success:vi.fn() } }))
@@ -55,6 +55,10 @@ beforeEach(() => {
   vi.mocked(api.billingProjects).mockResolvedValue({ code: 0, message: 'ok', data: {
     items: [{ novel_id: 1, novel_name: '星河来信', total_cost: 12.345678, record_count: 5 }],
     pagination: { total: 1, page: 1, page_size: 100, pages: 1 },
+  } })
+  vi.mocked(api.erasureTasks).mockResolvedValue({ code: 0, message: 'ok', data: {
+    items: [],
+    pagination: { total: 0, page: 1, page_size: 50, pages: 0 },
   } })
 })
 
@@ -506,6 +510,82 @@ it('filters series and home creations before pagination, retaining the source wh
   wrapper.unmount()
 })
 
+it('shows watermark & subtitle removal records inside 我的创作 with polling, preview toggle, download and delete', async () => {
+  vi.useFakeTimers()
+  try {
+    const activeTask: ErasureTaskItem = {
+      id: 'erase-1',
+      kind: 'remove_watermark',
+      status: TaskStatusEnum.PROCESSING,
+      stage: 'processing',
+      progress: 50,
+      source_filename: 'clip-watermarked.mp4',
+      source_media_ref: '/media/video-erasure/uploads/clip.mp4',
+      source_url: '/media/video-erasure/uploads/clip.mp4',
+      source_size_bytes: 1024,
+      source_duration_seconds: 10,
+      source_width: 1080,
+      source_height: 1920,
+      model_config_id: 7,
+      model_name: 'WeNew Auto',
+      estimated_cost: 0.1,
+      actual_cost: null,
+      created_at: '2026-12-09T10:00:00Z',
+      updated_at: '2026-12-09T10:00:00Z',
+    }
+    vi.mocked(api.erasureTasks).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { items: [activeTask], pagination: { total: 1, page: 1, page_size: 50, pages: 1 } },
+    })
+    vi.mocked(api.erasureTask).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        ...activeTask,
+        status: TaskStatusEnum.COMPLETED,
+        stage: 'completed',
+        progress: 100,
+        result_media_ref: '/media/video-erasure/results/clean.mp4',
+        result_url: '/media/video-erasure/results/clean.mp4',
+        actual_cost: 0.1,
+      },
+    })
+    vi.mocked(api.downloadErasureVideo).mockResolvedValue(undefined as never)
+    vi.mocked(api.deleteErasureTask).mockResolvedValue({ code: 0, message: 'ok', data: null })
+    vi.mocked(appConfirm).mockResolvedValue(true)
+
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.projects-library__grid .erasure-card').exists()).toBe(true)
+    expect(wrapper.find('.erasure-library').exists()).toBe(false)
+
+    await wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.text() === '去水印 / 去字幕')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('clip-watermarked.mp4')
+    expect(wrapper.text()).toContain('50%')
+
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(wrapper.text()).toContain('实扣 ¥0.1000')
+    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/results/clean.mp4')
+
+    await wrapper.get('.erasure-card__switch button:nth-child(2)').trigger('click')
+    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/uploads/clip.mp4')
+
+    await wrapper.findAll('.erasure-card__actions button')[0]!.trigger('click')
+    expect(api.downloadErasureVideo).toHaveBeenCalledWith('erase-1', 'clip-watermarked-no-watermark.mp4')
+
+    await wrapper.get('button[aria-label="删除任务"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteErasureTask).toHaveBeenCalledWith('erase-1')
+    expect(wrapper.find('.erasure-card').exists()).toBe(false)
+    wrapper.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('gives clips a media preview, media filters and their own summary while keeping controls above statistics', async () => {
   const clip = { ...project(2, '风中的树', 'ready'), author: '片段创作', clip: { kind: 'image' as const, resolution: '2K', preview: '/media/tree.png' } }
   vi.mocked(api.projectOverview).mockResolvedValue(response([project(1, '故事'), clip]))
@@ -552,4 +632,80 @@ it('separates remake projects, restores their selection and resets search, sourc
   expect(wrapper.get<HTMLSelectElement>('[aria-label="项目排序"]').element.value).toBe('updated')
   expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"]').text()).toBe('全部')
   wrapper.unmount()
+})
+
+it('shows watermark & subtitle removal records inside 我的创作 with polling, preview toggle, download and delete', async () => {
+  vi.useFakeTimers()
+  try {
+    const activeTask: ErasureTaskItem = {
+      id: 'erase-1',
+      kind: 'remove_watermark',
+      status: TaskStatusEnum.PROCESSING,
+      stage: 'processing',
+      progress: 50,
+      source_filename: 'clip-watermarked.mp4',
+      source_media_ref: '/media/video-erasure/uploads/clip.mp4',
+      source_url: '/media/video-erasure/uploads/clip.mp4',
+      source_size_bytes: 1024,
+      source_duration_seconds: 10,
+      source_width: 1080,
+      source_height: 1920,
+      model_config_id: 7,
+      model_name: 'WeNew Auto',
+      estimated_cost: 0.1,
+      actual_cost: null,
+      created_at: '2026-12-09T10:00:00Z',
+      updated_at: '2026-12-09T10:00:00Z',
+    }
+    vi.mocked(api.erasureTasks).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { items: [activeTask], pagination: { total: 1, page: 1, page_size: 50, pages: 1 } },
+    })
+    vi.mocked(api.erasureTask).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        ...activeTask,
+        status: TaskStatusEnum.COMPLETED,
+        stage: 'completed',
+        progress: 100,
+        result_media_ref: '/media/video-erasure/results/clean.mp4',
+        result_url: '/media/video-erasure/results/clean.mp4',
+        actual_cost: 0.1,
+      },
+    })
+    vi.mocked(api.downloadErasureVideo).mockResolvedValue(undefined as never)
+    vi.mocked(api.deleteErasureTask).mockResolvedValue({ code: 0, message: 'ok', data: null })
+    vi.mocked(appConfirm).mockResolvedValue(true)
+
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.find('.projects-library__grid .erasure-card').exists()).toBe(true)
+    expect(wrapper.find('.erasure-library').exists()).toBe(false)
+
+    await wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.text() === '去水印 / 去字幕')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('clip-watermarked.mp4')
+    expect(wrapper.text()).toContain('50%')
+
+    await vi.advanceTimersByTimeAsync(2500)
+    await flushPromises()
+    expect(wrapper.text()).toContain('实扣 ¥0.1000')
+    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/results/clean.mp4')
+
+    await wrapper.get('.erasure-card__switch button:nth-child(2)').trigger('click')
+    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/uploads/clip.mp4')
+
+    await wrapper.findAll('.erasure-card__actions button')[0]!.trigger('click')
+    expect(api.downloadErasureVideo).toHaveBeenCalledWith('erase-1', 'clip-watermarked-no-watermark.mp4')
+
+    await wrapper.get('button[aria-label="删除任务"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteErasureTask).toHaveBeenCalledWith('erase-1')
+    expect(wrapper.find('.erasure-card').exists()).toBe(false)
+    wrapper.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
 })

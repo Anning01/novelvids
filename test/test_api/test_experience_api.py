@@ -213,6 +213,45 @@ async def test_http_create_and_restore_return_the_same_context(client, configure
     assert session['project_id'] in [item['project_id'] for item in listed.json()['data']]
 
 
+async def test_homepage_uses_synced_video_duration_for_quote_and_generation(client, configured, monkeypatch):
+    from dataclasses import replace
+
+    from models.ai_task import AiTask
+    from services.video.capabilities import capabilities_for
+
+    video, _ = configured
+    capabilities = replace(capabilities_for('seedance_2', 'novelvids'), duration_max=45)
+    happywan = await AiModelConfig.create(
+        name='HappyWan', model='nv-55', task_type=4, scope='studio_platform',
+        video_model_type='happywan', api_protocol='novelvids', is_active=True,
+        api_key='test', base_url='https://cat.example/v1',
+        processing_options={'video_capabilities': capabilities.public_dict()},
+        pricing={'type': 'video', 'currency': 'CNY', 'billing_unit': 'second', 'prices': {'720p': 0.2}},
+    )
+    body = {**payload(happywan.id, mode='direct').model_dump(mode='json'), 'duration': 45}
+
+    quote = (await client.post('/api/experience/quote', json=body)).json()
+    assert quote['code'] == 0, quote
+    assert quote['data']['allowed']
+    assert quote['data']['estimated_cost'] == '9.000000'
+
+    generated = (await client.post('/api/experience/generate', json=body)).json()
+    assert generated['code'] == 0, generated
+    session = generated['data']
+    assert session['duration'] == 45
+    monkeypatch.setattr('api.experience.ai_task_executor.run', AsyncMock())
+    started = (await client.post(f"/api/experience/sessions/{session['project_id']}/start")).json()
+    assert started['code'] == 0, started
+    task = await AiTask.get(id=started['data']['task_id'])
+    assert task.request_params['video_request']['duration'] == 45
+
+    for model_id, duration in [(happywan.id, 46), (video.id, 45)]:
+        unsupported = {**body, 'request_id': str(uuid4()), 'model_config_id': model_id, 'duration': duration}
+        for path in ('quote', 'generate'):
+            rejected = (await client.post(f'/api/experience/{path}', json=unsupported)).json()
+            assert rejected['code'] == 400, rejected
+
+
 @pytest.mark.asyncio
 async def test_direct_start_persists_one_media_task_without_agent_messages_and_replays(configured):
     video, _ = configured
@@ -386,3 +425,54 @@ async def test_seedream_55_quote_uses_requested_size_and_channel_discount(config
     request = payload(image.id, task_type="image", mode="direct").model_copy(update={"resolution": "2K"})
     quote = await clip_quote(request, AuthContext())
     assert quote.allowed and quote.original_cost == Decimal(".23") and quote.estimated_cost == Decimal(".115")
+
+
+async def test_image_references_quote_and_submit_only_the_mentioned_images(client, configured):
+    _, image = configured
+    image.image_model_type = 'seedream_5_5'
+    image.api_protocol = 'novelvids'
+    image.pricing = {'type': 'image', 'billing_unit': 'pixel_tier', 'prices': {'low': 0.13, 'high_capped': 0.23},
+                     'input_image': {'first_free': 0, 'price_per_image': 0.05}}
+    await image.save()
+    body = {
+        'task_type': 'image', 'mode': 'direct', 'model_config_id': image.id,
+        'aspect_ratio': '16:9', 'resolution': '1.5K', 'reference_binding': 'mentions',
+        'reference_media': [
+            {'type': 'image', 'url': '/media/unused.png', 'mention_name': '图片1'},
+            {'type': 'image', 'url': '/media/used.png', 'mention_name': '图片2'},
+        ],
+    }
+
+    before = await Novel.all().count()
+    empty = await client.post('/api/experience/quote', json=body)
+    assert empty.json()['code'] == 0, empty.text
+    assert empty.json()['data']['allowed']
+    assert empty.json()['data']['estimated_cost'] == '0.130000'
+
+    idea = '保留 @{图片2} 的构图。'
+    quote = await client.post('/api/experience/quote', json={**body, 'prompt': '@{图片2}'})
+    assert quote.json()['code'] == 0, quote.text
+    assert quote.json()['data']['allowed']
+    assert quote.json()['data']['estimated_cost'] == '0.180000'
+    assert await Novel.all().count() == before
+
+    response = await client.post('/api/experience/generate', json={**body, 'request_id': str(uuid4()), 'prompt': idea})
+    assert response.json()['code'] == 0, response.text
+    session = response.json()['data']
+    assert session['prompt'] == idea
+    asset = await Asset.get(id=session['asset_id'])
+    assert asset.base_traits == '保留 @{参考图1} 的构图。'
+    task = await start_clip(session['project_id'], AuthContext())
+    assert task.request_params['reference_images'] == ['/media/used.png']
+
+
+@pytest.mark.parametrize('changes', [
+    {'mode': 'reference'},
+    {'reference_media': [{'type': 'video', 'url': '/media/clip.mp4'}]},
+])
+def test_image_request_rejects_video_only_inputs(changes):
+    from pydantic import ValidationError
+
+    request = payload(1, task_type='image', mode='direct').model_dump(mode='json')
+    with pytest.raises(ValidationError, match='仅用于视频片段'):
+        ExperienceGenerateIn.model_validate({**request, **changes})

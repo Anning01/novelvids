@@ -22,7 +22,7 @@ export function formatTokens(value: number): string {
 }
 
 export function usageLabel(item: { billing_type: string; usage: Record<string, unknown>; duration_seconds?: number | null }): string {
-  if (item.billing_type === 'voice_design') {
+  if (item.billing_type === 'voice_design' || item.billing_type === 'remove_watermark' || item.billing_type === 'remove_subtitles') {
     const seconds = item.usage?.seconds
     return typeof seconds === 'number' ? tr('{p0} 秒', { p0: Number(seconds.toFixed(3)) }) : '—'
   }

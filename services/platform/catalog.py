@@ -15,6 +15,8 @@ PUBLIC_KINDS = {
     AiTaskTypeEnum.screenplay: "text",
     AiTaskTypeEnum.prompt_optimization: "text",
     AiTaskTypeEnum.voice_design: "voice_design",
+    AiTaskTypeEnum.watermark_removal: "remove_watermark",
+    AiTaskTypeEnum.subtitle_removal: "remove_subtitles",
 }
 
 
@@ -27,7 +29,7 @@ def public_tariff(raw):
         "input_price_per_1m","cache_input_price_per_1m","output_price_per_1m","price_per_minute","price_per_second","discount"
     } and number(v)}
     data["currency"] = "CNY"
-    if raw.get("type") in {"text", "image", "video", "asr", "media_processing", "voice_design"}:
+    if raw.get("type") in {"text", "image", "video", "asr", "media_processing", "voice_design", "remove_watermark", "remove_subtitles"}:
         data["type"] = raw["type"]
     if raw.get("billing_unit") in {"token", "second", "per_video", "minute", "pixel_tier"}:
         data["billing_unit"] = raw["billing_unit"]
