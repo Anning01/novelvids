@@ -14,7 +14,7 @@ class ExperienceGenerateIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     aspect_ratio: str = Field(min_length=3, max_length=16)
     resolution: str = Field(min_length=1, max_length=32)
-    duration: int = Field(default=5, ge=1, le=30)
+    duration: int = Field(default=5, ge=1, description='视频时长上限由所选模型决定')
     output_format: Literal['png', 'gif'] = 'png'
     frame_count: int | None = Field(None, ge=2, le=16, strict=True)
     frame_duration_ms: int | None = Field(None, ge=20, le=655350, strict=True)
@@ -23,6 +23,8 @@ class ExperienceGenerateIn(BaseModel):
 
     @model_validator(mode='after')
     def reference_mode(self):
+        if self.task_type == 'image' and self.duration > 30:
+            raise ValueError('图片创作时长不能超过 30 秒')
         if self.task_type != 'image' and self.output_format == 'gif':
             raise ValueError('GIF 格式仅用于图片创作')
         if self.output_format != 'gif' and (self.frame_count is not None or self.frame_duration_ms is not None):

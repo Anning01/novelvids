@@ -213,6 +213,45 @@ async def test_http_create_and_restore_return_the_same_context(client, configure
     assert session['project_id'] in [item['project_id'] for item in listed.json()['data']]
 
 
+async def test_homepage_uses_synced_video_duration_for_quote_and_generation(client, configured, monkeypatch):
+    from dataclasses import replace
+
+    from models.ai_task import AiTask
+    from services.video.capabilities import capabilities_for
+
+    video, _ = configured
+    capabilities = replace(capabilities_for('seedance_2', 'novelvids'), duration_max=45)
+    happywan = await AiModelConfig.create(
+        name='HappyWan', model='nv-55', task_type=4, scope='studio_platform',
+        video_model_type='happywan', api_protocol='novelvids', is_active=True,
+        api_key='test', base_url='https://cat.example/v1',
+        processing_options={'video_capabilities': capabilities.public_dict()},
+        pricing={'type': 'video', 'currency': 'CNY', 'billing_unit': 'second', 'prices': {'720p': 0.2}},
+    )
+    body = {**payload(happywan.id, mode='direct').model_dump(mode='json'), 'duration': 45}
+
+    quote = (await client.post('/api/experience/quote', json=body)).json()
+    assert quote['code'] == 0, quote
+    assert quote['data']['allowed']
+    assert quote['data']['estimated_cost'] == '9.000000'
+
+    generated = (await client.post('/api/experience/generate', json=body)).json()
+    assert generated['code'] == 0, generated
+    session = generated['data']
+    assert session['duration'] == 45
+    monkeypatch.setattr('api.experience.ai_task_executor.run', AsyncMock())
+    started = (await client.post(f"/api/experience/sessions/{session['project_id']}/start")).json()
+    assert started['code'] == 0, started
+    task = await AiTask.get(id=started['data']['task_id'])
+    assert task.request_params['video_request']['duration'] == 45
+
+    for model_id, duration in [(happywan.id, 46), (video.id, 45)]:
+        unsupported = {**body, 'request_id': str(uuid4()), 'model_config_id': model_id, 'duration': duration}
+        for path in ('quote', 'generate'):
+            rejected = (await client.post(f'/api/experience/{path}', json=unsupported)).json()
+            assert rejected['code'] == 400, rejected
+
+
 @pytest.mark.asyncio
 async def test_direct_start_persists_one_media_task_without_agent_messages_and_replays(configured):
     video, _ = configured

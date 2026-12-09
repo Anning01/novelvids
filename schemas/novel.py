@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import Literal, Optional
 from schemas._base import BaseResponse
+from schemas.scene import MAX_SHOT_DURATION_SECONDS
 from services.cover_derivatives import cover_derivative_reference
 from services.oss import normalize_media_url, resolve_media_url
 from schemas.video_defaults import ProjectVideoDefaults, VideoDefaults
@@ -29,7 +30,7 @@ class NovelProperties(BaseModel):
     cover: Optional[str] = Field(None, description="封面图URL")
     audiovisual_guidance: str | None = Field(None, max_length=4000)
     storyboard_enabled: bool = False
-    shot_duration_max: int = Field(15, ge=1, le=30)
+    shot_duration_max: int = Field(15, ge=1, le=MAX_SHOT_DURATION_SECONDS)
     total_chapters: Optional[int] = Field(None, description="总章节数")
     video_generation_defaults: ProjectVideoDefaults | None = None
     video_model_config_id: Optional[int] = Field(

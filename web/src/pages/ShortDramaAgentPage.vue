@@ -59,6 +59,9 @@ import type {
 } from '@/shared/projectAnalysisEditor'
 import type { AiTask, Asset, AudioReference, Chapter, Novel, RemakeCapabilities, StoryboardStrategy } from '@/types'
 
+const MIN_SHOT_DURATION_SECONDS = 1
+const MAX_SHOT_DURATION_SECONDS = 45
+
 interface AgentProjectMeta {
   projectId?: number
   name: string
@@ -607,8 +610,9 @@ async function saveEdits() {
     notice.error(tr('自定义风格不能为空'))
     return
   }
-  if (!Number.isInteger(projectDraft.value.shotDurationMax) || projectDraft.value.shotDurationMax! < 1 || projectDraft.value.shotDurationMax! > 30) {
-    notice.error(tr('单分镜最长时长须为 1–30 秒'))
+  const shotDurationMax = projectDraft.value.shotDurationMax
+  if (shotDurationMax === undefined || !Number.isInteger(shotDurationMax) || shotDurationMax < MIN_SHOT_DURATION_SECONDS || shotDurationMax > MAX_SHOT_DURATION_SECONDS) {
+    notice.error(tr('单分镜最长时长须为 {p0}–{p1} 秒', {p0: MIN_SHOT_DURATION_SECONDS, p1: MAX_SHOT_DURATION_SECONDS}))
     return
   }
   const projectPatch = projectPatchFromDraft(projectDraft.value, initialProjectDraft.value)
@@ -910,8 +914,8 @@ onBeforeUnmount(() => {
             </div>
             <label class="shot-duration-control">
               <span class="production-control-label"><Timer :size="16" aria-hidden="true" />{{ tr('单分镜最长时长') }}</span>
-              <input type="range" min="1" max="30" step="1" :value="durationSeconds"
-                :style="{ '--filled': ((durationSeconds - 1) / 29 * 100) + '%' }"
+              <input type="range" :min="MIN_SHOT_DURATION_SECONDS" :max="MAX_SHOT_DURATION_SECONDS" step="1" :value="durationSeconds"
+                :style="{ '--filled': ((durationSeconds - MIN_SHOT_DURATION_SECONDS) / (MAX_SHOT_DURATION_SECONDS - MIN_SHOT_DURATION_SECONDS) * 100) + '%' }"
                 :aria-label="tr('单分镜最长时长')" :aria-valuetext="durationSeconds + 's'"
                 :aria-busy="savingDuration" :disabled="!canEdit || savingEdits || savingDuration"
                 @input="previewDuration" @change="commitDuration" />

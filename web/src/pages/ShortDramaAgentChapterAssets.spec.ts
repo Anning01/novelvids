@@ -485,35 +485,38 @@ it('keeps the storyboard switch off after a save failure', async () => {
 })
 
 it('edits the maximum shot duration without changing other project preferences', async () => {
-  vi.mocked(api.updateNovel).mockResolvedValue({code: 0, message: 'ok', data: {id: 9, shot_duration_max: 12} as Novel})
+  vi.mocked(api.updateNovel).mockResolvedValue({code: 0, message: 'ok', data: {id: 9, shot_duration_max: 45} as Novel})
   const wrapper = mount(ShortDramaAgentPage, {global: {plugins: [pinia], components: {AppButton}, stubs: {RouterLink: {template: '<a><slot /></a>'}}}})
   await flushPromises()
   expect(wrapper.get('.shot-duration-control output').text()).toContain('15s')
   await wrapper.findAll('button').find(b => b.text() === '编辑内容')!.trigger('click')
-  await wrapper.get('input[aria-label="单分镜最长时长"]').setValue(12)
+  await wrapper.get('input[aria-label="单分镜最长时长"]').setValue(45)
   await wrapper.findAll('button').find(b => b.text().includes('保存修改'))!.trigger('click')
   await flushPromises()
-  expect(api.updateNovel).toHaveBeenCalledWith(9, {shot_duration_max: 12})
+  expect(api.updateNovel).toHaveBeenCalledWith(9, {shot_duration_max: 45})
   wrapper.unmount()
 })
 
 
 it.each([true, false])('previews the duration during a drag and saves only on release (success=%s)', async success => {
   const save = vi.mocked(api.updateNovel)
-  if (success) save.mockResolvedValue({code: 0, message: 'ok', data: {id: 9, shot_duration_max: 22} as Novel})
+  if (success) save.mockResolvedValue({code: 0, message: 'ok', data: {id: 9, shot_duration_max: 45} as Novel})
   else save.mockRejectedValue(new Error('保存失败'))
   const wrapper = mount(ShortDramaAgentPage, {global: {plugins: [pinia], components: {AppButton}, stubs: {RouterLink: {template: '<a><slot /></a>'}}}})
   try {
     await flushPromises()
     const range = wrapper.get<HTMLInputElement>('input[type="range"][aria-label="单分镜最长时长"]')
-    range.element.value = '22'
+    expect(range.attributes('max')).toBe('45')
+    range.element.value = '45'
     await range.trigger('input')
-    expect(wrapper.get('output.duration-value').text()).toBe('22s')
+    expect(wrapper.get('output.duration-value').text()).toBe('45s')
+    expect(range.element.style.getPropertyValue('--filled')).toBe('100%')
+    expect(range.attributes('aria-valuetext')).toBe('45s')
     expect(save).not.toHaveBeenCalled()
     await range.trigger('change')
     await flushPromises()
-    expect(save).toHaveBeenCalledExactlyOnceWith(9, {shot_duration_max: 22})
-    expect(range.element.value).toBe(success ? '22' : '15')
+    expect(save).toHaveBeenCalledExactlyOnceWith(9, {shot_duration_max: 45})
+    expect(range.element.value).toBe(success ? '45' : '15')
     expect(range.element.disabled).toBe(false)
   } finally { wrapper.unmount() }
 })
