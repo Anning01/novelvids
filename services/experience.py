@@ -22,7 +22,7 @@ from schemas.novel import NovelCreate
 from schemas.creation_agent import AgentRunRequest
 from schemas.agent_workflow import ProductionIntent
 from services.creation_agent.skill_execution import require_agent
-from services.experience_quote import require_clip_funds
+from services.experience_quote import require_clip_funds, resolve_clip_references
 from services.image_generation.capabilities import validate_selection as image_selection
 from services.video.capabilities import capabilities_for_config, validate_selection as video_selection
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
@@ -127,15 +127,25 @@ async def create_clip(payload: ExperienceGenerateIn, ctx: AuthContext):
                     clarity = image_selection(image_config.image_model_type, clarity=resolution if payload.task_type == 'image' else None,
                         aspect_ratio=payload.aspect_ratio, output_format=payload.output_format if payload.task_type == 'image' else 'png',
                         generation_count=1, frame_count=payload.frame_count, frame_duration_ms=payload.frame_duration_ms).clarity
-                    ref_image_urls = [item.url for item in payload.reference_media if item.type == 'image']
+                    image_prompt = payload.prompt
+                    if payload.task_type == 'image':
+                        references = resolve_clip_references(payload)
+                        image_numbers = {item.url: index for index, item in enumerate(references, start=1)}
+                        image_prompt = render_named_references(payload.prompt, {
+                            item.mention_name: f'@{{参考图{image_numbers[item.url]}}}'
+                            for item in payload.reference_media if item.mention_name and item.url in image_numbers
+                        })
+                        reference_metadata = {'generation_reference_images': list(image_numbers)}
+                    else:
+                        reference_metadata = {'reference_images': [item.url for item in payload.reference_media if item.type == 'image']}
                     asset = await Asset.create(novel=project, asset_type=AssetTypeEnum.scene.value,
-                        canonical_name='画面参考', base_traits=payload.prompt, description=payload.prompt,
+                        canonical_name='画面参考', base_traits=image_prompt, description=payload.prompt,
                         is_global=False, source_chapters=[1],
                         metadata={
                             'aspect_ratio': payload.aspect_ratio,
                             'resolution': clarity,
                             'model_config_id': image_config.id,
-                            'reference_images': ref_image_urls,
+                            **reference_metadata,
                             'output_format': payload.output_format if payload.task_type == 'image' else 'png',
                             **({'frame_count': selected.frame_count, 'frame_duration_ms': selected.frame_duration_ms} if payload.output_format == 'gif' else {}),
                         })
@@ -195,10 +205,8 @@ async def _start_direct(session: dict, ctx: AuthContext, *, media_base_url: str)
         if task is None:
             await require_clip_funds(ExperienceGenerateIn.model_validate({key: session[key] for key in ExperienceGenerateIn.model_fields if key in session}), ctx)
             if session['task_type'] == 'image':
-                ref_images = [item['url'] for item in session.get('reference_media', []) if item.get('type') == 'image']
                 task = await asset_controller.reference(
                     session['asset_id'],
-                    reference_images=ref_images or None,
                     media_model_config_id=session['model_config_id'],
                     **owner,
                 )

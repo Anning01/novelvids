@@ -386,3 +386,54 @@ async def test_seedream_55_quote_uses_requested_size_and_channel_discount(config
     request = payload(image.id, task_type="image", mode="direct").model_copy(update={"resolution": "2K"})
     quote = await clip_quote(request, AuthContext())
     assert quote.allowed and quote.original_cost == Decimal(".23") and quote.estimated_cost == Decimal(".115")
+
+
+async def test_image_references_quote_and_submit_only_the_mentioned_images(client, configured):
+    _, image = configured
+    image.image_model_type = 'seedream_5_5'
+    image.api_protocol = 'novelvids'
+    image.pricing = {'type': 'image', 'billing_unit': 'pixel_tier', 'prices': {'low': 0.13, 'high_capped': 0.23},
+                     'input_image': {'first_free': 0, 'price_per_image': 0.05}}
+    await image.save()
+    body = {
+        'task_type': 'image', 'mode': 'direct', 'model_config_id': image.id,
+        'aspect_ratio': '16:9', 'resolution': '1.5K', 'reference_binding': 'mentions',
+        'reference_media': [
+            {'type': 'image', 'url': '/media/unused.png', 'mention_name': '图片1'},
+            {'type': 'image', 'url': '/media/used.png', 'mention_name': '图片2'},
+        ],
+    }
+
+    before = await Novel.all().count()
+    empty = await client.post('/api/experience/quote', json=body)
+    assert empty.json()['code'] == 0, empty.text
+    assert empty.json()['data']['allowed']
+    assert empty.json()['data']['estimated_cost'] == '0.130000'
+
+    idea = '保留 @{图片2} 的构图。'
+    quote = await client.post('/api/experience/quote', json={**body, 'prompt': '@{图片2}'})
+    assert quote.json()['code'] == 0, quote.text
+    assert quote.json()['data']['allowed']
+    assert quote.json()['data']['estimated_cost'] == '0.180000'
+    assert await Novel.all().count() == before
+
+    response = await client.post('/api/experience/generate', json={**body, 'request_id': str(uuid4()), 'prompt': idea})
+    assert response.json()['code'] == 0, response.text
+    session = response.json()['data']
+    assert session['prompt'] == idea
+    asset = await Asset.get(id=session['asset_id'])
+    assert asset.base_traits == '保留 @{参考图1} 的构图。'
+    task = await start_clip(session['project_id'], AuthContext())
+    assert task.request_params['reference_images'] == ['/media/used.png']
+
+
+@pytest.mark.parametrize('changes', [
+    {'mode': 'reference'},
+    {'reference_media': [{'type': 'video', 'url': '/media/clip.mp4'}]},
+])
+def test_image_request_rejects_video_only_inputs(changes):
+    from pydantic import ValidationError
+
+    request = payload(1, task_type='image', mode='direct').model_dump(mode='json')
+    with pytest.raises(ValidationError, match='仅用于视频片段'):
+        ExperienceGenerateIn.model_validate({**request, **changes})

@@ -27,7 +27,7 @@ class ExperienceGenerateIn(BaseModel):
             raise ValueError('GIF 格式仅用于图片创作')
         if self.output_format != 'gif' and (self.frame_count is not None or self.frame_duration_ms is not None):
             raise ValueError('帧数与帧间隔仅支持 GIF 格式')
-        if self.task_type == 'image' and (self.mode == 'reference' or self.reference_media):
+        if self.task_type == 'image' and (self.mode == 'reference' or any(item.type == 'video' for item in self.reference_media)):
             raise ValueError('参考图模式与参考视频素材仅用于视频片段')
         if self.reference_binding == 'mentions':
             names = [item.mention_name for item in self.reference_media]
