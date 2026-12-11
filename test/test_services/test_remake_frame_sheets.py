@@ -897,3 +897,39 @@ async def test_frame_sheet_batch_splits_into_single_shots_on_output_validation_t
     assert await AgentOperation.filter(
         task=task, key__startswith="model:remake:RemakeShot:", state="completed"
     ).count() == 2
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_remake_storyboard_prompts_and_schemas_decouple_story_from_asset_appearance(language: str):
+    """分镜提示词与 JSON Schema 必须严格禁止描写角色服装/帽子头饰/外貌，确保替换设定形象后不冲突。"""
+    from prompts.remake import short_storyboard_instruction, timeline_instruction
+    from schemas.remake_motion import shot_contracts
+
+    snapshot = SkillSnapshot.model_validate(snapshot_skills())
+    sys_text = instructions(snapshot, language, "remake", output_kind="frame_sheet_storyboard")
+    assert "设定与分镜严格分工" in sys_text
+    assert "严禁在分镜任何字段描写已登记角色的外貌、服装、帽子头巾" in sys_text
+
+    frame_inst = frame_sheet_storyboard_instruction(language, has_asr=True, has_previous_tail=True)
+    tl_inst = timeline_instruction(language, batch=False)
+    short_inst = short_storyboard_instruction(language)
+
+    if language == "zh":
+        assert "设定管外观长相" in frame_inst
+        assert "帽子/头巾" in frame_inst
+        assert "严禁列举任何角色的服装/头饰颜色" in frame_inst
+        assert "严禁描写人物穿什么衣服、戴什么帽子头巾" in tl_inst
+        assert "帽子头巾" in short_inst
+    else:
+        assert "STRICT APPEARANCE DECOUPLING" in frame_inst
+        assert "hats/headscarves/headwear" in frame_inst
+        assert "NEVER list character outfit/headwear colors" in frame_inst
+        assert "hats/headwear" in tl_inst
+        assert "hats/headwear" in short_inst
+
+    _, batch_cls = shot_contracts(
+        {"remake_context_version": 6, "remake_action_memory": "timeline", "remake_visible_references": True}
+    )
+    schema_text = json.dumps(batch_cls.model_json_schema(), ensure_ascii=False)
+    assert "帽子头巾" in schema_text
+    assert "严禁列举任何角色的服装" in schema_text

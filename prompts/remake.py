@@ -281,12 +281,16 @@ def parallel_identity_instruction(language):
 def short_storyboard_instruction(language):
     if language == 'zh':
         return ('同一条原片只附一次。按给定的半开时间区间和镜号逐一写齐，上一段只用来衔接，保留原片真实的重复。'
-                '每段各写一份可直接使用的简明提示词。每个描述字段用一句话写清可见事实，台词照录；动作、运镜和切换按段内时间描述。'
+                '每段各写一份可直接使用的简明提示词：只写故事调度、出镜时机、站位动作、表情眼神、机位运镜、对白与声音；'
+                '角色、场景、道具的外观完全由设定控制，正文中一律用 @资产名 指代，严禁描写人物衣着颜色款式、帽子头巾发型、外貌特征或写死场景/道具固有配色材质。'
+                '每个描述字段用一句话写清可见事实，台词照录；动作、运镜和切换按段内时间描述。'
                 '相同摄影风格写入 looks 一次，各镜按从 1 开始的序号引用，不同场景可用不同 look。'
                 '只输出协议字段，不复述整版提示词，不展开额外的内部镜头表。')
     return ('The attached video is the entire source. Cover every supplied numbered half-open interval exactly once. '
             'Use adjacent footage for continuity, preserving genuine repeats. Write concise, usable material for '
-            'each shot. Use a short sentence per descriptive field, transcribe actual speech, and place actions, camera moves and cuts in shot-local time. Put shared '
+            'each shot focusing strictly on story blocking, entry timing, actions, expressions, camera work, dialogue and sound; '
+            'asset appearance belongs strictly to asset definitions—refer to registered subjects by @AssetName only and never describe character clothing, hats/headwear, hair, facial features or hardcoded setting/prop colors/materials. '
+            'Use a short sentence per descriptive field, transcribe actual speech, and place actions, camera moves and cuts in shot-local time. Put shared '
             'photographic settings once in looks, referenced by a 1-based index. Return only the contract fields.')
 
 
@@ -372,7 +376,7 @@ def timeline_instruction(language, *, batch):
     if language == 'zh':
         source = ('整片只附一次。按给定区间和镜号依次写：写本镜时参考刚写完的上一镜内容，已经演完的动作从其结果接起。' if batch else
                   '最后一段是本镜原片；前一段及 confirmed_handoff 仅供你辨认本镜开场状态。')
-        return (source + '每条提示词都要能单独使用。所有可见字段直接写本镜的人物、画面、动作和声音；前情仅供分析，正文不复述上一镜，也不假设有尾帧参考图。'
+        return (source + '每条提示词都要能单独使用。角色、场景和道具的外观完全由资产设定控制（支持用户替换任意角色/场景/道具形象），分镜所有字段一律只用 @资产名 指代已登记主体，只写故事调度、何时入画、相对站位、肢体动作、表情眼神、机位运镜、台词与声音，严禁描写人物穿什么衣服、戴什么帽子头巾、发型袖口、肤色皱纹，也严禁在调色、环境或动作中写死原片服饰与建筑/道具的固有颜色材质；前情仅供分析，正文不复述上一镜，也不假设有尾帧参考图。'
                 '在 actions 中按发生顺序写最终画面，每条只填原片绝对秒数 start、end 和要保存的 text。'
                 '先看切点两边：谁持有什么、手停在哪里、物体还在移动还是已经停下。换角度、换景别或出现字幕时，'
                 '承接已经完成的部分，只写新的视角、剩余动作和新变化。比如手已经递到对方面前，反打时写手仍举着和对方的反应。'
@@ -381,7 +385,7 @@ def timeline_instruction(language, *, batch):
                 'asset_refs、dialogue、narration、last_visible_state 都是分镜字段，与 sound_design 同级。')
     source = ('Use the full source once. Write each numbered interval in order, using the immediately preceding generated shot as context. Start from the result of any completed action. '
               if batch else 'The last clip is the target. Use the preceding clip and any confirmed_handoff for its opening state. ')
-    return (source + 'Each prompt must stand alone. Write only what is visible and audible in this shot. Prior context is for analysis; never recap the preceding shot or assume a tail-frame reference image. '
+    return (source + 'Each prompt must stand alone. Appearance of characters, settings and props is controlled exclusively by asset definitions (so users can freely swap any asset); refer to registered subjects strictly by @AssetName across every field, describing only story blocking, entry timing, relative positions, actions, expressions, camera work, dialogue and sound while NEVER describing character clothing, hats/headwear, hair, sleeves, skin/wrinkles or hardcoding setting/prop colors and materials. Prior context is for analysis; never recap the preceding shot or assume a tail-frame reference image. '
             'Write each final action in order as absolute source seconds start, end and the text to save. '
             'At each edit observe possession, hand position and motion on both sides. After a reverse angle, framing change or '
             'caption, describe the held state, remaining motion and new details. If a hand is already extended, show the '
@@ -458,8 +462,13 @@ def frame_sheet_storyboard_instruction(
             media_order
             + "拼图每格左上角标有 `#格号 原片秒数 (+段内秒数)`，带 `CUT` 与左侧亮色竖条的格子表示该处发生镜内机位切换。"
             "按 intervals 的 sequence 逐一输出完整分镜，摄影与画风相同者写入 looks 一次并按 1 起始序号引用："
-            "1) 每条分镜必须能独立成片，visual_prose 只写本区间首格开场静态画面，last_visible_state 只写末格最终可见物理状态；"
-            "2) actions 按时间顺序写清可见动作变化与镜内切镜衔接，start/end 填原片绝对秒数，参考 visual_hints 的实测运镜与切点线索（与画面冲突时以画面为准，严禁脑补未发生的转身或大幅位移）；"
+            "【核心分工铁律：设定管外观长相，分镜只管故事、调度、表演、镜头与声音】："
+            "context.assets 中的外观信息仅供你在看原片拼图时辨认“画面里是谁、哪套变装形态、哪个场景、哪件道具”；一旦辨认出主体，分镜所有输出字段必须彻底剥离原片主体的固有外观（以便用户在设定中随时替换为全新人物、场景或道具）："
+            "• 在 visual_prose、actions、last_visible_state、description、sound_design 中，一律直接用 `@角色名`（或 `@角色名#形态名`）、`@道具名`、`@场景名` 指代，只写主体何时入画/出画、肢体与手部动作、与道具的交互或剧情状态变化（如剪断、拿起）、面部情绪神态与眼神视线，严禁描写任何角色的衣服颜色款式、帽子/头巾/发饰、发型、袖口材质、肤色皱纹/老年斑，也严禁给 `@道具名` 加原片固有颜色材质前缀；"
+            "• 在 looks（visual_style、grade_and_palette 等）中，只写摄影机成像质感、景深焦段、光比反差与画面整体冷暖影调倾向，严禁列举任何角色的服装/头饰颜色或原片特定衣料材质；"
+            "• 在 environment 与 spatial_relationships 中，用 `@场景名` 结合方位词交代光线明暗分区及各 `@角色名`、`@道具名` 的前后左右站位与朝向，不写死原片建筑的墙皮、瓦片、围栏等固定外观材质颜色；"
+            "1) 每条分镜必须能独立成片，visual_prose 只写本区间首格的构图景别、在场 `@资产名` 的初始姿态站位与光线焦点（不写外貌服饰），last_visible_state 只写末格的最终动作定格状态与表情视线（不写外貌服饰）；"
+            "2) actions 按时间顺序写清各 `@角色名` 的可见动作变化、表情反应与镜内切镜衔接，start/end 填原片绝对秒数，参考 visual_hints 的实测运镜与切点线索（与画面冲突时以画面为准，严禁脑补未发生的转身或大幅位移）；"
             "3) "
             + audio_rule
             + "结合 audio_cues 的音量与突发声响秒数及画面动作填写 sound_design.ambience 与带原片绝对秒数的 cues；"
@@ -480,7 +489,12 @@ def frame_sheet_storyboard_instruction(
         media_order
         + "Each tile badge shows `#tile source_seconds (+offset_seconds)`, and `CUT` with a left accent bar marks an internal camera cut. "
         "Cover every requested sequence in intervals once, placing shared photographic settings in looks (1-based index): "
-        "1) Each shot must stand alone: visual_prose describes only the opening tile's static frame, and last_visible_state describes only the closing tile's physical state; "
+        "[STRICT APPEARANCE DECOUPLING — Asset Definitions Own Appearance; Storyboards Own Story, Blocking, Camera & Sound]: "
+        "Appearance details in context.assets exist ONLY to recognize who/where/what appears on the tiles; because users freely replace characters, settings and props in asset settings, strip static source appearance out of every storyboard field: "
+        "• In visual_prose, actions, last_visible_state, description and sound_design, refer to registered subjects strictly by `@CharacterName` (or `@CharacterName#FormName`), `@PropName` and `@SceneName`, describing ONLY entry/exit timing, posture, limb/hand actions, prop interactions/story state changes, facial expressions and gaze—NEVER describe character clothing colors/styles, hats/headscarves/headwear, hairstyles, sleeve fabrics, skin tone/wrinkles/age spots, or add static color/material prefixes to `@PropName`; "
+        "• In looks (visual_style, grade_and_palette, etc.), describe only camera/film look, focal depth, lighting contrast and global highlight/midtone/shadow color temperature—NEVER list character outfit/headwear colors or garment fabrics; "
+        "• In environment and spatial_relationships, use `@SceneName` with directional blocking, light/shadow zones and relative positions/orientations of `@CharacterName` and `@PropName` without hardcoding source wall/roof/fence materials or colors; "
+        "1) Each shot must stand alone: visual_prose describes only the opening tile's framing, initial blocking/pose of `@AssetName` and focus/lighting (no appearance/costume traits), and last_visible_state describes only the closing tile's final pose, expression and gaze (no appearance/costume traits); "
         "2) Write ordered actions with absolute source start/end seconds, carrying state cleanly across internal cuts and using visual_hints as measured camera/motion cues (frames win on conflict; never invent unseen limb actions); "
         "3) "
         + audio_rule
