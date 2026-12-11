@@ -590,7 +590,10 @@ class RemakeDecompositionPipeline:
                     primary_asset_media = [lowres_whole]
                     fallback_asset_media = bundle.overview_paths
 
-                receipt_name = remake_asset_schema(execution.params).__name__
+                from schemas.remake_strict_assets import build_v6_remake_asset_schema
+
+                strict_asset_schema = build_v6_remake_asset_schema(snapshot, language)
+                receipt_name = strict_asset_schema.__name__
 
                 async def request_assets(segment):
                     return await gateway.analyze_one(
@@ -600,13 +603,22 @@ class RemakeDecompositionPipeline:
                         fallback_media_paths=fallback_asset_media,
                         prompt="",
                         schema_name="global_key_assets",
-                        response_schema=ASSET_SCHEMA,
+                        response_schema=strict_asset_schema.model_json_schema(),
                         include_segment_metadata=False,
                         context=asset_ctx,
                         **({"readmission_segment": segment} if segment else {}),
                     )
 
                 raw = await run_admitted(request_assets, model_config, execution.params, receipt_name)
+
+            if isinstance(raw, dict) and any(
+                isinstance(entry, dict) and ("design" in entry or "variants" in entry)
+                for grp in ("characters", "scenes", "objects")
+                for entry in (raw.get(grp) or [])
+            ):
+                from services.remake.delivered_output import delivered_assets
+
+                raw = delivered_assets(raw, snapshot, language, aspect_ratio)
 
             normalized = normalize_global_assets(raw, language, separate_conflicts=True)
             original_names = {

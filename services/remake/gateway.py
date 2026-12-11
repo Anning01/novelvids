@@ -285,8 +285,12 @@ class RemakeVideoAnalysisGateway:
                 "global_key_assets": RemakeAssets,
             }.get(schema_name, RemakeShot)
             if schema is RemakeAssets:
-                from schemas.agent_workflow import remake_asset_schema
-                schema = remake_asset_schema(getattr(execution, "params", {}))
+                if params.get("remake_context_version", 0) >= 6:
+                    from schemas.remake_strict_assets import build_v6_remake_asset_schema
+                    schema = build_v6_remake_asset_schema(execution.snapshot, execution.language)
+                else:
+                    from schemas.agent_workflow import remake_asset_schema
+                    schema = remake_asset_schema(params)
 
             async def source_media(media_path):
                 mime = self._media_mime(media_path)

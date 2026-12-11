@@ -266,32 +266,47 @@ def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_se
     assert ("核心生成指令" in slim) or ("Primary generation instruction" in slim)
 
     from schemas.agent_workflow import RemakeTimedAssets
+    from schemas.remake_strict_assets import build_v6_remake_asset_schema
 
-    person_contract = json.loads(snapshot.read("asset_contract"))[language]["person"]["task"]
+    contracts = json.loads(snapshot.read("asset_contract"))[language]
+    person_contract = contracts["person"]["task"]
+    item_contract = contracts["item"]
+    assert item_contract["suffix"] == ""
+    assert "三视图" not in item_contract["task"] and "three-view" not in item_contract["task"]
     assets_schema_text = json.dumps(RemakeTimedAssets.model_json_schema(), ensure_ascii=False)
     assert "双手空手" in assets_schema_text and "白底静置独立道具" in assets_schema_text
+
+    strict_v6 = build_v6_remake_asset_schema(snapshot, language)
+    assert strict_v6.__name__ == "RemakeTimedAssets"
+    v6_schema = strict_v6.model_json_schema()
+    v6_schema_text = json.dumps(v6_schema, ensure_ascii=False)
+    for field_name in contracts["person"]["fields"]:
+        assert field_name in v6_schema_text
+    for field_name in contracts["item"]["fields"]:
+        assert field_name in v6_schema_text
+    assert "variants" in v6_schema_text and "design" in v6_schema_text
 
     assets_prompt_asr = frame_sheet_assets_instruction(language, has_asr=True)
     assets_prompt_no_asr = frame_sheet_assets_instruction(language, has_asr=False)
     assert "overview_timeline" in assets_prompt_asr
     assert "asset_contract" in assets_prompt_asr and "asset_contract" in assets_prompt_no_asr
     if language == "zh":
-        assert "双手空手自然下垂，不持握任何武器" in person_contract
+        assert "双手空手自然放松下垂" in person_contract
         assert "严禁出现任何人物、手部" in assets_prompt_asr
-        assert "无人、无动物、无独立道具的空场景底图" in assets_prompt_asr
+        assert "静态空场景" in assets_prompt_asr
         assert "所有手持道具必须拆分到 objects 单独建卡" in assets_prompt_asr
-        assert "角色名#服装形态名" in assets_prompt_asr
-        assert "严禁用 `#` 追加" in assets_prompt_asr
+        assert "variants 数组" in assets_prompt_asr
+        assert "14 项必填 visual_fields" in assets_prompt_asr
         assert "visual_description 只写无人空环境或独立器物静态外观" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True
         )
     else:
-        assert "both hands empty and naturally relaxed, without holding any weapons" in person_contract
-        assert "strictly exclude any people, hands" in assets_prompt_asr
-        assert "unoccupied empty environment plate without people, animals, or standalone props" in assets_prompt_asr
+        assert "both hands empty and naturally relaxed at the sides" in person_contract
+        assert "strictly exclude" not in assets_prompt_asr or "strictly excluding people, hands" in assets_prompt_asr
+        assert "unoccupied empty environment plate without people, animals, standalone props" in assets_prompt_asr
         assert "extract every handheld object into objects" in assets_prompt_asr
-        assert "Name#OutfitForm" in assets_prompt_asr
-        assert "never append plot roles" in assets_prompt_asr
+        assert "variants" in assets_prompt_asr
+        assert "14 required person visual_fields" in assets_prompt_asr
         assert "standalone static object appearance" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True
         )
@@ -656,3 +671,135 @@ async def test_single_episode_promotes_lone_form_without_duplicate_variant_while
         registered_ids=True,
     )
     assert resolved_shots[0]["asset_refs"][0]["asset_name"] == "红衣女子"
+
+
+@pytest.mark.asyncio
+async def test_v6_strict_assets_separate_summary_from_prompt_populate_14_fields_and_create_four_costume_versions():
+    from models.asset_variant import AssetVariant
+    from services.remake.delivered_output import delivered_assets
+    from services.remake.prompt_render import normalize_global_assets
+    from services.remake.single_wave import bind_shot_references
+
+    snapshot = SkillSnapshot.model_validate(snapshot_skills())
+    contracts = json.loads(snapshot.read("asset_contract"))["zh"]
+    person_fields_14 = {name: f"{name}具体设定" for name in contracts["person"]["fields"]}
+    person_fields_14["性别"] = "男性"
+    person_fields_14["年龄"] = "约22岁青年"
+    prop_fields_8 = {name: f"{name}静物细节" for name in contracts["item"]["fields"]}
+
+    raw_reply = {
+        "characters": [
+            {
+                "name": "男主",
+                "label": "人物",
+                "description": "经历多次死亡轮回的青年男主。",
+                "design": "高品质写实3D国漫风格，22岁东亚青年男子，清秀俊朗，剑眉星目，身穿棕色粗麻交领短袍与黑布鞋，双手自然下垂。",
+                "visual_fields": {**person_fields_14, "上身着装": "棕色粗麻交领短袍"},
+                "appearances": [{"start_seconds": 0.0, "end_seconds": 3.7}],
+                "variants": [
+                    {
+                        "name": "樵夫形态",
+                        "description": "茅屋院内劈柴时的樵夫装束。",
+                        "change_reason": "3.7s切入农家院换穿灰蓝短襦与围裙",
+                        "design": "高品质写实3D国漫风格，与男主完全相同的22岁清秀五官与体态，戴浅褐软布帽，穿灰蓝短襦与深灰围裙。",
+                        "visual_fields": {**person_fields_14, "上身着装": "灰蓝短襦配深灰围裙"},
+                        "appearances": [{"start_seconds": 3.7, "end_seconds": 13.4}],
+                    },
+                    {
+                        "name": "白衣书生形态",
+                        "description": "第三轮回的白衣书生装束。",
+                        "change_reason": "29.0s轮回换穿月白宽袖长袍",
+                        "design": "高品质写实3D国漫风格，与男主完全相同的五官体态，黑发半束白发带，穿月白宽袖长袍。",
+                        "visual_fields": {**person_fields_14, "上身着装": "月白宽袖长袍"},
+                        "appearances": [{"start_seconds": 29.0, "end_seconds": 39.3}],
+                    },
+                    {
+                        "name": "浅黄衣形态",
+                        "description": "末轮竹林庭院的浅黄衣装束。",
+                        "change_reason": "49.1s竹林段落换穿米浅黄长袍",
+                        "design": "高品质写实3D国漫风格，与男主完全相同的五官体态，穿米浅黄色交领长袍配白靴。",
+                        "visual_fields": {**person_fields_14, "上身着装": "米浅黄色交领长袍"},
+                        "appearances": [{"start_seconds": 49.1, "end_seconds": 58.8}],
+                    },
+                ],
+            }
+        ],
+        "scenes": [
+            {
+                "name": "雪山雪地",
+                "description": "男主轮回起点的严寒高山雪谷。",
+                "design": "高品质写实3D国漫风格，户外高山雪谷空景，近景为覆雪深色粗粝岩石与厚实积雪地面，中景为缓坡雪道，远景层叠陡峭青灰雪峰，冷调蓝白日光侧照。",
+                "appearances": [{"start_seconds": 0.0, "end_seconds": 3.7}],
+            }
+        ],
+        "objects": [
+            {
+                "name": "手枪",
+                "description": "第一轮回对峙时出现的现代半自动手枪。",
+                "design": "高品质写实3D国漫材质精度，单把哑光黑色紧凑型现代半自动手枪，金属套筒棱角分明，握把带细密防滑菱形纹路。",
+                "visual_fields": prop_fields_8,
+                "appearances": [{"start_seconds": 12.9, "end_seconds": 13.4}],
+            }
+        ],
+    }
+
+    novel = await Novel.create(name="短剧标准对齐验证", workflow_kind="remake", aspect_ratio="9:16")
+    chapter = await Chapter.create(novel=novel, number=1, name="第1集", content="")
+    source = await RemakeSource.create(
+        novel=novel,
+        chapter=chapter,
+        episode_number=1,
+        source_kind="upload",
+        storage_provider="local",
+        object_key="remake/sources/strict_v6.mp4",
+        original_filename="strict_v6.mp4",
+        mime_type="video/mp4",
+        size_bytes=96,
+        duration_seconds=58.8,
+        width=720,
+        height=1280,
+        container_format="mp4",
+        checksum="d" * 64,
+    )
+
+    rendered = delivered_assets(raw_reply, snapshot, "zh", "9:16")
+    normalized = normalize_global_assets(rendered, "zh", separate_conflicts=True)
+    bound = await remake_result_persistence.bind_assets(source, normalized, [])
+
+    hero = await Asset.get(novel_id=novel.id, canonical_name="男主")
+    # 1) 简介框与生图提示词彻底分离，14 个角色维度与性别/年龄元数据完整写入
+    assert hero.description == "经历多次死亡轮回的青年男主。"
+    assert "任务：完成角色的上半身正面平视特写" in hero.base_traits
+    for field_name in contracts["person"]["fields"]:
+        assert f"**{field_name}**：" in hero.base_traits
+    assert hero.metadata["gender"] == "男"
+    assert hero.metadata["age_group"] == "青年"
+
+    # 2) 4 种服装造型自动生成：1 个主形象 + 3 个变装衍生形态 = 4 个独立版本
+    variants = await AssetVariant.filter(asset_id=hero.id).order_by("id")
+    assert [v.name for v in variants] == ["樵夫形态", "白衣书生形态", "浅黄衣形态"]
+    assert variants[0].description == "茅屋院内劈柴时的樵夫装束。"
+    assert "灰蓝短襦配深灰围裙" in variants[0].base_traits
+    assert variants[0].metadata["gender"] == "男" and variants[0].metadata["age_group"] == "青年"
+    assert "3.7s" in variants[0].metadata["change_reason"]
+
+    # 3) 道具与场景：简介与生图提示词分离，道具无“三视图/四视图/仅保留剧本”废话，场景无杂乱键值标签
+    pistol = await Asset.get(novel_id=novel.id, canonical_name="手枪")
+    assert pistol.description == "第一轮回对峙时出现的现代半自动手枪。"
+    assert "单一视角居中完整展示一件道具" in pistol.base_traits
+    assert "三视图" not in pistol.base_traits and "仅保留剧本" not in pistol.base_traits
+    for field_name in contracts["item"]["fields"]:
+        assert f"**{field_name}**：" in pistol.base_traits
+
+    snow_scene = await Asset.get(novel_id=novel.id, canonical_name="雪山雪地")
+    assert snow_scene.description == "男主轮回起点的严寒高山雪谷。"
+    assert "近景为覆雪深色粗粝岩石" in snow_scene.base_traits
+    assert "**" not in snow_scene.base_traits
+
+    # 4) 按时间轴自动将第 3 轮回镜头 [30.0s, 38.0s] 绑定到「男主#白衣书生形态」
+    bound_shots = bind_shot_references(
+        [{"asset_refs": [], "source_interval": {"start_seconds": 30.0, "end_seconds": 38.0}}],
+        bound,
+        registered_ids=True,
+    )
+    assert any(ref["asset_name"] == "男主#白衣书生形态" for ref in bound_shots[0]["asset_refs"])

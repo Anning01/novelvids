@@ -402,32 +402,36 @@ def registered_catalog_instruction(language):
 def frame_sheet_assets_instruction(language: str, *, has_asr: bool) -> str:
     if language == "zh":
         audio_rule = (
-            "context.audio_transcript 是全集语音识别台词，仅供辅助核对角色称呼与身份，不把仅在台词提及而未出镜的对象列为资产，也不把台词自称写进 visual_fields。"
+            "context.audio_transcript 是全集语音识别台词，仅供辅助核对角色称呼与身份，不把仅在台词提及而未出镜的对象列为资产。"
             if has_asr
             else "本次未附音轨转录，仅依据拼图可见画面与可读字幕确认资产身份，不编造未出镜对象。"
         )
         return (
             "所附图片是按时间顺序去重的全集代表帧网格拼图，每格左上角标有格号与原片秒数，context.overview_timeline 列出了各格出镜时间区间。"
-            "请提取全集实际出镜的人物/群像/动物（characters）、场景（scenes）与关键道具（objects），结合 overview_timeline 填写 appearances 起止秒数。"
-            "核心铁律：角色、场景、道具三类资产必须在视觉上彻底正交拆离——description 与 visual_fields 会直接拼成各自独立的参考图生图提示词，必须从定格帧中剥离跨类元素与剧情动作，并按 asset_contract 的标准字段名填写 visual_fields（禁自创“剧情身份”“持握方式”“特效”等字段）："
-            "1) 道具（objects）只写器物在白底静置下的品类尺寸、外形比例、材质配色与结构特征，即使原片中正被手持或击发，也严禁出现任何人物、手部、握持/瞄准/投递动作、枪口火光硝烟或环境背景；"
-            "2) 场景（scenes）一律按无人、无动物、无独立道具的空场景底图描述空间建筑、地形、固定陈设方位与稳定光影，严禁写入人物/动物、角色站位构图（如门框站人、过肩镜头）、打斗事件、爆炸烟雾或可移动道具；"
-            "3) 人物/动物/群像（characters）一律按双手空手自然下垂的静态站立参考图描述稳定面容发型、体态与穿戴在身上的单一一套装束：全片只有一套服装的角色直接填纯角色名（严禁用 `#` 追加“某某化身”“反派”等剧情身份或别名）；仅当同一角色在片中确实出现 2 套及以上不同服装外观时，第 1 套主造型填纯角色名、第 2 套起按“角色名#服装形态名”拆为独立条目（严禁把多套服装并列塞进同一条目）；严禁在角色中写入任何手持或携带的武器、枪械、工具、包袋、食物等独立道具（所有手持道具必须拆分到 objects 单独建卡，避免角色图生成的手持物与独立道具参考图不一致），也严禁写入射击/劈柴/跌倒等动作、火光烟雾或所在场景。"
+            "请按「短剧制作」的高精度资产标准提取全集实际出镜的人物/群像/动物（characters）、场景（scenes）与关键道具（objects），结合 overview_timeline 填写 appearances 起止秒数。"
+            "字段分工与统一画风：description 只写 1~2 句简短剧情定位说明（供界面简介栏展示）；design 与 visual_fields 则是直接送入生图模型的正向视觉提示词（若 project.image_style 非空则完整融入其渲染画风词，若为空则从原片画面归纳全片统一的精细渲染画风——如高品质写实3D国风CG建模、真人实拍电影摄影或2D动画的骨相比例、皮肤毛发着色、布料金属PBR材质与光影精度，并一致写入每份 design 中；只正向描述我们想要生成的画面，不要复述“不自动生成三视图/仅保留剧本文字”等规则口号）。"
+            "三类资产必须视觉正交拆离并严格填齐 response_schema 必填项："
+            "1) 人物/动物/群像（characters）：单人/动物必须完整填齐 asset_contract 的 14 项必填 visual_fields（时代基底、国家/朝代、人种、类型基底、脸型、发型、耳饰、身材、头身比、上身着装、下身着装、鞋子、性别、年龄；群像填齐 15 项），design 详写年龄骨相、眉眼鼻唇、肤色肌理、发型发丝、体态比例与服装材质剪裁磨损；角色一律自然站立、双手空手自然放松下垂，严禁包含任何手持或携带的武器、工具、食物、包袋等独立道具（所有手持道具必须拆分到 objects 单独建卡）；"
+            "【多套造型自动拆变装 variants】：name 只填纯角色名（严禁带 `#` 或附加“某某化身”备注）；若角色全片仅 1 套服装，variants 必须填 `[]`；若同一角色在片中出现 N 套不同服装造型（例如 4 种装束形态），主条目的 design 与 visual_fields 只写第 1 套主形象服装，其余 N-1 套服装必须逐一拆入该角色的 variants 数组（共形成 1 个主形象 + N-1 个变装版本，严禁把多套服装写进同一段 design！每个 variant 保持与主形象完全一致的脸型五官、骨相肤色、身高体型与年龄，完整填写该套变装的 design、14 项 visual_fields、change_reason 与对应的 appearances）；"
+            "2) 场景（scenes）：对齐短剧制作空场景标准，在 design 中写成连贯丰满的环境空间段落（无 visual_fields 标签）：融合项目渲染画风，交代时代地域建筑风格、室内/室外空间尺度与主轴纵深，按近景、中景、远景分层写清地形、建筑结构与固定陈设的前后左右具体方位、距离比例、数量与连接关系（确保空间拓扑可重建），写清材质配色、表面肌理、稳定光源方向色温与氛围；全程只写无人、无动物、无独立道具、无爆炸烟雾的静态空场景；"
+            "3) 道具（objects）：只正向描述单件道具在浅灰白无缝背景下的静物外观，在 design 与 8 项必填 visual_fields 中写清品类数量、立体轮廓与尺寸比例、材质配色、部件结构连接、表面质感磨损及本体固有识别特征；严禁出现任何人物、手部、握持/瞄准/投递动作、火光硝烟或剧情环境。"
             + audio_rule
         )
     audio_rule = (
-        "context.audio_transcript provides time-aligned ASR dialogue only to help confirm character names and identities; never list subjects only mentioned in speech, and never put plot/dialogue claims into visual_fields."
+        "context.audio_transcript provides time-aligned ASR dialogue only to help confirm character names and identities; never list subjects only mentioned in speech."
         if has_asr
         else "No audio transcript is attached; identify subjects strictly from visible tiles and readable captions without inventing unseen assets."
     )
     return (
         "The attached images are deduplicated whole-episode representative frame contact sheets in chronological order. "
         "Each tile's top-left badge shows its tile number and source second, paired with context.overview_timeline intervals. "
-        "Extract every actually visible character/group/animal (characters), setting (scenes) and key prop (objects), and populate appearances using the observed source-time intervals. "
-        "CRITICAL ORTHOGONAL SEPARATION RULE: characters, scenes, and objects are rendered directly into separate standalone reference image prompts—strip away cross-category elements and plot actions from the freeze-frames, using asset_contract field names in visual_fields (never invent fields like plot role, grip style, or VFX): "
-        "1) Props (objects): describe only the standalone object's category, dimensions, proportions, materials, colors, structure and surface on a plain studio background; even if seen held or firing in the frame, strictly exclude any people, hands, holding/aiming/using actions, muzzle flash/smoke or story environments; "
-        "2) Settings (scenes): describe only an unoccupied empty environment plate without people, animals, or standalone props (architecture, terrain, fixed furnishings and stable lighting), strictly excluding character framing/over-the-shoulder staging, explosions/smoke or movable props; "
-        "3) Characters/animals/groups (characters): describe only stable facial features, hair, build and ONE single worn outfit in an empty-handed neutral standing pose: if a character wears only one outfit in the episode, use the plain character name without '#' (never append plot roles, incarnations, or aliases after '#'); only when the same character visibly wears 2 or more distinct outfits, use the plain character name for the primary outfit and split additional outfits as 'Name#OutfitForm' entries (never list multiple outfits in one entry); NEVER include any handheld or carried weapons, firearms, tools, bags, food or standalone props in a character entry (extract every handheld object into objects so the character reference image never conflicts with the standalone prop reference image), and exclude shooting/chopping/falling actions, smoke/flash VFX or scene backgrounds. "
+        "Extract every actually visible character/group/animal (characters), setting (scenes) and key prop (objects) to short-drama production standards, populating appearances with source-time intervals. "
+        "Field separation & unified style: description holds only a 1-2 sentence plot/role summary for UI display; design and visual_fields are positive image-generation prompts (incorporate project.image_style in full if set, or infer one unified fine-grained rendering style—3D CG modeling, live-action cinematography, or 2D animation with skin/fabric/PBR material and lighting fidelity—across every design; write positive visual requirements only without repeating meta- disclaimers about multi-view collages or screenplay rules). "
+        "CRITICAL ORTHOGONAL SEPARATION & STRICT FIELDS: "
+        "1) Characters/animals/groups (characters): fill all 14 required person visual_fields from asset_contract (or all 15 for group), detailing facial structure, eyes/nose/lips, skin, hair, build, proportions and outfit fabric/cut/wear in design; pose in a neutral standing posture with both hands empty and naturally relaxed, NEVER including handheld weapons, tools, food, bags or standalone props (extract every handheld object into objects); "
+        "[Multi-outfit variants]: name must be a plain character name without '#' or plot incarnation suffixes; if the character wears only 1 outfit, set variants to []; if the same character visibly wears N distinct outfits across the episode (e.g. 4 outfits), put ONLY the 1st primary outfit in the main entry and split the remaining N-1 outfits into variants (forming N distinct outfit versions—never combine multiple outfits in one design! Each variant preserves identical face, bone structure, skin, build and age while updating hairstyle/headwear, clothing, 14 visual_fields, change_reason and appearances); "
+        "2) Settings (scenes): write rich continuous spatial-topology prose in design (no visual_fields tags): include rendering style, era/architectural style, scale and main axis, foreground/midground/background layout with explicit left/right/front/back positions, proportions and counts of fixed furnishings, materials/colors/textures, and stable light direction/atmosphere for an unoccupied empty environment plate without people, animals, standalone props or explosion/smoke VFX; "
+        "3) Props (objects): write positive standalone single-object studio descriptions in design and all 8 required visual_fields (identity/count, shape/dimensions, materials/colors, structure/connections, surface condition, identifying features/text, viewing angle, neutral studio composition), strictly excluding people, hands, holding/aiming/using actions, muzzle flash/smoke or story environments. "
         + audio_rule
     )
 

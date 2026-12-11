@@ -38,7 +38,8 @@ def _deduplicate_assets(
         if "label" in cleaned:
             cleaned["label"] = {"person": "人物", "animal": "动物", "group": "群像"}.get(cleaned["label"], cleaned["label"])
         if separate_conflicts:
-            signature = (key, cleaned.get("label"), str(cleaned.get("description", "")).strip())
+            visual_sig = str(cleaned.get("base_traits") or cleaned.get("description", "")).strip()
+            signature = (key, cleaned.get("label"), visual_sig)
             if signature in identities:
                 original = identities[signature]
                 if cleaned.get("appearances"):
@@ -60,9 +61,9 @@ def _deduplicate_assets(
                     number += 1
                 cleaned.update(name=distinct, identity_review=True)
         existing = unique.get(key)
-        if existing is None or len(str(cleaned.get("description", ""))) > len(
-            str(existing.get("description", ""))
-        ):
+        candidate_len = len(str(cleaned.get("base_traits") or cleaned.get("description", "")))
+        existing_len = len(str(existing.get("base_traits") or existing.get("description", ""))) if existing else -1
+        if existing is None or candidate_len > existing_len:
             unique[key] = cleaned
 
     result: list[dict[str, Any]] = []
@@ -93,10 +94,11 @@ def compact_catalog(assets: dict[str, Any], *, snapshot=None, language='zh') -> 
             kind = 'group' if asset_type == 'character' and item.get('label') == '群像' else {
                 'character':'person','scene':'scene','object':'item'}[asset_type]
             specification = contracts.get(kind)
-            description = _asset_visual_content(item.get('description'))
+            visual_source = item.get('base_traits') or item.get('description')
+            description = _asset_visual_content(visual_source)
             if specification:
                 heading = specification['heading']
-                text = str(item.get('description') or '')
+                text = str(visual_source or '')
                 description = text.split(heading,1)[1].strip() if heading in text else text.strip()
                 description = description.removesuffix(specification.get('suffix','')).strip()
             result.append(
