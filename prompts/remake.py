@@ -402,26 +402,32 @@ def registered_catalog_instruction(language):
 def frame_sheet_assets_instruction(language: str, *, has_asr: bool) -> str:
     if language == "zh":
         audio_rule = (
-            "context.audio_transcript 是全集语音识别得到的带时间码台词，仅供辅助确认角色称呼与身份关系，不把仅在台词中被提及而未出镜的对象列为视觉资产。"
+            "context.audio_transcript 是全集语音识别台词，仅供辅助核对角色称呼与身份，不把仅在台词提及而未出镜的对象列为资产，也不把台词自称写进 visual_fields。"
             if has_asr
             else "本次未附音轨转录，仅依据拼图可见画面与可读字幕确认资产身份，不编造未出镜对象。"
         )
         return (
-            "所附图片是按时间顺序抽取并去重的全集代表帧网格拼图，每格左上角标有格号与原片秒数，context.overview_timeline 列出了各格对应的实际出镜时间区间。"
-            "请据此提取全集实际出镜的人物/群像/动物（characters）、场景（scenes）与关键道具（objects），填写具体稳定视觉设定与 visual_fields，"
-            "并结合格号秒数与 overview_timeline 填写 appearances 起止秒数。"
+            "所附图片是按时间顺序去重的全集代表帧网格拼图，每格左上角标有格号与原片秒数，context.overview_timeline 列出了各格出镜时间区间。"
+            "请提取全集实际出镜的人物/群像/动物（characters）、场景（scenes）与关键道具（objects），结合 overview_timeline 填写 appearances 起止秒数。"
+            "注意 description 与 visual_fields 会直接拼成独立资产参考图生图提示词，必须从定格帧中剥离剧情动作、还原静态本体，并按 asset_contract 的标准字段名填写 visual_fields（禁自创“剧情身份”“持握方式”“特效”等字段）："
+            "1) 道具（objects）只写器物在白底静置下的品类尺寸、外形比例、材质配色与结构特征，即使原片中正被手持或击发，也严禁出现任何人物、手部、握持/投递动作、枪口火光硝烟或环境背景；"
+            "2) 场景（scenes）一律按无人空场景底图描述空间建筑、地形、固定陈设方位与稳定光影，严禁写入人物/动物、角色站位构图（如门框站人、过肩镜头）、打斗事件、爆炸烟雾或可移动道具；"
+            "3) 人物/动物/群像（characters）只写常态站立参考图所需的稳定面容发型、体态与单一一套装束（同一角色若有明显换装，主条目只写主装束，换装用“角色名#形态名”拆为独立条目，严禁把多套服装并列写进同一条目），严禁写入手持临时武器道具、射击/劈柴/跌倒等剧情动作或所在场景。"
             + audio_rule
         )
     audio_rule = (
-        "context.audio_transcript provides time-aligned ASR dialogue lines across the episode to help confirm character names and roles; never list subjects that are only mentioned without appearing on screen."
+        "context.audio_transcript provides time-aligned ASR dialogue only to help confirm character names and identities; never list subjects only mentioned in speech, and never put plot/dialogue claims into visual_fields."
         if has_asr
         else "No audio transcript is attached; identify subjects strictly from visible tiles and readable captions without inventing unseen assets."
     )
     return (
         "The attached images are deduplicated whole-episode representative frame contact sheets in chronological order. "
-        "Each tile's top-left badge shows its tile number and exact source second, paired with context.overview_timeline intervals. "
-        "Extract every actually visible character/group/animal (characters), setting (scenes) and key prop (objects), fill concrete visual design prose and visual_fields, "
-        "and populate appearances using the observed source-time intervals. "
+        "Each tile's top-left badge shows its tile number and source second, paired with context.overview_timeline intervals. "
+        "Extract every actually visible character/group/animal (characters), setting (scenes) and key prop (objects), and populate appearances using the observed source-time intervals. "
+        "CRITICAL: description and visual_fields are rendered directly into standalone studio/plate reference image generation prompts—strip away transient plot actions from the freeze-frames to describe only the static subject itself, using asset_contract field names in visual_fields (never invent fields like plot role, grip style, or VFX): "
+        "1) Props (objects): describe only the standalone object's category, dimensions, proportions, materials, colors, structure and surface on a plain studio background; even if seen held or firing in the frame, strictly exclude any people, hands, holding/using actions, muzzle flash/smoke or story environments; "
+        "2) Settings (scenes): describe only an unoccupied empty environment plate (architecture, terrain, fixed furnishings and stable lighting), strictly excluding people, animals, character framing/over-the-shoulder staging, explosions/smoke or movable props; "
+        "3) Characters/animals/groups (characters): describe only stable facial features, hair, build and ONE single outfit for a neutral standing turnaround (if a character changes outfits across the episode, put one primary outfit per entry and split additional outfits as separate 'Name#Form' entries instead of listing multiple outfits in one entry), strictly excluding held weapons/props, shooting/chopping/falling actions or scene backgrounds. "
         + audio_rule
     )
 
@@ -453,7 +459,7 @@ def frame_sheet_storyboard_instruction(
             "3) "
             + audio_rule
             + "结合 audio_cues 的音量与突发声响秒数及画面动作填写 sound_design.ambience 与带原片绝对秒数的 cues；"
-            "4) 优先使用 assets 已登记的 id、name、type 填写 asset_refs（新可见场景或道具亦如实补充），所有分镜字段与 sound_design 同级。"
+            "4) 优先使用 assets 已登记的 id、name、type 填写 asset_refs；若补充未登记的新可见场景或道具，其 visual_description 只写无人空环境或独立器物静态外观（严禁包含人物、手部、握持动作或瞬时火光烟雾）；所有分镜字段与 sound_design 同级。"
         )
     media_order = (
         "The first attached single-frame image is the preceding shot's closing frame (for continuity inspection only; never recap it or assume a reference tail frame in prose); each subsequent contact sheet corresponds 1-to-1 in order to an interval in intervals. "
@@ -475,5 +481,5 @@ def frame_sheet_storyboard_instruction(
         "3) "
         + audio_rule
         + "Use audio_cues (sound presence, dB and transient timestamps) together with visible physical events to populate sound_design.ambience and timed cues in absolute source seconds; "
-        "4) Prefer registered assets catalog id, name and type in asset_refs (adding newly visible settings or props if absent), keeping asset_refs, dialogue, narration and last_visible_state as sibling shot fields alongside sound_design."
+        "4) Prefer registered assets catalog id, name and type in asset_refs; when adding a newly visible setting or prop, its visual_description must describe only the unoccupied environment or standalone static object appearance (never people, hands, holding actions or transient muzzle flash/smoke); keep asset_refs, dialogue, narration and last_visible_state as sibling shot fields alongside sound_design."
     )

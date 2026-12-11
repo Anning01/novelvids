@@ -265,7 +265,24 @@ def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_se
     assert snapshot.read("speech_pacing") in slim
     assert ("核心生成指令" in slim) or ("Primary generation instruction" in slim)
 
-    assert "overview_timeline" in frame_sheet_assets_instruction(language, has_asr=True)
+    assets_prompt_asr = frame_sheet_assets_instruction(language, has_asr=True)
+    assets_prompt_no_asr = frame_sheet_assets_instruction(language, has_asr=False)
+    assert "overview_timeline" in assets_prompt_asr
+    assert "asset_contract" in assets_prompt_asr and "asset_contract" in assets_prompt_no_asr
+    if language == "zh":
+        assert "严禁出现任何人物、手部" in assets_prompt_asr
+        assert "无人空场景底图" in assets_prompt_asr
+        assert "角色名#形态名" in assets_prompt_asr
+        assert "visual_description 只写无人空环境或独立器物静态外观" in frame_sheet_storyboard_instruction(
+            language, has_asr=True, has_previous_tail=True
+        )
+    else:
+        assert "strictly exclude any people, hands" in assets_prompt_asr
+        assert "unoccupied empty environment plate" in assets_prompt_asr
+        assert "Name#Form" in assets_prompt_asr
+        assert "standalone static object appearance" in frame_sheet_storyboard_instruction(
+            language, has_asr=True, has_previous_tail=True
+        )
     assert "CUT" in frame_sheet_storyboard_instruction(language, has_asr=True, has_previous_tail=True)
     assert "CUT" in frame_sheet_storyboard_instruction(language, has_asr=False, has_previous_tail=False)
 
