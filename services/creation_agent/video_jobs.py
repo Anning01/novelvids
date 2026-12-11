@@ -25,7 +25,6 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
     scene = await Scene.get_or_none(id=req.scene_id).prefetch_related("chapter")
     if scene is None:
         raise HTTPException(404, localized_message("分镜不存在"))
-    await ensure_solvent(team_id, user_id)
     auto_snapshot = None
     if req.auto_enhancement:
         from services.video_enhancement.automatic import enhancement_snapshot
@@ -57,6 +56,18 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         raise HTTPException(
             400, localized_message("首尾帧模式需要两张关键帧且不能使用参考素材")
         )
+    # 提交即预检：按本次请求的预估成本校验「余额 − 在途」，参数校验之后再做，
+    # 这样用户点下去就能知道余额够不够，不必等任务执行到一半才失败。
+    # 真正的额度占用仍在 begin_platform_call 里落 pending 记录。
+    from services.billing.platform import estimate_platform_cost
+
+    media = list(req.reference_media or [])
+    await ensure_solvent(team_id, user_id, reserve=estimate_platform_cost(config, "video", {
+        "duration": selection.duration,
+        "resolution": selection.resolution,
+        "input_image_count": len(media),
+        "has_video_reference": any(str(getattr(item, "type", "")) == "video" for item in media),
+    }))
     params = await prepare_media_task(
         {
             "novel_id": scene.chapter.novel_id,
