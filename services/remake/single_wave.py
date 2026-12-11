@@ -256,6 +256,87 @@ async def analyze_short_storyboard(source_path, paths, evidence, gateway, strate
             for i,path in enumerate(paths,1) if i in results]
 
 
+def _norm_speech_chars(text: str) -> str:
+    return "".join(ch.casefold() for ch in (text or "") if ch.isalnum())
+
+
+def _attach_asr_dialogue_timestamps(lines: list[str], utterances: list[dict]) -> list[str]:
+    """当模型漏写对白行首起止秒数时，依据本区间 SeedASR 毫秒级时间戳做无歧义确定性归位。"""
+    from prompts.storyboard import split_storyboard_voice_track
+    from services.remake.handoff import _RANGE, normalize_voice_timestamp_prefix
+
+    if not lines:
+        return lines
+    normalized_lines = [normalize_voice_timestamp_prefix(str(line)) for line in lines]
+    if not utterances or all(_RANGE.match(line) for line in normalized_lines):
+        return normalized_lines
+
+    prepared_utts = []
+    for u in utterances:
+        if not isinstance(u, dict):
+            continue
+        u_norm = _norm_speech_chars(str(u.get("text") or ""))
+        u_start = u.get("start_seconds")
+        u_end = u.get("end_seconds")
+        if u_norm and isinstance(u_start, (int, float)) and isinstance(u_end, (int, float)) and u_end > u_start:
+            prepared_utts.append((float(u_start), float(u_end), u_norm))
+    if not prepared_utts:
+        return normalized_lines
+
+    u_cursor = 0
+    char_cursor = 0
+    out: list[str] = []
+    for line in normalized_lines:
+        if _RANGE.match(line):
+            out.append(line)
+            continue
+        _, body = split_storyboard_voice_track(line)
+        body_norm = _norm_speech_chars(body or line)
+        if len(body_norm) < 2:
+            out.append(line)
+            continue
+        matched_span: tuple[float, float] | None = None
+        for idx in range(u_cursor, len(prepared_utts)):
+            u_start, u_end, u_norm = prepared_utts[idx]
+            search_from = char_cursor if idx == u_cursor else 0
+            pos = u_norm.find(body_norm, search_from)
+            if pos >= 0:
+                total = max(1, len(u_norm))
+                end_pos = min(total, pos + len(body_norm))
+                seg_start = round(u_start + (u_end - u_start) * (pos / total), 3)
+                seg_end = round(u_start + (u_end - u_start) * (end_pos / total), 3)
+                if seg_end <= seg_start:
+                    seg_end = round(min(u_end, seg_start + 0.2), 3)
+                matched_span = (seg_start, seg_end)
+                if end_pos >= total:
+                    u_cursor = idx + 1
+                    char_cursor = 0
+                else:
+                    u_cursor = idx
+                    char_cursor = end_pos
+                break
+            if search_from == 0 and u_norm in body_norm and len(u_norm) >= 4:
+                matched_span = (round(u_start, 3), round(u_end, 3))
+                u_cursor = idx + 1
+                char_cursor = 0
+                break
+            if search_from == 0:
+                line_bigrams = {body_norm[k : k + 2] for k in range(len(body_norm) - 1)}
+                utt_bigrams = {u_norm[k : k + 2] for k in range(len(u_norm) - 1)}
+                if line_bigrams and utt_bigrams:
+                    overlap = len(line_bigrams & utt_bigrams) / min(len(line_bigrams), len(utt_bigrams))
+                    if overlap >= 0.65:
+                        matched_span = (round(u_start, 3), round(u_end, 3))
+                        u_cursor = idx + 1
+                        char_cursor = 0
+                        break
+        if matched_span is not None:
+            out.append(f"{matched_span[0]:g}s-{matched_span[1]:g}s: {line.strip()}")
+        else:
+            out.append(line)
+    return out
+
+
 def _can_split_failed_batch(exc: BaseException) -> bool:
     if isinstance(exc, asyncio.CancelledError):
         return False
@@ -499,7 +580,14 @@ async def analyze_frame_sheet_batches(
         for span in intervals:
             seq_no = span["sequence"]
             if seq_no not in results and seq_no in material:
-                await save_shot(seq_no, material[seq_no])
+                shot_item = material[seq_no]
+                utts = span.get("heard_utterances") or []
+                if isinstance(shot_item, dict) and isinstance(shot_item.get("dialogue"), list):
+                    shot_item = {
+                        **shot_item,
+                        "dialogue": _attach_asr_dialogue_timestamps(shot_item["dialogue"], utts),
+                    }
+                await save_shot(seq_no, shot_item)
 
     tasks = [asyncio.create_task(run_batch(b_idx, seqs)) for b_idx, seqs in batches]
     try:

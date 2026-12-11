@@ -37,13 +37,19 @@ class ShortShot(BaseModel):
         description="各 @角色名、@道具名 在 @场景名 中的前后左右相对站位、身体朝向与视线锁定关系，不描写外观服饰"
     )
     visual_prose: Text = Field(
-        description="首格开场构图、景别焦点及在场 @角色名 / @道具名 的初始动作姿态；严禁描写角色的衣服颜色款式、帽子头巾发型、袖口材质或肤色皱纹"
+        description="仅描写本镜 0s 首格这一个静态画面的景别构图、焦点及在场 @角色名 / @道具名 的初始动作姿态；严禁出现“随后切、再切、接着”等后续切镜过程（后续切镜一律写入 actions），严禁描写角色的衣服颜色款式、帽子头巾发型、袖口材质或肤色皱纹"
     )
     actions: list[Text] = Field(min_length=1)
     camera_movement: Text
     sound_design: Text
-    narration: list[str]
-    dialogue: list[str]
+    narration: list[str] = Field(
+        default_factory=list,
+        description="镜头内旁白与人物内心 OS；每项必须严格以原片绝对起止秒数开头，写成 '<起秒>s-<止秒>s: @说话者（语气）：旁白正文'，时间后和说话者后都必须有冒号；无旁白时返回 []",
+    )
+    dialogue: list[str] = Field(
+        default_factory=list,
+        description="镜头内人物同期台词；每项必须严格以原片绝对起止秒数开头（对齐 heard_utterances 秒数），写成 '<起秒>s-<止秒>s: @角色名（语气/语速）：台词原文'，时间后和角色名后都必须有冒号；无台词时返回 []",
+    )
     transition: Text = Field(
         description="末格收尾构图及 @角色名 / @道具名 的最终动作姿态与表情眼神；严禁描写衣服、帽子头巾、发型或外貌特征"
     )

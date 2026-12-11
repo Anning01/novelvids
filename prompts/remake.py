@@ -283,14 +283,14 @@ def short_storyboard_instruction(language):
         return ('同一条原片只附一次。按给定的半开时间区间和镜号逐一写齐，上一段只用来衔接，保留原片真实的重复。'
                 '每段各写一份可直接使用的简明提示词：只写故事调度、出镜时机、站位动作、表情眼神、机位运镜、对白与声音；'
                 '角色、场景、道具的外观完全由设定控制，正文中一律用 @资产名 指代，严禁描写人物衣着颜色款式、帽子头巾发型、外貌特征或写死场景/道具固有配色材质。'
-                '每个描述字段用一句话写清可见事实，台词照录；动作、运镜和切换按段内时间描述。'
+                '每个描述字段用一句话写清可见事实，台词按 `<起秒>s-<止秒>s: @角色名（语气）：台词原文` 照录；动作、运镜和切换按段内时间描述。'
                 '相同摄影风格写入 looks 一次，各镜按从 1 开始的序号引用，不同场景可用不同 look。'
                 '只输出协议字段，不复述整版提示词，不展开额外的内部镜头表。')
     return ('The attached video is the entire source. Cover every supplied numbered half-open interval exactly once. '
             'Use adjacent footage for continuity, preserving genuine repeats. Write concise, usable material for '
             'each shot focusing strictly on story blocking, entry timing, actions, expressions, camera work, dialogue and sound; '
             'asset appearance belongs strictly to asset definitions—refer to registered subjects by @AssetName only and never describe character clothing, hats/headwear, hair, facial features or hardcoded setting/prop colors/materials. '
-            'Use a short sentence per descriptive field, transcribe actual speech, and place actions, camera moves and cuts in shot-local time. Put shared '
+            'Use a short sentence per descriptive field, transcribe actual speech formatted as `<start>s-<end>s: @Speaker (tone): verbatim line`, and place actions, camera moves and cuts in shot-local time. Put shared '
             'photographic settings once in looks, referenced by a 1-based index. Return only the contract fields.')
 
 
@@ -380,8 +380,8 @@ def timeline_instruction(language, *, batch):
                 '在 actions 中按发生顺序写最终画面，每条只填原片绝对秒数 start、end 和要保存的 text。'
                 '先看切点两边：谁持有什么、手停在哪里、物体还在移动还是已经停下。换角度、换景别或出现字幕时，'
                 '承接已经完成的部分，只写新的视角、剩余动作和新变化。比如手已经递到对方面前，反打时写手仍举着和对方的反应。'
-                '原片确有第二次起手就照实写。visual_prose 只写本镜开场，last_visible_state 只写末帧。'
-                '声音底色写在 sound_design.ambience，音效和原片绝对起止秒写在 cues。旁白和对白按原声记录。'
+                '原片确有第二次起手就照实写。visual_prose 只写本镜 0s 首格单一静态画面（严禁写“随后切/再切”），last_visible_state 只写末帧。'
+                '声音底色写在 sound_design.ambience，物理动作音效和原片绝对起止秒写在 cues（cues 不重复写“某某同期对白”）。旁白和对白每条必须以原片绝对起止秒开头，写成 `<起秒>s-<止秒>s: @角色名（语气）：台词原文`。'
                 'asset_refs、dialogue、narration、last_visible_state 都是分镜字段，与 sound_design 同级。')
     source = ('Use the full source once. Write each numbered interval in order, using the immediately preceding generated shot as context. Start from the result of any completed action. '
               if batch else 'The last clip is the target. Use the preceding clip and any confirmed_handoff for its opening state. ')
@@ -389,9 +389,9 @@ def timeline_instruction(language, *, batch):
             'Write each final action in order as absolute source seconds start, end and the text to save. '
             'At each edit observe possession, hand position and motion on both sides. After a reverse angle, framing change or '
             'caption, describe the held state, remaining motion and new details. If a hand is already extended, show the '
-            'held hand and the recipient’s reaction. Preserve actual second starts. visual_prose is the opening frame; '
-            'last_visible_state is the final frame. Put background audio in sound_design.ambience and timed audio in cues '
-            'using absolute source seconds. Transcribe actual speech. asset_refs, dialogue, narration and last_visible_state '
+            'held hand and the recipient’s reaction. Preserve actual second starts. visual_prose is strictly the 0s single static opening frame (never preview later cuts); '
+            'last_visible_state is the final frame. Put background audio in sound_design.ambience and physical action/ambient SFX in cues '
+            'using absolute source seconds (never duplicate speech summaries in cues). Format every dialogue and narration entry with absolute source seconds as `<start>s-<end>s: @Speaker (tone): verbatim line`. asset_refs, dialogue, narration and last_visible_state '
             'belong to the shot alongside sound_design.')
 
 def registered_catalog_instruction(language):
@@ -453,10 +453,10 @@ def frame_sheet_storyboard_instruction(
             else "所附每张网格拼图按顺序一一对应 intervals 中的一个分镜区间。"
         )
         audio_rule = (
-            "每个区间的 heard_utterances 来自原声毫秒级语音识别：请结合拼图口型、角色站位与画面烧录字幕校对同音专名并绑定说话人标准名；"
-            "标有 crosses_from_previous 的句子只写落在本区间内的剩余字词，绝不重复上一镜已说完的台词。"
+            "每个区间的 heard_utterances 来自原声毫秒级语音识别：请结合拼图口型、角色站位与画面烧录字幕校对同音专名，并将每句对白/旁白按 `<原片起秒>s-<原片止秒>s: @角色名（语气/语速）：台词原文` 写入 dialogue 或 narration（严禁漏写起止秒数！）；"
+            "标有 crosses_from_previous 的句子只写落在本区间内的剩余字词与对应秒数，绝不重复上一镜已说完的台词。"
             if has_asr
-            else "本次无原声语音识别：对白与旁白仅在拼图画面存在清晰可读对白字幕时照录，无可读对白字幕时留空数组，绝不凭画面口型编造台词。"
+            else "本次无原声语音识别：对白与旁白仅在拼图画面存在清晰可读对白字幕时按 `<原片起秒>s-<原片止秒>s: @角色名（语气）：台词原文` 照录，无可读对白字幕时留空数组，绝不凭画面口型编造台词。"
         )
         return (
             media_order
@@ -467,11 +467,11 @@ def frame_sheet_storyboard_instruction(
             "• 在 visual_prose、actions、last_visible_state、description、sound_design 中，一律直接用 `@角色名`（或 `@角色名#形态名`）、`@道具名`、`@场景名` 指代，只写主体何时入画/出画、肢体与手部动作、与道具的交互或剧情状态变化（如剪断、拿起）、面部情绪神态与眼神视线，严禁描写任何角色的衣服颜色款式、帽子/头巾/发饰、发型、袖口材质、肤色皱纹/老年斑，也严禁给 `@道具名` 加原片固有颜色材质前缀；"
             "• 在 looks（visual_style、grade_and_palette 等）中，只写摄影机成像质感、景深焦段、光比反差与画面整体冷暖影调倾向，严禁列举任何角色的服装/头饰颜色或原片特定衣料材质；"
             "• 在 environment 与 spatial_relationships 中，用 `@场景名` 结合方位词交代光线明暗分区及各 `@角色名`、`@道具名` 的前后左右站位与朝向，不写死原片建筑的墙皮、瓦片、围栏等固定外观材质颜色；"
-            "1) 每条分镜必须能独立成片，visual_prose 只写本区间首格的构图景别、在场 `@资产名` 的初始姿态站位与光线焦点（不写外貌服饰），last_visible_state 只写末格的最终动作定格状态与表情视线（不写外貌服饰）；"
-            "2) actions 按时间顺序写清各 `@角色名` 的可见动作变化、表情反应与镜内切镜衔接，start/end 填原片绝对秒数，参考 visual_hints 的实测运镜与切点线索（与画面冲突时以画面为准，严禁脑补未发生的转身或大幅位移）；"
+            "1) 每条分镜必须能独立成片，visual_prose 只允许写本区间第 0s 首格这一个静态画面的构图景别、在场 `@资产名` 的初始姿态站位与光线焦点（严禁出现“随后切、再切、接着”等后续切镜过程！），last_visible_state 只写末格的最终动作定格状态与表情视线；"
+            "2) actions 按时间顺序连续不重叠地写清各 `@角色名` 的可见动作变化、表情反应与镜内切镜衔接，start/end 填原片绝对秒数（对齐对白时段时写明说话人的表情姿态及同框其他角色自然闭口聆听/反应，不用间接转述替代台词），参考 visual_hints 的实测运镜与切点线索（与画面冲突时以画面为准，严禁脑补未发生的转身或大幅位移，也不要把 1 秒拆成零碎高频动作）；"
             "3) "
             + audio_rule
-            + "结合 audio_cues 的音量与突发声响秒数及画面动作填写 sound_design.ambience 与带原片绝对秒数的 cues；"
+            + "结合 audio_cues 的音量与突发声响秒数及画面动作填写 sound_design.ambience 与带原片绝对秒数的物理动作音效 cues（cues 只写剪断声、脚步声、碰撞声等物理音效，严禁在 cues 中重复写“某某同期对白”）；"
             "4) 优先使用 assets 已登记的 id、name、type 填写 asset_refs；若补充未登记的新可见场景或道具，其 visual_description 只写无人空环境或独立器物静态外观（严禁包含人物、手部、握持动作或瞬时火光烟雾）；所有分镜字段与 sound_design 同级。"
         )
     media_order = (
@@ -480,10 +480,10 @@ def frame_sheet_storyboard_instruction(
         else "Each attached contact sheet corresponds 1-to-1 in order to an interval in intervals. "
     )
     audio_rule = (
-        "Each interval's heard_utterances come from millisecond-aligned speech recognition: cross-check names/homophones against visible burned-in captions on the tiles and attribute each line to the speaking character's canonical name; "
-        "when crosses_from_previous is true, keep only the remaining words spoken inside this interval without repeating completed lines. "
+        "Each interval's heard_utterances come from millisecond-aligned speech recognition: cross-check names/homophones against visible burned-in captions on the tiles and write every dialogue/narration entry strictly prefixed with absolute source timestamps as `<start>s-<end>s: @CharacterName (tone/pace): verbatim line` (never omit start/end seconds!); "
+        "when crosses_from_previous is true, keep only the remaining words spoken inside this interval with their timestamps without repeating completed lines. "
         if has_asr
-        else "No ASR transcript is available: record dialogue or narration strictly from clearly legible burned-in dialogue captions on the tiles, leaving empty arrays when none are legible without guessing from lip movement. "
+        else "No ASR transcript is available: record dialogue or narration strictly from clearly legible burned-in dialogue captions formatted as `<start>s-<end>s: @CharacterName (tone): verbatim line`, leaving empty arrays when none are legible without guessing from lip movement. "
     )
     return (
         media_order
@@ -494,10 +494,10 @@ def frame_sheet_storyboard_instruction(
         "• In visual_prose, actions, last_visible_state, description and sound_design, refer to registered subjects strictly by `@CharacterName` (or `@CharacterName#FormName`), `@PropName` and `@SceneName`, describing ONLY entry/exit timing, posture, limb/hand actions, prop interactions/story state changes, facial expressions and gaze—NEVER describe character clothing colors/styles, hats/headscarves/headwear, hairstyles, sleeve fabrics, skin tone/wrinkles/age spots, or add static color/material prefixes to `@PropName`; "
         "• In looks (visual_style, grade_and_palette, etc.), describe only camera/film look, focal depth, lighting contrast and global highlight/midtone/shadow color temperature—NEVER list character outfit/headwear colors or garment fabrics; "
         "• In environment and spatial_relationships, use `@SceneName` with directional blocking, light/shadow zones and relative positions/orientations of `@CharacterName` and `@PropName` without hardcoding source wall/roof/fence materials or colors; "
-        "1) Each shot must stand alone: visual_prose describes only the opening tile's framing, initial blocking/pose of `@AssetName` and focus/lighting (no appearance/costume traits), and last_visible_state describes only the closing tile's final pose, expression and gaze (no appearance/costume traits); "
-        "2) Write ordered actions with absolute source start/end seconds, carrying state cleanly across internal cuts and using visual_hints as measured camera/motion cues (frames win on conflict; never invent unseen limb actions); "
+        "1) Each shot must stand alone: visual_prose describes ONLY the single static 0s opening frame's framing, initial blocking/pose of `@AssetName` and focus/lighting (NEVER write 'then cut to / next cut to' inside visual_prose!), and last_visible_state describes only the closing tile's final pose, expression and gaze; "
+        "2) Write contiguous non-overlapping actions with absolute source start/end seconds, noting the speaker's expression/pose while other on-screen characters listen naturally with mouths closed during dialogue beats (do not replace spoken lines with indirect summaries), and using visual_hints as measured camera/motion cues (frames win on conflict; never invent unseen limb actions); "
         "3) "
         + audio_rule
-        + "Use audio_cues (sound presence, dB and transient timestamps) together with visible physical events to populate sound_design.ambience and timed cues in absolute source seconds; "
+        + "Use audio_cues (sound presence, dB and transient timestamps) together with visible physical events to populate sound_design.ambience and physical action SFX cues in absolute source seconds (never duplicate speech summaries inside cues); "
         "4) Prefer registered assets catalog id, name and type in asset_refs; when adding a newly visible setting or prop, its visual_description must describe only the unoccupied environment or standalone static object appearance (never people, hands, holding actions or transient muzzle flash/smoke); keep asset_refs, dialogue, narration and last_visible_state as sibling shot fields alongside sound_design."
     )

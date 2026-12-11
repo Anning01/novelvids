@@ -933,3 +933,42 @@ def test_remake_storyboard_prompts_and_schemas_decouple_story_from_asset_appeara
     schema_text = json.dumps(batch_cls.model_json_schema(), ensure_ascii=False)
     assert "帽子头巾" in schema_text
     assert "严禁列举任何角色的服装" in schema_text
+    assert "<起秒>s-<止秒>s" in schema_text
+    assert "严禁在此重复填写“某某角色同期对白”" in schema_text
+
+
+def test_dialogue_timestamps_auto_align_from_inline_brackets_and_asr_utterances():
+    """模型漏写行首起止秒数或写成括号时间时，自动对齐到标准镜内人声时间轴。"""
+    from services.remake.handoff import finalize_generation_shots
+    from services.remake.single_wave import _attach_asr_dialogue_timestamps
+
+    utterances = [
+        {"start_seconds": 7.89, "end_seconds": 12.73, "text": "这一批草帽本来要送去集市卖，藤条断了，全都没法交货了。"},
+        {"start_seconds": 14.44, "end_seconds": 18.84, "text": "刚才就你一个人在这边摆弄，不是你扯断的，那还能是谁？"},
+        {"start_seconds": 21.29, "end_seconds": 25.45, "text": "有没有人亲眼看到是我妈剪断藤条的？帮说句公道话。"},
+        {"start_seconds": 26.45, "end_seconds": 29.93, "text": "谁要是敢多嘴作证，我绝不轻饶！"},
+    ]
+    raw_dialogue = [
+        "@年轻女子：这一批草帽本来要送去集市卖，藤条断了，全都没法交货了。",
+        "@{老年妇女}（0:14.44–0:18.84）：刚才就你一个人在这边摆弄，不是你扯断的，那还能是谁？",
+        "@年轻男子：有没有人亲眼看到是我妈剪断藤条的？",
+        "@年轻男子：帮说句公道话。",
+        "@老年妇女：谁要是敢多嘴作证，我绝不轻饶！",
+    ]
+    aligned = _attach_asr_dialogue_timestamps(raw_dialogue, utterances)
+    assert aligned[0].startswith("7.89s-12.73s: @年轻女子：")
+    assert aligned[1].startswith("14.44s-18.84s: @{老年妇女}：")
+    assert aligned[2].startswith("21.29s-") and "有没有人亲眼看到" in aligned[2]
+    assert aligned[3].endswith("@年轻男子：帮说句公道话。") and "-25.45s:" in aligned[3]
+    assert aligned[4].startswith("26.45s-29.93s: @老年妇女：")
+
+    shot = {
+        **remake_shot(1, 30),
+        "actions": [{"start": 0.0, "end": 30.0, "text": "@老年妇女与@年轻女子对峙。"}],
+        "sound_design": {"ambience": "院坝风声", "cues": []},
+        "dialogue": aligned,
+        "narration": [],
+        "source_interval": {"start_seconds": 0.0, "end_seconds": 30.0, "output_seconds": 30},
+    }
+    finalized, = finalize_generation_shots([shot], "zh")
+    assert all(line.split(":", 1)[0].endswith("s") for line in finalized["dialogue"])

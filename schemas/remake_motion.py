@@ -32,7 +32,10 @@ class SoundCue(BaseModel):
 class SourceSound(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ambience: Text = Field(description="Background audio or silence, without timecodes")
-    cues: list[SoundCue] = Field(default_factory=list)
+    cues: list[SoundCue] = Field(
+        default_factory=list,
+        description="仅填写物理动作音效与环境突发声响（如剪断声、脚步声、碰撞声）；严禁在此重复填写“某某角色同期对白”（人物对白及其起止秒数必须统一写入 dialogue）",
+    )
 
 
 class SoundFields:
