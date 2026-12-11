@@ -216,10 +216,29 @@ class RemakeResultPersistence:
                      if item.get("project_asset_id")}
             variant_ids = {variant for variant in forms.values() if variant is not None}
             if variant_ids:
-                owners = dict(await AssetVariant.filter(id__in=list(variant_ids)).using_db(connection)
-                              .select_for_update().values_list("id", "asset_id"))
+                variant_rows = (
+                    await AssetVariant.filter(id__in=list(variant_ids))
+                    .using_db(connection)
+                    .select_for_update()
+                )
+                owners = {row.id: row.asset_id for row in variant_rows}
                 if any(owners.get(variant) != asset_index[key].id for key, variant in forms.items() if variant is not None):
                     raise RemakePersistenceError("重制引用的资产形态已变化，请核对后再保存")
+                variants_by_id = {row.id: row for row in variant_rows}
+                for item in assets.get("characters", []):
+                    vid = item.get("project_variant_id")
+                    v_row = variants_by_id.get(vid) if vid is not None else None
+                    if v_row is None:
+                        continue
+                    v_meta = dict(v_row.metadata) if isinstance(v_row.metadata, dict) else {}
+                    v_layout = _remake_person_metadata(
+                        str(item.get("label", "")),
+                        str(item.get("base_traits") or item.get("description", "")),
+                    )
+                    missing_v = {k: v for k, v in v_layout.items() if not v_meta.get(k)}
+                    if missing_v:
+                        v_row.metadata = {**v_meta, **missing_v}
+                        await v_row.save(using_db=connection, update_fields=["metadata", "updated_at"])
             scene_count = await self._persist_scenes(
                 connection,
                 source=source,
@@ -342,8 +361,10 @@ class RemakeResultPersistence:
                             "updated_at",
                         ]
                     else:
+                        missing_layout = {k: v for k, v in layout.items() if not metadata.get(k)}
                         existing.metadata = {
                             **metadata,
+                            **missing_layout,
                             "remake_source_ids": source_ids,
                         }
                         update_fields = ["source_chapters", "metadata", "updated_at"]

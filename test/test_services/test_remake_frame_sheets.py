@@ -803,3 +803,97 @@ async def test_v6_strict_assets_separate_summary_from_prompt_populate_14_fields_
         registered_ids=True,
     )
     assert any(ref["asset_name"] == "男主#白衣书生形态" for ref in bound_shots[0]["asset_refs"])
+
+
+@pytest.mark.asyncio
+async def test_frame_sheet_batch_splits_into_single_shots_on_output_validation_truncation(tmp_path):
+    """当多镜微批因思考过长触发 output validation 截断失败时，自动降级拆为单镜并发完成。"""
+    from types import SimpleNamespace
+    from services.remake.gateway import RemakeVideoAnalysisError
+    from models.agent_operation import AgentOperation
+    from models.ai_task import AiTask
+    from schemas.remake_short import ShotLook
+    from services.creation_agent.operation_receipts import execute_step
+    from services.remake.single_wave import analyze_frame_sheet_batches
+    from utils.enums import AiTaskTypeEnum
+
+    task = await AiTask.create(task_type=AiTaskTypeEnum.remake_decomposition.value, status=2)
+    shot1 = tmp_path / "shot-001.jpg"
+    shot2 = tmp_path / "shot-002.jpg"
+    shot1.write_bytes(b"s1")
+    shot2.write_bytes(b"s2")
+    evidence = {
+        "shot-001.jpg": {"sha256": "11", "duration": 10.0, "interval": {"start_seconds": 0.0, "end_seconds": 10.0, "output_seconds": 10}},
+        "shot-002.jpg": {"sha256": "22", "duration": 10.0, "interval": {"start_seconds": 10.0, "end_seconds": 20.0, "output_seconds": 10}},
+    }
+
+    calls: list[tuple[list[int], str | None]] = []
+
+    class SplitFallbackGateway:
+        config = SimpleNamespace(id=66, model="DeepSeek-V4.1-Flash-1017", api_protocol="openai")
+
+        async def analyze_one(self, **kwargs):
+            seqs = [item["sequence"] for item in kwargs["context"]["intervals"]]
+            seg = kwargs.get("readmission_segment")
+            calls.append((seqs, seg))
+            if len(seqs) > 1:
+                raise RemakeVideoAnalysisError(
+                    "第 1 个视频片段分析失败：Exceeded maximum retries (0) for output validation"
+                )
+            seq = seqs[0]
+            start_s = kwargs["context"]["intervals"][0]["start_seconds"]
+            base = remake_shot(seq, 10)
+            look = {k: base[k] for k in ShotLook.model_fields}
+            return {
+                "looks": [look],
+                "shots": [
+                    {
+                        "sequence": seq,
+                        "look": 1,
+                        "description": f"第{seq}镜画面。",
+                        "shot_size_and_camera": base["shot_size_and_camera"],
+                        "time_setting": base["time_setting"],
+                        "environment": "雪山空地。",
+                        "spatial_relationships": "男主站在画面中央。",
+                        "visual_prose": "男主独立雪中。",
+                        "actions": [{"start": start_s, "end": start_s + 5.0, "text": "@男主抬头望向山顶。"}],
+                        "camera_movement": "固定机位",
+                        "dialogue": [],
+                        "narration": [],
+                        "sound_design": {"ambience": "风声", "cues": []},
+                        "last_visible_state": "男主保持站立。",
+                        "asset_refs": [{"asset_id": "character-001", "asset_name": "男主", "asset_type": "character"}],
+                    }
+                ],
+            }
+
+    async def checkpoint(key, fn):
+        return await execute_step(str(task.id), key, fn, atomic=True)
+
+    rows = await analyze_frame_sheet_batches(
+        source_path=tmp_path / "src.mp4",
+        paths=[shot1, shot2],
+        tail_paths=[None, None],
+        evidence=evidence,
+        audio_evidence={"asr_status": "skipped", "utterances": [], "windows": []},
+        gateway=SplitFallbackGateway(),
+        strategy="cinematic",
+        saved={},
+        checkpoint=checkpoint,
+        report=None,
+        catalog=[{"id": "character-001", "name": "男主", "type": "character", "description": "男主"}],
+        params={
+            "task_id": str(task.id),
+            "remake_context_version": 6,
+            "remake_action_memory": "timeline",
+            "remake_batch_shots": 2,
+        },
+        work_dir=tmp_path,
+    )
+
+    assert [row["shot_index"] for row in rows] == [1, 2]
+    assert ([1, 2], None) in calls
+    assert ([1], "1-s1") in calls and ([2], "1-s2") in calls
+    assert await AgentOperation.filter(
+        task=task, key__startswith="model:remake:RemakeShot:", state="completed"
+    ).count() == 2

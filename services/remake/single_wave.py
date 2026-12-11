@@ -256,6 +256,29 @@ async def analyze_short_storyboard(source_path, paths, evidence, gateway, strate
             for i,path in enumerate(paths,1) if i in results]
 
 
+def _can_split_failed_batch(exc: BaseException) -> bool:
+    if isinstance(exc, asyncio.CancelledError):
+        return False
+    if getattr(exc, "public_model_error", None) is not None:
+        return False
+    code = getattr(exc, "error_code", None)
+    if code == "REMAKE_ANALYSIS_OUTPUT_INVALID":
+        return True
+    if code not in {None, "REMAKE_VIDEO_ANALYSIS_FAILED", "REMAKE_ANALYSIS_FAILED"}:
+        return False
+    text = str(exc).casefold()
+    return any(
+        marker in text
+        for marker in (
+            "output validation",
+            "validation error",
+            "json",
+            "输出被截断",
+            "格式无效",
+        )
+    )
+
+
 async def analyze_frame_sheet_batches(
     *,
     source_path,
@@ -273,7 +296,7 @@ async def analyze_frame_sheet_batches(
     work_dir,
     media_mode: str = "frames",
 ):
-    """按微批（默认每批 4 个区间）并发发送关键帧网格拼图与前置 ASR 台词，按单镜 Receipt 幂等落盘。"""
+    """按微批（默认每批 2 个区间）并发发送关键帧网格拼图与前置 ASR 台词，按单镜 Receipt 幂等落盘。"""
     from schemas.remake_motion import shot_contracts
     from services.remake.audio_evidence import slice_shot_audio
     from services.remake.delivered_output import delivered_batch
@@ -283,7 +306,7 @@ async def analyze_frame_sheet_batches(
 
     _, RemakeShortStoryboard = shot_contracts(params)
     direct = params.get("remake_action_memory") == "timeline"
-    batch_size = max(1, int(params.get("remake_batch_shots") or 4))
+    batch_size = max(1, int(params.get("remake_batch_shots") or 2))
     has_asr = (audio_evidence or {}).get("asr_status") == "ok"
 
     results = {}
@@ -311,10 +334,11 @@ async def analyze_frame_sheet_batches(
         for b_idx, start in enumerate(range(1, len(paths) + 1, batch_size), start=1)
     ]
 
-    async def run_batch(b_idx: int, seqs: list[int]) -> None:
+    async def run_batch(b_idx: int, seqs: list[int], *, segment_label: str | None = None) -> None:
         pending_seqs = [i for i in seqs if i not in results]
         if not pending_seqs:
             return
+        seg_key = segment_label or str(b_idx)
 
         intervals = []
         for pos, i in enumerate(pending_seqs):
@@ -340,7 +364,7 @@ async def analyze_frame_sheet_batches(
                     span["confirmed_handoff"] = end_state_memory(prior, i - 1)
             intervals.append(span)
 
-        stored_batch = saved.get(f"model:remake:RemakeShortStoryboard:{b_idx}")
+        stored_batch = saved.get(f"model:remake:RemakeShortStoryboard:{seg_key}")
         if stored_batch is not None and direct:
             batch_intervals = [{"sequence": i, **evidence[paths[i - 1].name]["interval"]} for i in seqs]
             material = delivered_batch(stored_batch, batch_intervals)
@@ -356,7 +380,7 @@ async def analyze_frame_sheet_batches(
             ]
             material = batch_obj.materialize(sub_intervals)
         else:
-            input_key = f"remake:short-input:{b_idx}"
+            input_key = f"remake:short-input:{seg_key}"
 
             async def input_manifest():
                 return {"intervals": intervals}
@@ -382,7 +406,7 @@ async def analyze_frame_sheet_batches(
             if media_mode == "video_lowres" and source_path.is_file():
                 clip_start = float(intervals[0]["start_seconds"])
                 clip_dur = max(0.2, float(intervals[-1]["end_seconds"]) - clip_start)
-                clip_dest = work_dir / "lowres" / f"batch-{b_idx:03d}.mp4"
+                clip_dest = work_dir / "lowres" / f"batch-{seg_key}.mp4"
                 async with media_capacity():
                     lowres = await finish_thread(
                         encode_lowres_clip,
@@ -404,6 +428,7 @@ async def analyze_frame_sheet_batches(
             }
 
             async def request(segment):
+                effective_seg = segment or (seg_key if segment_label is not None else None)
                 return await gateway.analyze_one(
                     index=b_idx,
                     path=primary_media[-1],
@@ -414,7 +439,7 @@ async def analyze_frame_sheet_batches(
                     response_schema=RemakeShortStoryboard.model_json_schema(),
                     include_segment_metadata=False,
                     context=batch_context,
-                    **({"readmission_segment": segment} if segment else {}),
+                    **({"readmission_segment": effective_seg} if effective_seg else {}),
                 )
 
             try:
@@ -423,13 +448,13 @@ async def analyze_frame_sheet_batches(
                     gateway.config,
                     params,
                     "RemakeShortStoryboard",
-                    segment=str(b_idx),
+                    segment=seg_key,
                 )
             except (Exception, asyncio.CancelledError) as exc:
                 from services.remake.output_recovery import latest_response_text, recover_short_rows
 
                 material = {}
-                for seg in (f"{b_idx}-frames", f"{b_idx}-readmit", str(b_idx)):
+                for seg in (f"{seg_key}-frames", f"{seg_key}-readmit", seg_key):
                     text = await latest_response_text(
                         params["task_id"],
                         f"model:remake:RemakeShortStoryboard:{seg}",
@@ -440,8 +465,28 @@ async def analyze_frame_sheet_batches(
                             break
                 for seq_no, item in material.items():
                     await save_shot(seq_no, item)
-                if isinstance(exc, asyncio.CancelledError) or len(material) != len(intervals):
-                    raise
+                remaining = [i for i in pending_seqs if i not in results]
+                if not remaining:
+                    return
+                if len(pending_seqs) > 1 and _can_split_failed_batch(exc):
+                    sub_tasks = [
+                        asyncio.create_task(
+                            run_batch(b_idx, [seq_no], segment_label=f"{seg_key}-s{seq_no}")
+                        )
+                        for seq_no in remaining
+                    ]
+                    try:
+                        sub_outcomes = await asyncio.gather(*sub_tasks, return_exceptions=True)
+                    finally:
+                        for st in sub_tasks:
+                            if not st.done():
+                                st.cancel()
+                        await asyncio.gather(*sub_tasks, return_exceptions=True)
+                    for sub_outcome in sub_outcomes:
+                        if isinstance(sub_outcome, BaseException):
+                            raise sub_outcome
+                    return
+                raise
             else:
                 material = (
                     delivered_batch(raw, intervals)
