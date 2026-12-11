@@ -31,7 +31,7 @@ async def task_history(params):
         # Different models can finish the same input contract across retry attempts.
         if any(old.get(k) != params.get(k) for k in
                ('remake_source_id', 'chapter_id', 'novel_id', 'team_id', 'user_id', 'prompt_language',
-                'remake_context_version', 'remake_shot_limit', 'remake_action_memory', 'remake_visible_references', 'remake_assets_first', 'remake_identity_evidence', 'remake_cast_appearances', 'remake_asset_appearances', 'remake_short_storyboard', 'source_checksum', 'skill_snapshot', 'remake_block_size', 'remake_episode_count')):
+                'remake_context_version', 'remake_shot_limit', 'remake_action_memory', 'remake_visible_references', 'remake_assets_first', 'remake_identity_evidence', 'remake_cast_appearances', 'remake_asset_appearances', 'remake_short_storyboard', 'remake_media_mode', 'remake_batch_shots', 'source_checksum', 'skill_snapshot', 'remake_block_size', 'remake_episode_count')):
             break
         yield task
         previous_id = old.get('retry_of_task_id')
@@ -41,7 +41,7 @@ async def completed_outputs(params, *, keys_only=False):
     results = {}
     async for task in task_history(params):
         fields = ('key',) if keys_only else ('key', 'result')
-        rows = await AgentOperation.filter(Q(key__startswith='remake:recovered-') | Q(key__startswith='remake:clip:') | Q(key__startswith='model:remake:') | Q(key__startswith="model:structured:RemakeContinuityVerdict:") | Q(key__startswith="model:structured:RemakeSpeechEvidence:") | Q(key__in=['remake:catalog', 'remake:bindings', 'remake:shot-bindings', 'remake:timeline']),
+        rows = await AgentOperation.filter(Q(key__startswith='remake:recovered-') | Q(key__startswith='remake:clip:') | Q(key__startswith='model:remake:') | Q(key__startswith="model:structured:RemakeContinuityVerdict:") | Q(key__startswith="model:structured:RemakeSpeechEvidence:") | Q(key__in=['remake:catalog', 'remake:bindings', 'remake:shot-bindings', 'remake:timeline', 'remake:asr']),
                                            task=task, state='completed').values(*fields)
         for row in rows:
             key = row["key"]
@@ -50,8 +50,9 @@ async def completed_outputs(params, *, keys_only=False):
                 results.setdefault("model:remake:RemakeShot:" + key.rsplit(":", 1)[1], row.get("result"))
             if key in ASSET_RECEIPT_KEYS or key == "remake:recovered-assets":
                 results.setdefault("model:remake:RemakeAssets:1", row.get("result"))
-            if key == "model:remake:RemakeShortStoryboard:1-readmit":
-                results.setdefault(key.removesuffix("-readmit"), row.get("result"))
+            if key.startswith("model:remake:RemakeShortStoryboard:") and (key.endswith("-readmit") or key.endswith("-frames")):
+                base_key = key.removesuffix("-frames").removesuffix("-readmit")
+                results.setdefault(base_key, row.get("result"))
     return results
 
 
@@ -139,7 +140,11 @@ async def reconcile_retry(previous):
                 result = schema.model_validate(child.response_data)
             elif schema is RemakeShortStoryboard:
                 from services.remake.output_recovery import latest_response_text, recover_short_rows
-                manifest = await AgentOperation.get_or_none(task=task, key="remake:short-input", state="completed")
+                batch_seg = receipt.key.rsplit(":", 1)[1].removesuffix("-frames").removesuffix("-readmit")
+                manifest = (
+                    await AgentOperation.get_or_none(task=task, key=f"remake:short-input:{batch_seg}", state="completed")
+                    or await AgentOperation.get_or_none(task=task, key="remake:short-input", state="completed")
+                )
                 if manifest:
                     intervals = manifest.result["intervals"]
                     text = await latest_response_text(task.id, receipt.key)
@@ -254,6 +259,18 @@ async def shot_progress(task, source, current_rows=None):
         if state in {"running", "failed", "uncertain"}:
             for index in range(1, total + 1):
                 states.setdefault(index, state)
+    elif total and task.request_params.get("remake_context_version", 0) >= 6:
+        batch_states = dict(current_rows)
+        batch_size = max(1, int(task.request_params.get("remake_batch_shots") or 4))
+        for b_idx, start_seq in enumerate(range(1, total + 1, batch_size), start=1):
+            state = (
+                batch_states.get(f"model:remake:RemakeShortStoryboard:{b_idx}-frames")
+                or batch_states.get(f"model:remake:RemakeShortStoryboard:{b_idx}-readmit")
+                or batch_states.get(f"model:remake:RemakeShortStoryboard:{b_idx}")
+            )
+            if state in {"running", "failed", "uncertain"}:
+                for seq in range(start_seq, min(total + 1, start_seq + batch_size)):
+                    states.setdefault(seq, state)
     for index in indices:
         states[index] = 'completed'
     states = {i: state for i, state in states.items() if i > 0 and (not total or i <= total)}

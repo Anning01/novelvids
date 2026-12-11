@@ -12,7 +12,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from schemas.remake_media import MediaWorkerRequest, MediaScenes, PreparedMedia
+from schemas.remake_media import MediaScenes, MediaSheets, MediaWorkerRequest, PreparedMedia
+from services.remake.frame_sheets import RemakeSheetsBundle
 from utils.messages import localized_message
 
 logger = logging.getLogger(__name__)
@@ -40,14 +41,17 @@ class RemoteMediaSession:
         self.timeline_available = False
         self.production_ranges_available = False
         self.natural_cuts_available = False
+        self.frame_sheets_available = False
         self.job_id = uuid4()
         self.work = PurePosixPath(connection.root) / "jobs" / self.job_id.hex
 
     async def __aenter__(self):
         handshake = json.loads(await self._command("create") or b"{}")
-        self.natural_cuts_available = "natural_cuts_v1" in handshake.get("features", [])
-        self.production_ranges_available = "production_ranges_v1" in handshake.get("features", [])
-        self.timeline_available = "source_timeline_v1" in handshake.get("features", [])
+        features = handshake.get("features", [])
+        self.natural_cuts_available = "natural_cuts_v1" in features
+        self.production_ranges_available = "production_ranges_v1" in features
+        self.timeline_available = "source_timeline_v1" in features
+        self.frame_sheets_available = "frame_sheets_v1" in features
         return self
 
     async def __aexit__(self, *_error):
@@ -83,8 +87,8 @@ class RemoteMediaSession:
         request = MediaWorkerRequest(action=action, job_id=self.job_id, extension=extension, max_bytes=max_bytes, shot_limit=shot_limit, natural_cuts=natural_cuts)
         command = [f"{cfg.root}/.venv/bin/python", "-m", "services.remake.media_worker",
                    "--root", cfg.root, request.model_dump_json(exclude_none=True)]
-        if action in {"prepare", "split", "split_timeline", "process"}:
-            phase = "split" if action == "split_timeline" else action
+        if action in {"prepare", "split", "split_timeline", "build_sheets", "process"}:
+            phase = "split" if action in {"split_timeline", "build_sheets"} else action
             command = [
                 "systemd-run", "--quiet", "--wait", "--pipe", "--collect",
                 f"--unit=novelvids-remake-{self.job_id.hex}-{phase}",
@@ -132,6 +136,56 @@ class RemoteMediaSession:
         if any(not path.is_file() or path.stat().st_size == 0 for path in paths):
             raise RemoteMediaError(localized_message("远程切分的视频传输不完整"))
         return paths, [scene.duration_seconds for scene in result.scenes]
+
+    async def build_sheets(
+        self,
+        source: Path,
+        destination: Path,
+        *,
+        shot_limit: int | None = None,
+        natural_cuts: bool = True,
+    ) -> RemakeSheetsBundle:
+        if not self.frame_sheets_available:
+            raise RemoteMediaError(localized_message("请更新媒体工作机以支持关键帧拼图拆解"))
+        extension = ".mov" if source.suffix.lower() == ".mov" else ".mp4"
+        await self._run(
+            "scp", "-q", *SSH_OPTIONS, str(source.resolve()),
+            f"{self.connection.host}:{self.work}/source{extension}",
+        )
+        result = MediaSheets.model_validate_json(
+            await self._command(
+                "build_sheets",
+                extension=extension,
+                **({"shot_limit": shot_limit} if shot_limit is not None else {}),
+                **({"natural_cuts": True} if natural_cuts else {}),
+            )
+        )
+        destination.mkdir(parents=True, exist_ok=True)
+        await self._run(
+            "scp", "-q", "-r", *SSH_OPTIONS,
+            f"{self.connection.host}:{self.work}/sheets/.", str(destination.resolve()),
+        )
+        overviews = [destination / name for name in result.overview_files]
+        shots = [destination / item.filename for item in result.shots]
+        tails = [destination / item.tail_filename for item in result.shots]
+        boundaries_file = destination / "boundaries.json"
+        overview_file = destination / "overview.json"
+        if (
+            any(not p.is_file() or p.stat().st_size == 0 for p in (*overviews, *shots, *tails))
+            or not boundaries_file.is_file()
+            or not overview_file.is_file()
+        ):
+            raise RemoteMediaError(localized_message("远程切分的关键帧拼图传输不完整"))
+        boundaries = json.loads(boundaries_file.read_text())
+        overview_meta = json.loads(overview_file.read_text())
+        return RemakeSheetsBundle(
+            overview_paths=overviews,
+            shot_sheet_paths=shots,
+            tail_frame_paths=tails,
+            durations=[item.duration_seconds for item in result.shots],
+            boundaries=boundaries,
+            overview_timeline=overview_meta.get("timeline") or [],
+        )
 
 
 def media_session():

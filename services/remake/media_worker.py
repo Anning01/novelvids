@@ -8,14 +8,29 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from schemas.remake_media import MediaWorkerRequest, MediaScene, MediaScenes, PreparedMedia
+from schemas.remake_media import (
+    MediaScene,
+    MediaScenes,
+    MediaSheetItem,
+    MediaSheets,
+    MediaWorkerRequest,
+    PreparedMedia,
+)
 
 
 def execute(request: MediaWorkerRequest, root: Path) -> dict:
     work = root / "jobs" / request.job_id.hex
     if request.action == "create":
         work.mkdir(parents=True, mode=0o700, exist_ok=False)
-        return {"ok": True, "features": ["source_timeline_v1", "production_ranges_v1", "natural_cuts_v1"]}
+        return {
+            "ok": True,
+            "features": [
+                "source_timeline_v1",
+                "production_ranges_v1",
+                "natural_cuts_v1",
+                "frame_sheets_v1",
+            ],
+        }
     if request.action == "cleanup":
         for phase in ("prepare", "split", "process"):
             subprocess.run(
@@ -28,6 +43,32 @@ def execute(request: MediaWorkerRequest, root: Path) -> dict:
     if request.action == "process":
         from services.media_worker import execute as process_media
         return process_media(work)
+    if request.action == "build_sheets":
+        from services.remake.frame_sheets import build_remake_sheets
+
+        source_file = work / f"source{request.extension}"
+        bundle = build_remake_sheets(
+            source_file,
+            work / "sheets",
+            shot_limit=request.shot_limit,
+            natural_cuts=True if request.natural_cuts is None else bool(request.natural_cuts),
+        )
+        return MediaSheets(
+            overview_files=[p.name for p in bundle.overview_paths],
+            shots=[
+                MediaSheetItem(
+                    filename=sheet.name,
+                    tail_filename=tail.name,
+                    duration_seconds=dur,
+                )
+                for sheet, tail, dur in zip(
+                    bundle.shot_sheet_paths,
+                    bundle.tail_frame_paths,
+                    bundle.durations,
+                    strict=True,
+                )
+            ],
+        ).model_dump()
     if request.action == "prepare":
         from services.remake.media_prepare import prepare_video_for_model_input
 

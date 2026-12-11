@@ -876,7 +876,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             <span>{{ tr('能力用途') }}</span>
             <AppMultiSelect v-model="form.task_types" :ariaLabel="tr('能力用途')" :options="taskOptions" />
             <small v-if="selectedCategory.id === 'llm'">{{ tr('剧本、设定和分镜文本使用「创作助手」用途，并需要 JSON Schema 严格输出能力。') }}</small>
-            <small>{{ tr('可同时选择多个用途；勾选“重制”表示该模型支持视频输入并可用于来源视频拆解。') }}</small>
+            <small>{{ tr('可同时选择多个用途；勾选“重制”表示该模型支持多模态看图（或视频输入）并可用于来源视频拆解。') }}</small>
           </label>
           <label class="is-full"><span>{{ tr('配置名称') }}</span><input v-model="form.name" name="model-config-name" required autocomplete="off" :placeholder="tr('例如：豆包 Seed 1.6')" /></label>
           <label class="is-full"><span>Base URL</span><span class="input-with-icon"><Server :size="15" /><input v-model="form.base_url" name="model-service-base-url" required autocomplete="off" inputmode="url" spellcheck="false" placeholder="https://api.example.com/v1" /></span></label>

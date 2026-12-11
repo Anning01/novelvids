@@ -254,3 +254,227 @@ async def analyze_short_storyboard(source_path, paths, evidence, gateway, strate
         await report(len(results), len(paths))
     return [{**results[i], "shot_index": i, "file": path.name, "source_interval": evidence[path.name]["interval"]}
             for i,path in enumerate(paths,1) if i in results]
+
+
+async def analyze_frame_sheet_batches(
+    *,
+    source_path,
+    paths,
+    tail_paths,
+    evidence,
+    audio_evidence,
+    gateway,
+    strategy,
+    saved,
+    checkpoint,
+    report,
+    catalog,
+    params,
+    work_dir,
+    media_mode: str = "frames",
+):
+    """按微批（默认每批 4 个区间）并发发送关键帧网格拼图与前置 ASR 台词，按单镜 Receipt 幂等落盘。"""
+    from schemas.remake_motion import shot_contracts
+    from services.remake.audio_evidence import slice_shot_audio
+    from services.remake.delivered_output import delivered_batch
+    from services.remake.frame_sheets import encode_lowres_clip
+    from services.remake.media_capacity import finish_thread, media_capacity
+    from services.remake.short_admission import run_admitted
+
+    _, RemakeShortStoryboard = shot_contracts(params)
+    direct = params.get("remake_action_memory") == "timeline"
+    batch_size = max(1, int(params.get("remake_batch_shots") or 4))
+    has_asr = (audio_evidence or {}).get("asr_status") == "ok"
+
+    results = {}
+    for i in range(1, len(paths) + 1):
+        stored = saved.get(f"model:remake:RemakeShot:{i}")
+        if stored is not None:
+            results[i] = stored
+
+    progress_lock = asyncio.Lock()
+    if report:
+        await report(len(results), len(paths))
+
+    async def save_shot(i: int, material: dict) -> None:
+        async def value():
+            return material
+
+        committed = await checkpoint(f"model:remake:RemakeShot:{i}", value)
+        async with progress_lock:
+            results[i] = committed
+            if report:
+                await report(len(results), len(paths))
+
+    batches = [
+        (b_idx, list(range(start, min(len(paths) + 1, start + batch_size))))
+        for b_idx, start in enumerate(range(1, len(paths) + 1, batch_size), start=1)
+    ]
+
+    async def run_batch(b_idx: int, seqs: list[int]) -> None:
+        pending_seqs = [i for i in seqs if i not in results]
+        if not pending_seqs:
+            return
+
+        intervals = []
+        for pos, i in enumerate(pending_seqs):
+            raw_span = dict(evidence[paths[i - 1].name]["interval"])
+            raw_span.pop("tail_file", None)
+            audio_slice = slice_shot_audio(
+                audio_evidence or {},
+                float(raw_span["start_seconds"]),
+                float(raw_span["end_seconds"]),
+            )
+            span = {
+                "sequence": i,
+                **raw_span,
+                "audio_cues": audio_slice["audio_cues"],
+            }
+            if has_asr:
+                span["heard_utterances"] = audio_slice["heard_utterances"]
+            if pos == 0 and i > 1:
+                prior = results.get(i - 1) or saved.get(f"model:remake:RemakeShot:{i - 1}")
+                if "output_seconds" in span and prior:
+                    from services.remake.handoff import end_state_memory
+
+                    span["confirmed_handoff"] = end_state_memory(prior, i - 1)
+            intervals.append(span)
+
+        stored_batch = saved.get(f"model:remake:RemakeShortStoryboard:{b_idx}")
+        if stored_batch is not None and direct:
+            batch_intervals = [{"sequence": i, **evidence[paths[i - 1].name]["interval"]} for i in seqs]
+            material = delivered_batch(stored_batch, batch_intervals)
+        elif stored_batch is not None:
+            batch_obj = RemakeShortStoryboard.model_validate(
+                {key: stored_batch[key] for key in ("looks", "shots")}
+            )
+            indices = {shot.sequence for shot in batch_obj.shots}
+            sub_intervals = [
+                {"sequence": i, **evidence[paths[i - 1].name]["interval"]}
+                for i in seqs
+                if i in indices
+            ]
+            material = batch_obj.materialize(sub_intervals)
+        else:
+            input_key = f"remake:short-input:{b_idx}"
+
+            async def input_manifest():
+                return {"intervals": intervals}
+
+            if await checkpoint(input_key, input_manifest) != {"intervals": intervals}:
+                raise ValueError("Requested shot intervals changed")
+
+            sheet_media = []
+            first_seq = pending_seqs[0]
+            has_previous_tail = False
+            if (
+                first_seq > 1
+                and first_seq - 2 < len(tail_paths)
+                and tail_paths[first_seq - 2] is not None
+                and tail_paths[first_seq - 2].is_file()
+            ):
+                sheet_media.append(tail_paths[first_seq - 2])
+                has_previous_tail = True
+            sheet_media.extend(paths[i - 1] for i in pending_seqs)
+
+            primary_media = sheet_media
+            fallback_media = None
+            if media_mode == "video_lowres" and source_path.is_file():
+                clip_start = float(intervals[0]["start_seconds"])
+                clip_dur = max(0.2, float(intervals[-1]["end_seconds"]) - clip_start)
+                clip_dest = work_dir / "lowres" / f"batch-{b_idx:03d}.mp4"
+                async with media_capacity():
+                    lowres = await finish_thread(
+                        encode_lowres_clip,
+                        source_path,
+                        clip_start,
+                        clip_dur,
+                        clip_dest,
+                        include_audio=not has_asr,
+                    )
+                primary_media = [lowres]
+                fallback_media = sheet_media
+
+            batch_context = {
+                "assets": catalog,
+                "intervals": intervals,
+                "storyboard_strategy": strategy,
+                "has_asr": has_asr,
+                "has_previous_tail": has_previous_tail,
+            }
+
+            async def request(segment):
+                return await gateway.analyze_one(
+                    index=b_idx,
+                    path=primary_media[-1],
+                    media_paths=primary_media,
+                    fallback_media_paths=fallback_media,
+                    prompt="",
+                    schema_name="frame_sheet_storyboard",
+                    response_schema=RemakeShortStoryboard.model_json_schema(),
+                    include_segment_metadata=False,
+                    context=batch_context,
+                    **({"readmission_segment": segment} if segment else {}),
+                )
+
+            try:
+                raw = await run_admitted(
+                    request,
+                    gateway.config,
+                    params,
+                    "RemakeShortStoryboard",
+                    segment=str(b_idx),
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                from services.remake.output_recovery import latest_response_text, recover_short_rows
+
+                material = {}
+                for seg in (f"{b_idx}-frames", f"{b_idx}-readmit", str(b_idx)):
+                    text = await latest_response_text(
+                        params["task_id"],
+                        f"model:remake:RemakeShortStoryboard:{seg}",
+                    )
+                    if text:
+                        material = recover_short_rows(text, intervals, RemakeShortStoryboard)
+                        if material:
+                            break
+                for seq_no, item in material.items():
+                    await save_shot(seq_no, item)
+                if isinstance(exc, asyncio.CancelledError) or len(material) != len(intervals):
+                    raise
+            else:
+                material = (
+                    delivered_batch(raw, intervals)
+                    if direct
+                    else RemakeShortStoryboard.model_validate(raw).materialize(intervals)
+                )
+
+        if not direct and not {span["sequence"] for span in intervals}.issubset(material):
+            raise ValueError("Saved storyboard does not cover every unfinished source interval")
+        for span in intervals:
+            seq_no = span["sequence"]
+            if seq_no not in results and seq_no in material:
+                await save_shot(seq_no, material[seq_no])
+
+    tasks = [asyncio.create_task(run_batch(b_idx, seqs)) for b_idx, seqs in batches]
+    try:
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+
+    return [
+        {
+            **results[i],
+            "shot_index": i,
+            "file": path.name,
+            "source_interval": evidence[path.name]["interval"],
+        }
+        for i, path in enumerate(paths, 1)
+        if i in results
+    ]

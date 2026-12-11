@@ -1,0 +1,569 @@
+"""关键帧网格拼图、SeedASR 前置音轨证据、拆解精简指令与 v6 微批重制流水线回归测试。"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import cv2
+import numpy as np
+import pytest
+
+from models.agent_operation import AgentOperation
+from models.ai_task import AiTask
+from models.asset import Asset
+from models.chapter import Chapter
+from models.config import AiModelConfig
+from models.novel import Novel
+from models.remake_source import RemakeSource
+from models.scene import Scene
+from models.usage_record import ModelUsageRecord
+from prompts.remake import (
+    frame_sheet_assets_instruction,
+    frame_sheet_storyboard_instruction,
+)
+from prompts.skill_pack import SkillSnapshot, instructions, snapshot_skills
+from schemas.remake_media import MediaSheets, MediaWorkerRequest
+from services.creation_agent.skill_execution import _audit_messages, current_execution
+from services.remake.audio_evidence import (
+    ExtractedRemakeAudio,
+    collect_remake_audio_evidence,
+    extract_remake_audio_sync,
+    normalize_asr_utterances,
+    slice_shot_audio,
+)
+from services.remake.checkpoints import write_scene_manifest
+from services.remake.frame_sheets import (
+    MAX_SHEET_PIXELS,
+    MAX_SHEET_SIDE,
+    MAX_TAIL_SIDE,
+    RemakeSheetsBundle,
+    build_remake_sheets,
+    encode_lowres_clip,
+)
+from services.remake.gateway import RemakeVideoAnalysisError, RemakeVideoAnalysisGateway
+from services.remake.media_worker import execute as execute_worker
+from services.remake.persistence import remake_result_persistence
+from services.remake.pipeline import RemakeDecompositionPipeline
+from services.remake.remote_media import MediaWorkerConnection, RemoteMediaError, RemoteMediaSession
+from test.remake_fixtures import design_fields, remake_shot, synthetic_snapshot
+from test.test_services.test_remake_gateway import _Client, _completion, _config
+from utils.enums import AiTaskTypeEnum
+
+
+def _make_multi_scene_video(path: Path, *, portrait: bool = True, with_audio: bool = True) -> Path:
+    size = "360x640" if portrait else "640x360"
+    audio_inputs = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000:duration=6.0"] if with_audio else []
+    audio_maps = ["-map", "3:a", "-c:a", "aac"] if with_audio else ["-an"]
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-y",
+            "-f", "lavfi", "-i", f"color=c=navy:s={size}:r=16:d=2.0",
+            "-f", "lavfi", "-i", f"color=c=darkred:s={size}:r=16:d=2.0",
+            "-f", "lavfi", "-i", f"color=c=darkgreen:s={size}:r=16:d=2.0",
+            *audio_inputs,
+            "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+            "-map", "[v]", *audio_maps,
+            "-pix_fmt", "yuv420p", "-c:v", "libx264",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return path
+
+
+def _make_panning_video(path: Path) -> Path:
+    w, h, fps, n_frames = 320, 180, 12, 24
+    raw = bytearray()
+    canvas = np.zeros((h, w * 2, 3), dtype=np.uint8)
+    for x in range(0, w * 2, 24):
+        canvas[:, x:x + 10] = (40, 200, 240)
+    canvas[40:140, 80:160] = (230, 60, 50)
+    canvas[50:120, 260:340] = (60, 220, 90)
+    for idx in range(n_frames):
+        offset = idx * 6  # 镜头向右平移扫描
+        frame = canvas[:, offset:offset + w]
+        raw.extend(frame.tobytes())
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-nostdin", "-y",
+            "-f", "rawvideo", "-pixel_format", "rgb24",
+            "-video_size", f"{w}x{h}", "-framerate", str(fps), "-i", "pipe:0",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+        ],
+        input=bytes(raw),
+        check=True,
+    )
+    return path
+
+
+@pytest.mark.parametrize("portrait", [True, False])
+def test_frame_sheets_detect_sub_four_second_cuts_and_bound_sheet_pixels(tmp_path: Path, portrait: bool):
+    video = _make_multi_scene_video(tmp_path / "drama.mp4", portrait=portrait, with_audio=False)
+    bundle = build_remake_sheets(video, tmp_path / "sheets", shot_limit=15, natural_cuts=True)
+
+    assert len(bundle.shot_sheet_paths) == 1
+    assert len(bundle.overview_paths) == 1
+    assert len(bundle.overview_timeline) == 3  # 蓝、红、绿三个 2s 子场景全部被去重保留
+
+    sheet_img = cv2.imread(str(bundle.shot_sheet_paths[0]))
+    assert sheet_img is not None
+    sh, sw = sheet_img.shape[:2]
+    assert max(sh, sw) <= MAX_SHEET_SIDE
+    assert sh * sw <= MAX_SHEET_PIXELS
+
+    tail_img = cv2.imread(str(bundle.tail_frame_paths[0]))
+    assert tail_img is not None
+    assert max(tail_img.shape[:2]) <= MAX_TAIL_SIDE
+
+    meta = bundle.boundaries["shot-001.jpg"]
+    detected_cuts = meta["visual_hints"]["detected_cuts"]
+    assert len(detected_cuts) == 2
+    assert any(abs(c - 2.0) <= 0.2 for c in detected_cuts)
+    assert any(abs(c - 4.0) <= 0.2 for c in detected_cuts)
+
+
+def test_frame_sheets_measure_camera_pan_and_encode_lowres_proxy(tmp_path: Path):
+    video = _make_panning_video(tmp_path / "pan.mp4")
+    bundle = build_remake_sheets(video, tmp_path / "sheets", shot_limit=15, natural_cuts=True)
+    hints = bundle.boundaries["shot-001.jpg"]["visual_hints"]
+    assert hints["camera_hint"] == "pan_right"
+
+    proxy = encode_lowres_clip(video, 0.0, 1.5, tmp_path / "proxy.mp4", include_audio=False)
+    assert proxy.is_file() and proxy.stat().st_size > 0
+
+
+def test_audio_extraction_and_cross_cut_utterance_slicing(tmp_path: Path):
+    silent_video = _make_multi_scene_video(tmp_path / "silent.mp4", with_audio=False)
+    no_audio = extract_remake_audio_sync(silent_video, tmp_path / "no_audio")
+    assert not no_audio.has_audio and no_audio.is_silent
+
+    voiced_video = _make_multi_scene_video(tmp_path / "voiced.mp4", with_audio=True)
+    has_audio = extract_remake_audio_sync(voiced_video, tmp_path / "voiced")
+    assert has_audio.has_audio and not has_audio.is_silent and len(has_audio.mp3_bytes) > 100
+
+    utterances = normalize_asr_utterances([
+        {"text": "第一句完整台词。", "start_time": 400, "end_time": 4120, "additions": {"speaker": "1"}},
+        {"text": "跨切点继续说的长句。", "start_time": 3600, "end_time": 5400, "speaker": "2"},
+    ])
+    evidence = {
+        "asr_status": "ok",
+        "has_audio": True,
+        "window_db": [-22.0] * 80,
+        "transients": [1.5, 4.8],
+        "utterances": utterances,
+    }
+    # 第 2 镜 [4.0s, 8.0s)：第一句仅 0.12s 尾音滑过 4.0s 切点，必须被自动过滤；第二句真实跨切点保留并标记
+    sliced = slice_shot_audio(evidence, 4.0, 8.0)
+    assert len(sliced["heard_utterances"]) == 1
+    line = sliced["heard_utterances"][0]
+    assert line["text"] == "跨切点继续说的长句。"
+    assert line["speaker_hint"] == "S2"
+    assert line["crosses_from_previous"] is True
+    assert line["utterance_onset_seconds"] == 3.6
+    assert sliced["audio_cues"]["transient_seconds"] == [4.8]
+
+
+@pytest.mark.asyncio
+async def test_collect_audio_evidence_bills_once_checkpoints_and_degrades_gracefully(tmp_path: Path, monkeypatch):
+    novel = await Novel.create(name="ASR重制计费", workflow_kind="remake")
+    asr_cfg = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.audio_recognition.value,
+        task_types=[AiTaskTypeEnum.audio_recognition.value],
+        name="seedasr",
+        base_url="https://openspeech.example.test/api/v3/auc/bigmodel",
+        api_key="app:token",
+        model="volc.seedasr.auc",
+        api_protocol="volcengine_openspeech",
+        is_active=True,
+        pricing={"type": "asr", "currency": "CNY", "billing_unit": "minute", "price_per_minute": 0.06},
+    )
+
+    fake_extracted = ExtractedRemakeAudio(
+        has_audio=True,
+        is_silent=False,
+        duration_seconds=30.0,
+        mp3_bytes=b"MP3DATA",
+        window_db=[-20.0] * 300,
+        transients=[2.1],
+    )
+    recognize_mock = AsyncMock(
+        return_value=[{"text": "住手！", "start_time": 1000, "end_time": 2200, "additions": {"speaker": "1"}}]
+    )
+    monkeypatch.setattr("services.remake.audio_evidence.VolcSeedAsrClient.recognize", recognize_mock)
+
+    saved: dict = {}
+
+    async def checkpoint(key, fn):
+        if key not in saved:
+            saved[key] = await fn()
+        return saved[key]
+
+    first = await collect_remake_audio_evidence(
+        tmp_path / "src.mp4",
+        tmp_path / "work",
+        novel_id=novel.id,
+        team_id=None,
+        user_id=None,
+        saved=saved,
+        checkpoint=checkpoint,
+        extractor=lambda *_: fake_extracted,
+    )
+    assert first["asr_status"] == "ok"
+    assert first["utterances"][0]["text"] == "住手！"
+    assert first["utterances"][0]["speaker_hint"] == "S1"
+    assert recognize_mock.await_count == 1
+    assert recognize_mock.await_args.kwargs["enable_speaker_info"] is True
+    assert await ModelUsageRecord.filter(novel_id=novel.id, task_type=AiTaskTypeEnum.audio_recognition.value).count() == 1
+
+    # 重试复用 saved["remake:asr"]，绝不二次调用或重复计费
+    second = await collect_remake_audio_evidence(
+        tmp_path / "src.mp4",
+        tmp_path / "work",
+        novel_id=novel.id,
+        team_id=None,
+        user_id=None,
+        saved=saved,
+        checkpoint=checkpoint,
+        extractor=lambda *_: pytest.fail("must reuse saved ASR receipt"),
+    )
+    assert second == first
+    assert recognize_mock.await_count == 1
+    assert await ModelUsageRecord.filter(novel_id=novel.id, task_type=AiTaskTypeEnum.audio_recognition.value).count() == 1
+
+    # 未启用 ASR 模型时不报错阻塞，优雅降级为 not_configured
+    asr_cfg.is_active = False
+    await asr_cfg.save()
+    degraded = await collect_remake_audio_evidence(
+        tmp_path / "src.mp4",
+        tmp_path / "work2",
+        novel_id=novel.id,
+        team_id=None,
+        user_id=None,
+        saved={},
+        checkpoint=lambda _k, fn: fn(),
+        extractor=lambda *_: fake_extracted,
+    )
+    assert degraded["asr_status"] == "not_configured"
+    assert degraded["utterances"] == []
+
+
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_sections(language: str):
+    snapshot = SkillSnapshot.model_validate(snapshot_skills())
+    legacy = instructions(snapshot, language, "remake", output_kind="professional_video_prompt_material")
+    slim = instructions(snapshot, language, "remake", output_kind="frame_sheet_storyboard")
+
+    assert len(slim) < len(legacy) * 0.5
+    assert snapshot.read("blocking_guide") not in slim
+    assert snapshot.read("storyboard") not in slim
+    assert snapshot.read("speech_pacing") in slim
+    assert ("核心生成指令" in slim) or ("Primary generation instruction" in slim)
+
+    assert "overview_timeline" in frame_sheet_assets_instruction(language, has_asr=True)
+    assert "CUT" in frame_sheet_storyboard_instruction(language, has_asr=True, has_previous_tail=True)
+    assert "CUT" in frame_sheet_storyboard_instruction(language, has_asr=False, has_previous_tail=False)
+
+
+@pytest.mark.asyncio
+async def test_gateway_supports_multi_image_urls_redacts_platform_image_audit_and_falls_back_from_video(tmp_path: Path, monkeypatch):
+    from pydantic_ai.messages import ImageUrl, ModelRequest, UserPromptPart
+
+    img1 = tmp_path / "tail-001.jpg"
+    img2 = tmp_path / "shot-002.jpg"
+    img1.write_bytes(b"JPEG-1")
+    img2.write_bytes(b"JPEG-2")
+
+    # 1) Standalone OpenAI-compatible Chat Completions 发送标准 image_url
+    client = _Client([_completion({"shots": []})])
+    gateway = RemakeVideoAnalysisGateway(_config(), client=client)
+    await gateway.analyze_one(
+        index=1,
+        path=img2,
+        media_paths=[img1, img2],
+        prompt="拆解拼图",
+        schema_name="frame_sheet_storyboard",
+        response_schema={"type": "object"},
+        include_segment_metadata=False,
+    )
+    sent_content = client.endpoint.requests[0]["messages"][0]["content"]
+    assert [part["type"] for part in sent_content] == ["text", "image_url", "image_url"]
+    assert all(part["image_url"]["url"].startswith("data:image/jpeg;base64,") for part in sent_content[1:])
+
+    # 2) CAT 平台临时签名图片 URL 不写入审计历史明文
+    secret_url = "https://cat-signed.example.test/media/temp-sheet.jpg?token=secret123"
+    audited = _audit_messages([ModelRequest(parts=[UserPromptPart([ImageUrl(url=secret_url, media_type="image/jpeg")])])])
+    assert secret_url not in json.dumps(audited)
+    assert "temporary image" in json.dumps(audited)
+
+    # 3) 可选低清视频模式遇到不支持 video_url (HTTP 400) 时自动无缝回退到拼图 image_url
+    bad_video = tmp_path / "batch-001.mp4"
+    bad_video.write_bytes(b"MP4")
+    calls = []
+
+    async def fake_request_one(**kwargs):
+        calls.append(kwargs["media_paths"])
+        if kwargs["media_paths"] == [bad_video]:
+            raise RemakeVideoAnalysisError("Invalid content type: video_url", error_code="REMAKE_ANALYSIS_REQUEST_INVALID")
+        return {"looks": [], "shots": []}
+
+    monkeypatch.setattr(gateway, "_request_one", fake_request_one)
+    fallback_out = await gateway.analyze_one(
+        index=1,
+        path=bad_video,
+        media_paths=[bad_video],
+        fallback_media_paths=[img1, img2],
+        prompt="",
+        schema_name="frame_sheet_storyboard",
+        response_schema={},
+        include_segment_metadata=False,
+    )
+    assert fallback_out == {"looks": [], "shots": []}
+    assert calls == [[bad_video], [img1, img2]]
+
+
+@pytest.mark.asyncio
+async def test_v6_pipeline_batches_seven_shots_into_two_sheet_requests_and_resumes_unfinished_batch(tmp_path: Path, monkeypatch):
+    novel = await Novel.create(name="v6微批重制", workflow_kind="remake", shot_duration_max=15)
+    chapter = await Chapter.create(novel=novel, number=1, name="第1集", content="")
+    source = await RemakeSource.create(
+        novel=novel,
+        chapter=chapter,
+        episode_number=1,
+        source_kind="upload",
+        storage_provider="local",
+        object_key="remake/sources/ep1.mp4",
+        original_filename="ep1.mp4",
+        mime_type="video/mp4",
+        size_bytes=120,
+        duration_seconds=28.0,
+        width=720,
+        height=1280,
+        container_format="mp4",
+        checksum="f" * 64,
+    )
+    task = await AiTask.create(task_type=AiTaskTypeEnum.remake_decomposition.value, status=2)
+    video = tmp_path / "ep1.mp4"
+    video.write_bytes(b"raw-source-never-reencoded")
+
+    monkeypatch.setattr("services.remake.pipeline.media_session", lambda: nullcontext(None))
+
+    def build_fake_sheets(_video_path: Path, output_dir: Path, **_kwargs) -> RemakeSheetsBundle:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        overview = output_dir / "overview-01.jpg"
+        overview.write_bytes(b"OVERVIEW-JPEG")
+        shots, tails, durations, boundaries = [], [], [], {}
+        for idx in range(1, 8):
+            s_path = output_dir / f"shot-{idx:03d}.jpg"
+            t_path = output_dir / f"tail-{idx:03d}.jpg"
+            s_path.write_bytes(f"SHOT-{idx}".encode())
+            t_path.write_bytes(f"TAIL-{idx}".encode())
+            shots.append(s_path)
+            tails.append(t_path)
+            durations.append(4.0)
+            boundaries[s_path.name] = {
+                "start_seconds": (idx - 1) * 4.0,
+                "end_seconds": idx * 4.0,
+                "output_seconds": 4,
+                "internal_cuts": [],
+                "visual_hints": {"camera_hint": "static", "motion_level": "medium", "tile_seconds": [(idx - 1) * 4.0]},
+                "tail_file": t_path.name,
+            }
+        (output_dir / "boundaries.json").write_text(json.dumps(boundaries))
+        timeline = [{"tile": 1, "frame_seconds": 0.0, "observed_intervals": [{"start_seconds": 0.0, "end_seconds": 28.0}]}]
+        (output_dir / "overview.json").write_text(json.dumps({"files": ["overview-01.jpg"], "timeline": timeline}))
+        return RemakeSheetsBundle([overview], shots, tails, durations, boundaries, timeline)
+
+    async def fake_audio(*_args, **_kwargs):
+        return {
+            "asr_status": "ok",
+            "has_audio": True,
+            "is_silent": False,
+            "duration_seconds": 28.0,
+            "window_db": [-20.0] * 280,
+            "transients": [5.2],
+            "utterances": [
+                {"start_seconds": (idx - 1) * 4.0 + 0.5, "end_seconds": (idx - 1) * 4.0 + 2.2, "speaker_hint": "S1", "text": f"第{idx}镜台词"}
+                for idx in range(1, 8)
+            ],
+        }
+
+    recorded_calls: list[dict] = []
+    fail_second_batch = True
+
+    class BatchGateway:
+        def __init__(self, config):
+            self.config = config
+            self.usage = {"prompt_tokens": 420, "completion_tokens": 180, "total_tokens": 600}
+            self.timings = []
+
+        async def analyze_one(self, **kwargs):
+            recorded_calls.append(kwargs)
+            self.timings.append({"index": kwargs["index"], "schema_name": kwargs["schema_name"], "duration_ms": 500, "attempts": 1, "status": "completed"})
+            if kwargs["schema_name"] == "global_key_assets":
+                assert [p.name for p in kwargs["media_paths"]] == ["overview-01.jpg"]
+                assert len(kwargs["context"]["audio_transcript"]) == 7
+                return {
+                    "characters": [{"name": "沈青", "label": "人物", "description": "玄衣剑客", "visual_fields": design_fields(), "appearances": [{"start_seconds": 0, "end_seconds": 28}]}],
+                    "scenes": [{"name": "竹林", "description": "雨夜竹林", "visual_fields": design_fields("scene"), "appearances": [{"start_seconds": 0, "end_seconds": 28}]}],
+                    "objects": [],
+                }
+            assert kwargs["schema_name"] == "frame_sheet_storyboard"
+            if kwargs["index"] == 2 and fail_second_batch:
+                raise RemakeVideoAnalysisError("upstream temporary disconnect")
+            batch_shots = []
+            for span in kwargs["context"]["intervals"]:
+                seq = span["sequence"]
+                start_s = span["start_seconds"]
+                base = remake_shot(seq, 4)
+                batch_shots.append({
+                    "sequence": seq,
+                    "look": 1,
+                    "description": f"沈青在竹林驻足观察第{seq}幕。",
+                    "shot_size_and_camera": base["shot_size_and_camera"],
+                    "time_setting": base["time_setting"],
+                    "environment": "深夜竹林，冷雨密集落下。",
+                    "spatial_relationships": "沈青站在竹林中央，镜头正对沈青。",
+                    "visual_prose": "沈青立于竹林雨幕中。",
+                    "actions": [{"start": start_s, "end": start_s + 4.0, "text": "@沈青缓缓按住剑柄。"}],
+                    "camera_movement": "固定机位",
+                    "dialogue": [f"{start_s + 0.5:g}s-{start_s + 2.2:g}: @沈青（冷峻）：第{seq}镜台词"],
+                    "narration": [],
+                    "sound_design": {"ambience": "雨声", "cues": []},
+                    "last_visible_state": "沈青右手按在剑柄上。",
+                    "asset_refs": [
+                        {"asset_id": "character-001", "asset_name": "沈青", "asset_type": "character"},
+                        {"asset_id": "scene-001", "asset_name": "竹林", "asset_type": "scene"},
+                    ],
+                })
+            from schemas.remake_short import ShotLook
+
+            sample_shot = remake_shot(1, 4)
+            look = {k: sample_shot[k] for k in ShotLook.model_fields}
+            return {"looks": [look], "shots": batch_shots}
+
+    params = {
+        "task_id": str(task.id),
+        "novel_id": novel.id,
+        "remake_context_version": 6,
+        "remake_shot_limit": 15,
+        "remake_action_memory": "timeline",
+        "remake_visible_references": True,
+        "remake_identity_evidence": True,
+        "remake_cast_appearances": True,
+        "remake_asset_appearances": True,
+        "remake_assets_first": True,
+        "remake_batch_shots": 4,
+    }
+    cache_dir = tmp_path / "scene-cache"
+    pipeline = RemakeDecompositionPipeline(
+        gateway_factory=BatchGateway,
+        prepare_video=lambda *_a, **_kw: pytest.fail("v6 frames mode must not run full-video re-encode"),
+        sheet_builder=build_fake_sheets,
+        audio_collector=fake_audio,
+    )
+
+    # 第一次运行：Batch 1 (镜头 1~4) 成功落库，Batch 2 (镜头 5~7) 失败
+    token = current_execution.set(SimpleNamespace(params=params, snapshot=synthetic_snapshot(), language="zh"))
+    try:
+        with pytest.raises(RemakeVideoAnalysisError, match="disconnect"):
+            await pipeline.run(
+                source=source,
+                source_path=video,
+                model_config=SimpleNamespace(id=11, model="gpt-4o-vision", concurrency=4),
+                work_dir=tmp_path / "run1",
+                scene_cache=cache_dir,
+            )
+    finally:
+        current_execution.reset(token)
+
+    assert await AgentOperation.filter(task=task, key__startswith="model:remake:RemakeShot:", state="completed").count() == 4
+    # 验证第 2 批请求首张图携带了上一批末尾的 tail-004.jpg，后接 shot-005..007.jpg
+    batch2_call = next(c for c in recorded_calls if c["schema_name"] == "frame_sheet_storyboard" and c["index"] == 2)
+    assert [p.name for p in batch2_call["media_paths"]] == ["tail-004.jpg", "shot-005.jpg", "shot-006.jpg", "shot-007.jpg"]
+
+    # 第二次重试：复用缓存拼图、已完成资产与前 4 镜，仅补发 Batch 2 的 1 次请求
+    fail_second_batch = False
+    recorded_calls.clear()
+    await AiTask.filter(id=task.id).update(
+        request_params={**params, "model_config_id": 11}
+    )
+    # 写入上一轮资产完成凭据以验证断点续跑
+    await AgentOperation.create(
+        task=task,
+        key="model:remake:RemakeTimedAssets:1",
+        state="completed",
+        result={
+            "characters": [{"name": "沈青", "label": "人物", "description": "玄衣剑客", "visual_fields": design_fields(), "appearances": [{"start_seconds": 0, "end_seconds": 28}]}],
+            "scenes": [{"name": "竹林", "description": "雨夜竹林", "visual_fields": design_fields("scene"), "appearances": [{"start_seconds": 0, "end_seconds": 28}]}],
+            "objects": [],
+        },
+    )
+    retry_task = await AiTask.create(task_type=AiTaskTypeEnum.remake_decomposition.value, status=2)
+    retry_params = {**params, "task_id": str(retry_task.id), "retry_of_task_id": str(task.id), "model_config_id": 11}
+    await AiTask.filter(id=retry_task.id).update(request_params=retry_params)
+    retry_pipeline = RemakeDecompositionPipeline(
+        gateway_factory=BatchGateway,
+        prepare_video=lambda *_a, **_kw: pytest.fail("must not re-encode"),
+        sheet_builder=lambda *_a, **_kw: pytest.fail("retry must reuse cached sheets without decoding video"),
+        audio_collector=fake_audio,
+    )
+    token = current_execution.set(SimpleNamespace(params=retry_params, snapshot=synthetic_snapshot(), language="zh"))
+    try:
+        result = await retry_pipeline.run(
+            source=source,
+            source_path=video,
+            model_config=SimpleNamespace(id=11, model="gpt-4o-vision", concurrency=4),
+            work_dir=tmp_path / "run2",
+            scene_cache=cache_dir,
+        )
+        summary = await remake_result_persistence.persist(
+            source=source,
+            assets=result.assets,
+            prompt_document=result.prompt_document,
+            pipeline_metadata=result.metadata,
+        )
+    finally:
+        current_execution.reset(token)
+
+    # 重试仅发出 Batch 2 这一条分镜微批调用！
+    assert len(recorded_calls) == 1
+    assert recorded_calls[0]["schema_name"] == "frame_sheet_storyboard" and recorded_calls[0]["index"] == 2
+    assert summary == {"asset_count": 2, "scene_count": 7}
+    assert result.metadata["pipeline"] == "frame_sheets_micro_batch_v6"
+    assert result.metadata["media_mode"] == "frames"
+    assert result.metadata["asr_status"] == "ok"
+
+    scenes = await Scene.filter(chapter_id=chapter.id).order_by("sequence")
+    assert len(scenes) == 7
+    assert "[0.0s-4.0s]" in scenes[0].description and "沈青" in scenes[0].description
+    assert scenes[0].metadata["source_range"] == {"start": 0.0, "end": 4.0}
+    assert await Asset.filter(novel_id=novel.id).count() == 2
+
+
+@pytest.mark.asyncio
+async def test_remote_worker_build_sheets_action_and_session_transfer(tmp_path: Path, monkeypatch):
+    from uuid import uuid4
+
+    job_id = uuid4()
+    execute_worker(MediaWorkerRequest(action="create", job_id=job_id), tmp_path)
+    work = tmp_path / "jobs" / job_id.hex
+    _make_multi_scene_video(work / "source.mp4", with_audio=False)
+    out = execute_worker(
+        MediaWorkerRequest(action="build_sheets", job_id=job_id, shot_limit=15, natural_cuts=True),
+        tmp_path,
+    )
+    parsed = MediaSheets.model_validate(out)
+    assert parsed.overview_files == ["overview-01.jpg"]
+    assert parsed.shots[0].filename == "shot-001.jpg"
+    assert parsed.shots[0].tail_filename == "tail-001.jpg"
+
+    # 未升级工作机时给出明确错误指引
+    session = RemoteMediaSession(MediaWorkerConnection(host="worker.example"))
+    with pytest.raises(RemoteMediaError, match="关键帧拼图"):
+        await session.build_sheets(work / "source.mp4", tmp_path / "dl")

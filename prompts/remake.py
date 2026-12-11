@@ -397,3 +397,83 @@ def registered_catalog_instruction(language):
             "The assets catalog contains the registered subjects for this episode. Use the supplied id, name and type "
             "for each registered subject present in the target clip. Clip time zero corresponds to source_interval.start_seconds; "
             "use that offset for absolute action and sound times.")
+
+
+def frame_sheet_assets_instruction(language: str, *, has_asr: bool) -> str:
+    if language == "zh":
+        audio_rule = (
+            "context.audio_transcript 是全集语音识别得到的带时间码台词，仅供辅助确认角色称呼与身份关系，不把仅在台词中被提及而未出镜的对象列为视觉资产。"
+            if has_asr
+            else "本次未附音轨转录，仅依据拼图可见画面与可读字幕确认资产身份，不编造未出镜对象。"
+        )
+        return (
+            "所附图片是按时间顺序抽取并去重的全集代表帧网格拼图，每格左上角标有格号与原片秒数，context.overview_timeline 列出了各格对应的实际出镜时间区间。"
+            "请据此提取全集实际出镜的人物/群像/动物（characters）、场景（scenes）与关键道具（objects），填写具体稳定视觉设定与 visual_fields，"
+            "并结合格号秒数与 overview_timeline 填写 appearances 起止秒数。"
+            + audio_rule
+        )
+    audio_rule = (
+        "context.audio_transcript provides time-aligned ASR dialogue lines across the episode to help confirm character names and roles; never list subjects that are only mentioned without appearing on screen."
+        if has_asr
+        else "No audio transcript is attached; identify subjects strictly from visible tiles and readable captions without inventing unseen assets."
+    )
+    return (
+        "The attached images are deduplicated whole-episode representative frame contact sheets in chronological order. "
+        "Each tile's top-left badge shows its tile number and exact source second, paired with context.overview_timeline intervals. "
+        "Extract every actually visible character/group/animal (characters), setting (scenes) and key prop (objects), fill concrete visual design prose and visual_fields, "
+        "and populate appearances using the observed source-time intervals. "
+        + audio_rule
+    )
+
+
+def frame_sheet_storyboard_instruction(
+    language: str,
+    *,
+    has_asr: bool,
+    has_previous_tail: bool,
+) -> str:
+    if language == "zh":
+        media_order = (
+            "所附第 1 张单帧图是上一分镜结束画面（仅供核对开场衔接，正文中严禁复述上一镜或假设存在参考尾帧）；其后每张网格拼图按顺序一一对应 intervals 中的一个分镜区间。"
+            if has_previous_tail
+            else "所附每张网格拼图按顺序一一对应 intervals 中的一个分镜区间。"
+        )
+        audio_rule = (
+            "每个区间的 heard_utterances 来自原声毫秒级语音识别：请结合拼图口型、角色站位与画面烧录字幕校对同音专名并绑定说话人标准名；"
+            "标有 crosses_from_previous 的句子只写落在本区间内的剩余字词，绝不重复上一镜已说完的台词。"
+            if has_asr
+            else "本次无原声语音识别：对白与旁白仅在拼图画面存在清晰可读对白字幕时照录，无可读对白字幕时留空数组，绝不凭画面口型编造台词。"
+        )
+        return (
+            media_order
+            + "拼图每格左上角标有 `#格号 原片秒数 (+段内秒数)`，带 `CUT` 与左侧亮色竖条的格子表示该处发生镜内机位切换。"
+            "按 intervals 的 sequence 逐一输出完整分镜，摄影与画风相同者写入 looks 一次并按 1 起始序号引用："
+            "1) 每条分镜必须能独立成片，visual_prose 只写本区间首格开场静态画面，last_visible_state 只写末格最终可见物理状态；"
+            "2) actions 按时间顺序写清可见动作变化与镜内切镜衔接，start/end 填原片绝对秒数，参考 visual_hints 的实测运镜与切点线索（与画面冲突时以画面为准，严禁脑补未发生的转身或大幅位移）；"
+            "3) "
+            + audio_rule
+            + "结合 audio_cues 的音量与突发声响秒数及画面动作填写 sound_design.ambience 与带原片绝对秒数的 cues；"
+            "4) 优先使用 assets 已登记的 id、name、type 填写 asset_refs（新可见场景或道具亦如实补充），所有分镜字段与 sound_design 同级。"
+        )
+    media_order = (
+        "The first attached single-frame image is the preceding shot's closing frame (for continuity inspection only; never recap it or assume a reference tail frame in prose); each subsequent contact sheet corresponds 1-to-1 in order to an interval in intervals. "
+        if has_previous_tail
+        else "Each attached contact sheet corresponds 1-to-1 in order to an interval in intervals. "
+    )
+    audio_rule = (
+        "Each interval's heard_utterances come from millisecond-aligned speech recognition: cross-check names/homophones against visible burned-in captions on the tiles and attribute each line to the speaking character's canonical name; "
+        "when crosses_from_previous is true, keep only the remaining words spoken inside this interval without repeating completed lines. "
+        if has_asr
+        else "No ASR transcript is available: record dialogue or narration strictly from clearly legible burned-in dialogue captions on the tiles, leaving empty arrays when none are legible without guessing from lip movement. "
+    )
+    return (
+        media_order
+        + "Each tile badge shows `#tile source_seconds (+offset_seconds)`, and `CUT` with a left accent bar marks an internal camera cut. "
+        "Cover every requested sequence in intervals once, placing shared photographic settings in looks (1-based index): "
+        "1) Each shot must stand alone: visual_prose describes only the opening tile's static frame, and last_visible_state describes only the closing tile's physical state; "
+        "2) Write ordered actions with absolute source start/end seconds, carrying state cleanly across internal cuts and using visual_hints as measured camera/motion cues (frames win on conflict; never invent unseen limb actions); "
+        "3) "
+        + audio_rule
+        + "Use audio_cues (sound presence, dB and transient timestamps) together with visible physical events to populate sound_design.ambience and timed cues in absolute source seconds; "
+        "4) Prefer registered assets catalog id, name and type in asset_refs (adding newly visible settings or props if absent), keeping asset_refs, dialogue, narration and last_visible_state as sibling shot fields alongside sound_design."
+    )

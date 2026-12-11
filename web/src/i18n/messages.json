@@ -2956,6 +2956,7 @@
     "关闭": "Close",
     "能力用途": "Capabilities",
     "可同时选择多个用途；勾选“重制”表示该模型支持视频输入并可用于来源视频拆解。": "Select multiple uses. “Remake” requires video input support for source video analysis.",
+    "可同时选择多个用途；勾选“重制”表示该模型支持多模态看图（或视频输入）并可用于来源视频拆解。": "Select multiple uses. “Remake” uses multimodal vision (image or video input) for source video analysis.",
     "配置名称": "Configuration name",
     "例如：豆包 Seed 1.6": "For example: Doubao Seed 1.6",
     "输入模型服务密钥": "Enter model service key",

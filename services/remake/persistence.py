@@ -351,6 +351,12 @@ class RemakeResultPersistence:
                 "confidence": item.get("confidence"),
                 "pipeline": dict(pipeline_metadata),
             }
+            if isinstance(span := item.get("source_interval"), dict) and "start_seconds" in span and "end_seconds" in span:
+                scene_metadata["source_range"] = {
+                    "start": round(float(span["start_seconds"]), 3),
+                    "end": round(float(span["end_seconds"]), 3),
+                }
+            summary_desc = _shot_timeline_summary(sequence, item)
             if insert_only:
                 scene_metadata["partial_prompt_hash"] = hashlib.sha256(item["prompt"].encode()).hexdigest()
             elif saved_hash := scene_metadata.pop("partial_prompt_hash", None):
@@ -370,7 +376,7 @@ class RemakeResultPersistence:
                     using_db=connection,
                     chapter_id=source.chapter_id,
                     sequence=sequence,
-                    description=f"重制镜头 {sequence}",
+                    description=summary_desc,
                     prompt_params=item,
                     prompt=str(item.get("prompt", "")),
                     duration=float(item.get("duration_seconds", 0) or 0),
@@ -378,7 +384,7 @@ class RemakeResultPersistence:
                     metadata=scene_metadata,
                 )
             else:
-                scene.description = f"重制镜头 {sequence}"
+                scene.description = summary_desc
                 scene.prompt_params = item
                 scene.prompt = str(item.get("prompt", ""))
                 scene.duration = float(item.get("duration_seconds", 0) or 0)
@@ -417,6 +423,23 @@ class RemakeResultPersistence:
             ):
                 await scene.delete(using_db=connection)
         return len(sequences)
+
+
+def _shot_timeline_summary(sequence: int, item: dict[str, Any]) -> str:
+    """构建 VIDEO.md L1 风格的紧凑单行镜头摘要，供分镜列表与创作助手检索按需读取。"""
+    parts: list[str] = []
+    span = item.get("source_interval")
+    if isinstance(span, dict) and "start_seconds" in span and "end_seconds" in span:
+        parts.append(f"[{float(span['start_seconds']):.1f}s-{float(span['end_seconds']):.1f}s]")
+    desc = str(item.get("description") or item.get("visual_prose") or "").strip()
+    if desc:
+        parts.append(re.sub(r"\s+", " ", desc)[:90])
+    dialogues = [str(line).strip() for line in (item.get("dialogue") or []) if str(line).strip()]
+    if dialogues:
+        parts.append(re.sub(r"\s+", " ", dialogues[0])[:60])
+    if not desc and not dialogues:
+        return f"重制镜头 {sequence}"
+    return " ".join(parts)
 
 
 def _positive_int(value: Any, fallback: int) -> int:

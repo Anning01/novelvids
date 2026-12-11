@@ -233,7 +233,7 @@ class RemakeProjectService:
                         progress=0,
                         request_params={
                             **workflow,
-                            "remake_context_version": 5,
+                            "remake_context_version": 6,
                             "remake_shot_limit": novel.shot_duration_max,
                             "remake_action_memory": "timeline",
                             "remake_visible_references": True,
@@ -242,6 +242,7 @@ class RemakeProjectService:
                             "remake_asset_appearances": True,
                             "remake_assets_first": True,
                             "remake_short_storyboard": False,
+                            "remake_batch_shots": 4,
                             "source_checksum": source.checksum,
                             **({"catalog_previous_task_id": str(created[-1][1].id)} if created else {}),
                             **({"model_config_id": payload.model_config_id} if payload.model_config_id is not None else {}),
@@ -475,7 +476,7 @@ class RemakeProjectService:
                 stage=stage,
                 progress=progress,
                 request_params={
-                    **{key: previous_params[key] for key in ("workflow_version", "assistant_model_config_id", "agent_configuration", "skill_snapshot", "remake_context_version", "remake_shot_limit", "remake_action_memory", "remake_visible_references", "remake_assets_first", "remake_identity_evidence", "remake_cast_appearances", "remake_asset_appearances", "remake_short_storyboard", "source_checksum", "catalog_seed_task_id", "catalog_previous_task_id", "remake_block_size", "remake_episode_count") if key in previous_params},
+                    **{key: previous_params[key] for key in ("workflow_version", "assistant_model_config_id", "agent_configuration", "skill_snapshot", "remake_context_version", "remake_shot_limit", "remake_action_memory", "remake_visible_references", "remake_assets_first", "remake_identity_evidence", "remake_cast_appearances", "remake_asset_appearances", "remake_short_storyboard", "remake_media_mode", "remake_batch_shots", "source_checksum", "catalog_seed_task_id", "catalog_previous_task_id", "remake_block_size", "remake_episode_count") if key in previous_params},
                     **({"model_config_id": model_config_id} if model_config_id is not None else {}),
                     "novel_id": source.novel_id,
                     "chapter_id": source.chapter_id,
