@@ -609,6 +609,12 @@ class RemakeDecompositionPipeline:
                 raw = await run_admitted(request_assets, model_config, execution.params, receipt_name)
 
             normalized = normalize_global_assets(raw, language, separate_conflicts=True)
+            original_names = {
+                group: {item["id"]: item["name"] for item in items}
+                for group, items in normalized.items()
+            }
+            if int(execution.params.get("remake_episode_count") or 1) <= 1:
+                normalized = _promote_single_episode_base_forms(normalized, identity_catalog)
             if "remake:bindings" not in saved:
                 await remake_result_persistence.wait_for_seed(execution.params.get("catalog_previous_task_id"), source)
             bind_opts = {"use_identity_evidence": True} if execution.params.get("remake_identity_evidence") else {}
@@ -619,8 +625,17 @@ class RemakeDecompositionPipeline:
             aliases = {item["project_asset_id"]: item["aliases"] for item in identity_catalog}
             for group, items in normalized.items():
                 source_names = {item["id"]: item["name"] for item in items}
+                raw_group_names = original_names.get(group, {})
                 for item in bound[group]:
-                    item["source_names"] = [source_names[item["id"]], *aliases.get(item.get("project_asset_id"), [])]
+                    item["source_names"] = list(
+                        dict.fromkeys(
+                            [
+                                source_names[item["id"]],
+                                *([raw_group_names[item["id"]]] if raw_group_names.get(item["id"]) else []),
+                                *aliases.get(item.get("project_asset_id"), []),
+                            ]
+                        )
+                    )
             return bound
 
         assets = await timed("assets_ms", extract_assets)
@@ -720,6 +735,34 @@ class RemakeDecompositionPipeline:
 
 async def _async_val(value: Any) -> Any:
     return value
+
+
+def _promote_single_episode_base_forms(
+    normalized: dict[str, list[dict[str, Any]]],
+    identity_catalog: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """单集重制中，若新主体尚无主卡且无不带 # 的主条目，将首套造型直接作为主卡，避免生成提示词完全一致的重复衍生形态卡。"""
+    from services.remake.persistence import named_form
+
+    promoted: dict[str, list[dict[str, Any]]] = {}
+    for group, catalog_type in (("characters", "character"), ("scenes", "scene"), ("objects", "object")):
+        known_bases = {
+            str(entry["name"]).strip()
+            for entry in identity_catalog
+            if entry.get("type") == catalog_type and str(entry.get("name", "")).strip()
+        }
+        rows = [dict(item) for item in normalized.get(group, [])]
+        for item in rows:
+            base, form = named_form(item["name"])
+            if not form:
+                known_bases.add(base)
+        for item in rows:
+            base, form = named_form(item["name"])
+            if form and base not in known_bases:
+                item["name"] = base
+                known_bases.add(base)
+        promoted[group] = rows
+    return {**normalized, **promoted}
 
 
 def _read_cached_sheets(

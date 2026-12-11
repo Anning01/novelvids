@@ -76,7 +76,7 @@ class RemakeAsset(BaseModel):
 class RemakeAssets(BaseModel):
     characters: list[RemakeAsset] = Field(
         max_length=100,
-        description="角色/动物/群像独立设定（双手空手自然站立，单条目只写一套服饰，多套换装按 角色名#形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects，绝不写入角色）",
+        description="角色/动物/群像独立设定（双手空手自然站立；全片单一套服装只填纯角色名、严禁用 # 附加剧情身份或化身，仅多套不同换装时第 1 套填纯角色名、第 2 套起按 角色名#服装形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects）",
     )
     scenes: list[RemakeAsset] = Field(
         max_length=100,
@@ -107,7 +107,7 @@ class TimedCharacter(RemakeAsset):
 class RemakeCastAssets(RemakeAssets):
     characters: list[TimedCharacter] = Field(
         max_length=100,
-        description="角色/动物/群像独立设定（双手空手自然站立，单条目只写一套服饰，多套换装按 角色名#形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects，绝不写入角色）",
+        description="角色/动物/群像独立设定（双手空手自然站立；全片单一套服装只填纯角色名、严禁用 # 附加剧情身份或化身，仅多套不同换装时第 1 套填纯角色名、第 2 套起按 角色名#服装形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects）",
     )
 
 

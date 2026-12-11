@@ -280,7 +280,8 @@ def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_se
         assert "严禁出现任何人物、手部" in assets_prompt_asr
         assert "无人、无动物、无独立道具的空场景底图" in assets_prompt_asr
         assert "所有手持道具必须拆分到 objects 单独建卡" in assets_prompt_asr
-        assert "角色名#形态名" in assets_prompt_asr
+        assert "角色名#服装形态名" in assets_prompt_asr
+        assert "严禁用 `#` 追加" in assets_prompt_asr
         assert "visual_description 只写无人空环境或独立器物静态外观" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True
         )
@@ -289,7 +290,8 @@ def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_se
         assert "strictly exclude any people, hands" in assets_prompt_asr
         assert "unoccupied empty environment plate without people, animals, or standalone props" in assets_prompt_asr
         assert "extract every handheld object into objects" in assets_prompt_asr
-        assert "Name#Form" in assets_prompt_asr
+        assert "Name#OutfitForm" in assets_prompt_asr
+        assert "never append plot roles" in assets_prompt_asr
         assert "standalone static object appearance" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True
         )
@@ -594,3 +596,63 @@ async def test_remote_worker_build_sheets_action_and_session_transfer(tmp_path: 
     session = RemoteMediaSession(MediaWorkerConnection(host="worker.example"))
     with pytest.raises(RemoteMediaError, match="关键帧拼图"):
         await session.build_sheets(work / "source.mp4", tmp_path / "dl")
+
+
+@pytest.mark.asyncio
+async def test_single_episode_promotes_lone_form_without_duplicate_variant_while_keeping_multi_outfits():
+    from models.asset_variant import AssetVariant
+    from services.remake.pipeline import _promote_single_episode_base_forms
+    from services.remake.prompt_render import normalize_global_assets
+    from services.remake.single_wave import bind_shot_references
+
+    novel = await Novel.create(name="防重复子形态测试", workflow_kind="remake")
+    chapter = await Chapter.create(novel=novel, number=1, name="第1集", content="")
+    source = await RemakeSource.create(
+        novel=novel,
+        chapter=chapter,
+        episode_number=1,
+        source_kind="upload",
+        storage_provider="local",
+        object_key="remake/sources/form.mp4",
+        original_filename="form.mp4",
+        mime_type="video/mp4",
+        size_bytes=64,
+        duration_seconds=12.0,
+        width=720,
+        height=1280,
+        container_format="mp4",
+        checksum="e" * 64,
+    )
+    raw = {
+        "characters": [
+            {"name": "红衣女子#狐妖化身", "label": "人物", "description": "红裙白毛领斗篷造型"},
+            {"name": "男主#雪山棕衣", "label": "人物", "description": "棕色粗麻交领短袍造型"},
+            {"name": "男主#樵夫装", "label": "人物", "description": "灰蓝色交领短襦配深灰围裙造型"},
+        ],
+        "scenes": [],
+        "objects": [],
+    }
+    normalized = normalize_global_assets(raw, "zh", separate_conflicts=True)
+    raw_names = {item["id"]: item["name"] for item in normalized["characters"]}
+    promoted = _promote_single_episode_base_forms(normalized, [])
+    bound = await remake_result_persistence.bind_assets(source, promoted, [])
+    for item in bound["characters"]:
+        item["source_names"] = list(dict.fromkeys([item["name"], raw_names[item["id"]]]))
+
+    red_woman = await Asset.get(novel_id=novel.id, canonical_name="红衣女子")
+    assert await AssetVariant.filter(asset_id=red_woman.id).count() == 0
+
+    hero = await Asset.get(novel_id=novel.id, canonical_name="男主")
+    assert "棕色粗麻" in hero.base_traits
+    hero_variants = await AssetVariant.filter(asset_id=hero.id)
+    assert len(hero_variants) == 1
+    assert hero_variants[0].name == "樵夫装"
+    assert "灰蓝色交领短襦" in hero_variants[0].base_traits
+
+    # 分镜即使仍用原模型输出的 # 名称引用，也能无损绑定回主卡或对应换装形态
+    resolved_shots = bind_shot_references(
+        [{"asset_refs": [{"asset_id": "character-001", "asset_name": "红衣女子#狐妖化身", "asset_type": "character"}]}],
+        bound,
+        registered_ids=True,
+    )
+    assert resolved_shots[0]["asset_refs"][0]["asset_name"] == "红衣女子"
