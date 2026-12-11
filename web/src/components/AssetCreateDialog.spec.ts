@@ -1238,3 +1238,52 @@ it.each(['light', 'dark'])('browses the asset list with one image per form inste
   expect(viewer.props('src')).toBe('/base.png')
   delete document.documentElement.dataset.appTheme
 })
+
+it.each(['light', 'dark'])('allows overwriting a variant image with the current asset primary look in library mode (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: '', data: [] })
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: '', data: { items: [], pagination: { page: 1, pages: 0, page_size: 24, total: 0 } } })
+  const variant: AssetVariant = { id: 88, asset_id: editedAsset.id, name: '狐妖化身', images: ['/media/armed.png'], chapter_numbers: [1], created_at: '', updated_at: '' }
+  const parentAsset: Asset = { ...editedAsset, novel_id: 94, canonical_name: '红衣女子', main_image: '/media/base-clean.png', variants: [variant] }
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: '', data: parentAsset })
+  vi.mocked(api.assetVariants).mockResolvedValue({ code: 0, message: '', data: [variant] })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: '', data: { prompt: '红裙设定', prompt_language: 'zh' } })
+  vi.mocked(api.updateAssetVariant).mockImplementation(async (_aid, _vid, payload) => ({
+    code: 0,
+    message: '',
+    data: { ...variant, ...payload, images: payload.images || variant.images } as AssetVariant,
+  }))
+  const wrapper = mount(AssetCreateDialog, {
+    props: { open: true, kind: 'character', novelId: 94, asset: parentAsset },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    // 编辑主形象本身时不出现自身主形象卡片
+    await wrapper.findAll('.asset-mode button').find(btn => btn.text().includes('从角色库选择'))!.trigger('click')
+    expect(wrapper.findAll('.asset-library__card').some(card => card.text().includes('红衣女子 · 主形象'))).toBe(false)
+
+    // 切换到衍生形态「狐妖化身」后，「红衣女子 · 主形象」出现在列表首位并可直接选择覆盖
+    await wrapper.get('[aria-label="切换到狐妖化身"]').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.asset-mode button').find(btn => btn.text().includes('从角色库选择'))!.trigger('click')
+    await wrapper.findAll('.asset-library nav button').find(btn => btn.text().includes('项目人物'))!.trigger('click')
+    const baseCard = wrapper.findAll('.asset-library__card').find(card => card.text().includes('红衣女子 · 主形象'))
+    expect(baseCard).toBeDefined()
+    await baseCard!.trigger('click')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledWith(
+      parentAsset.id,
+      variant.id,
+      expect.objectContaining({
+        images: ['/media/base-clean.png', '/media/armed.png'],
+      }),
+      null,
+    )
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})

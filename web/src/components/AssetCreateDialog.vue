@@ -309,12 +309,34 @@ const effectiveReferenceCount = computed(() => props.asset
 const estimatedCost = computed(() => estimateAssetImageCost(
   selectedModel.value, imageParameters.value, effectiveReferenceCount.value,
 ))
-const filteredLibraryItems = computed(() => availableLibraryItems.value.filter(item => {
+const ownBaseLibraryItem = computed<LibraryItem | null>(() => {
+  if (!variantContextActive.value) return null
+  const base = promptSourceAsset.value || props.asset
+  const image = recoveredLibraryImage.value || base?.main_image || ''
+  if (!base || !image) return null
+  if (libraryProjectId.value && Number(libraryProjectId.value) !== base.novel_id) return null
+  return {
+    key: `project-${base.id}`,
+    name: `${base.canonical_name} · ${tr('主形象')}`,
+    detail: base.description || tr('主形象'),
+    image,
+    thumbnail: recoveredLibraryImage.value ? undefined : (base.main_image_thumbnail || undefined),
+    source: 'project',
+    asset: base,
+  }
+})
+const pickerLibraryItems = computed(() => {
+  const items = availableLibraryItems.value
+  const ownBase = ownBaseLibraryItem.value
+  if (!ownBase) return items
+  return [ownBase, ...items.filter(item => item.key !== ownBase.key)]
+})
+const filteredLibraryItems = computed(() => pickerLibraryItems.value.filter(item => {
   if (libraryScope.value !== 'all' && item.source !== libraryScope.value) return false
   const query = search.value.trim().toLowerCase()
   return !query || `${item.name} ${item.detail}`.toLowerCase().includes(query)
 }))
-const selectedLibrary = computed(() => availableLibraryItems.value.find(item => item.key === selectedLibraryKey.value))
+const selectedLibrary = computed(() => pickerLibraryItems.value.find(item => item.key === selectedLibraryKey.value))
 const publicHasMore = computed(() => props.kind === 'character' && publicPage.value < publicPages.value)
 const projectHasMore = computed(() => projectPage.value < projectPages.value)
 const isGroupPortrait = computed(() => props.kind === 'character' && referenceLayout.value === 'group_portrait')
