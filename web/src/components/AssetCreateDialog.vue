@@ -926,14 +926,22 @@ async function selectLibraryProject(projectId: string) {
   projectLibraryLoading.value = Boolean(projectId)
   selectedLibraryKey.value = ''
   if (!projectId) return
-  libraryScope.value = 'project'
+  if (props.kind === 'character') libraryScope.value = 'project'
   try {
-    const { data } = await catalogApi.projectCharacters(Number(projectId))
+    const { data } = props.kind === 'character'
+      ? await catalogApi.projectCharacters(Number(projectId))
+      : await catalogApi.projectAssets(Number(projectId), config.value.type)
     if (revision === projectLibraryRevision) projectLibraryItems.value = projectImageItems(data.items)
   } catch (error) {
     if (revision === projectLibraryRevision) projectLibraryError.value = (error as Error).message
   } finally {
     if (revision === projectLibraryRevision) projectLibraryLoading.value = false
+  }
+}
+
+function ensureProjectFilterReady() {
+  if (props.kind !== 'character' || libraryScope.value === 'project') {
+    void loadLibraryProjects()
   }
 }
 
@@ -945,6 +953,7 @@ function selectLibraryScope(scope: LibraryScope) {
 
 async function loadSources() {
   loadingLibrary.value = true
+  if (mode.value === 'library') ensureProjectFilterReady()
   try {
     const configPromise = api.imageGenerationModels()
     await Promise.all([
@@ -1475,6 +1484,9 @@ watch(() => props.open, value => {
   reset()
   void loadSources()
 })
+watch(mode, value => {
+  if (props.open && value === 'library') ensureProjectFilterReady()
+})
 watch(() => props.kind, () => { if (props.open) { reset(); void loadSources() } })
 watch(() => props.asset?.id, () => { if (props.open) { reset(); void loadSources() } })
 watch(() => props.asset?.main_image, () => {
@@ -1718,13 +1730,13 @@ onUnmounted(() => {
                 </label>
               </div>
               <div class="asset-reference-sources">
-                <AppButton type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" :active="referenceSource === 'library'" @click="referenceSource = referenceSource === 'library' ? null : 'library'; if (kind === 'character' && referenceSource === 'library') void loadLibraryProjects()"><Library :size="14" />{{ config.library }}</AppButton>
+                <AppButton type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" :active="referenceSource === 'library'" @click="referenceSource = referenceSource === 'library' ? null : 'library'; if (referenceSource === 'library') void loadLibraryProjects()"><Library :size="14" />{{ config.library }}</AppButton>
                 <AppButton type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" @click="resourcePickerOpen = true"><Boxes :size="14" />{{ tr('资源库') }}</AppButton>
                 <AppButton v-if="asset" type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" :active="referenceSource === 'variants'" @click="referenceSource = referenceSource === 'variants' ? null : 'variants'"><UserRound :size="14" />{{ tr('自身形态') }}</AppButton>
               </div>
               <div v-if="referenceSource" class="asset-reference-picker">
                 <header><label><Search :size="14" /><input v-model="referenceSearch" type="search" :aria-label="tr('搜索参考图片')" :placeholder="tr('搜索参考图片')" /></label><AppButton type="button" variant="ghost" size="xs" icon-only :aria-label="tr('关闭参考选择')" @click="referenceSource = null"><X :size="14" /></AppButton></header>
-                <AppSelect v-if="kind === 'character' && referenceSource === 'library'" class="asset-library__project-filter" :model-value="libraryProjectId" :options="libraryProjectOptions" :ariaLabel="tr('按项目筛选')" :disabled="libraryProjectsLoading" :menu-z-index="3000" searchable @update:model-value="selectLibraryProject" />
+                <AppSelect v-if="referenceSource === 'library'" class="asset-library__project-filter" :model-value="libraryProjectId" :options="libraryProjectOptions" :ariaLabel="tr('按项目筛选')" :disabled="libraryProjectsLoading" :menu-z-index="3000" searchable @update:model-value="selectLibraryProject" />
                 <div class="asset-reference-picker__grid" @scroll.passive="referenceSource === 'library' && onLibraryScroll($event)">
                   <template v-if="referenceSource === 'library'">
                     <button v-for="item in referenceLibraryItems" :key="item.key" type="button" :aria-label="tr('添加参考：{p0}', { p0: item.name })" :aria-pressed="referenceImages.includes(item.image)" :disabled="referenceImages.includes(item.image) || effectiveReferenceCount >= 10" @click="addReferenceImage(item.image)"><img :src="mediaUrl(item.thumbnail || imageDerivativeUrl(item.image))" alt="" @error="fallbackImage($event, mediaUrl(item.image))" /><span>{{ item.name }}</span></button>
@@ -1753,7 +1765,7 @@ onUnmounted(() => {
                 <AppButton v-for="item in [{ value: 'all', get label() { return tr('全部') } }, { value: 'public', get label() { return tr('公共数字人') } }, { value: 'project', get label() { return tr('项目人物') } }]" :key="item.value" type="button" variant="soft" size="sm" :active="libraryScope === item.value" @click="selectLibraryScope(item.value as LibraryScope)">{{ item.label }}</AppButton>
               </nav>
             </header>
-            <AppSelect v-if="kind === 'character' && libraryScope === 'project'" class="asset-library__project-filter" :model-value="libraryProjectId" :options="libraryProjectOptions" :ariaLabel="tr('按项目筛选')" :disabled="libraryProjectsLoading" :menu-z-index="3000" searchable @update:model-value="selectLibraryProject" />
+            <AppSelect v-if="kind !== 'character' || libraryScope === 'project'" class="asset-library__project-filter" :model-value="libraryProjectId" :options="libraryProjectOptions" :ariaLabel="tr('按项目筛选')" :disabled="libraryProjectsLoading" :menu-z-index="3000" searchable @update:model-value="selectLibraryProject" />
             <div class="asset-library__grid" @scroll.passive="onLibraryScroll">
               <div v-if="loadingLibrary || projectLibraryLoading" class="asset-library__state" role="status">{{ tr('正在加载资产库…') }}</div>
               <AppButton v-for="item in filteredLibraryItems" v-else :key="item.key" type="button" class="asset-library__card" :active="selectedLibraryKey === item.key" @click="selectedLibraryKey = item.key">

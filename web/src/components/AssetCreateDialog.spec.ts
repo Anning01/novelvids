@@ -47,7 +47,7 @@ vi.mock('@/api', () => ({
 
 vi.mock('@/features/resource-library/catalog', async (load) => {
   const original = await load<typeof import('@/features/resource-library/catalog')>()
-  return { ...original, catalogApi: { ...original.catalogApi, projects: vi.fn(), projectCharacters: vi.fn() } }
+  return { ...original, catalogApi: { ...original.catalogApi, projects: vi.fn(), projectAssets: vi.fn(), projectCharacters: vi.fn() } }
 })
 
 beforeEach(() => {
@@ -1287,3 +1287,84 @@ it.each(['light', 'dark'])('allows overwriting a variant image with the current 
     delete document.documentElement.dataset.appTheme
   }
 })
+
+it.each([
+  ['scene', AssetTypeEnum.SCENE, '从场景库选择', '暂无可用场景资产', '场景库'],
+  ['prop', AssetTypeEnum.ITEM, '从道具库选择', '暂无可用道具资产', '道具库'],
+] as const)(
+  'filters %s library and reference picker by project across light/dark themes and async states',
+  async (kind, expectedType, modeLabel, emptyText, refBtnLabel) => {
+    for (const theme of ['light', 'dark'] as const) {
+      document.documentElement.dataset.appTheme = theme
+      const empty = { code: 0, message: '', data: { items: [], pagination: { page: 1, pages: 0, page_size: 24, total: 0 } } }
+      vi.mocked(api.assetLibrary).mockResolvedValue(empty)
+      vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: '', data: [] })
+
+      let resolveProjects!: (val: unknown) => void
+      vi.mocked(catalogApi.projects).mockImplementationOnce(() => new Promise(resolve => { resolveProjects = resolve }) as never)
+
+      const wrapper = mount(AssetCreateDialog, {
+        props: { open: true, kind, novelId: 9 },
+        global: { components: { AppButton }, stubs: { Teleport: true } },
+      })
+      try {
+        await flushPromises()
+        // 1) 切换到「从场景库/道具库选择」，项目选择器在项目列表加载中处于 disabled 态
+        await wrapper.findAll('.asset-mode button').find(btn => btn.text().includes(modeLabel))!.trigger('click')
+        await wrapper.vm.$nextTick()
+        let picker = wrapper.findAllComponents(AppSelect).find(c => c.props('ariaLabel') === '按项目筛选')!
+        expect(picker).toBeDefined()
+        expect(picker.props('disabled')).toBe(true)
+
+        resolveProjects({ ...empty, data: { ...empty.data, items: [{ id: 31, name: '山村短剧' }, { id: 32, name: '竹林仙侠' }] } })
+        await flushPromises()
+        picker = wrapper.findAllComponents(AppSelect).find(c => c.props('ariaLabel') === '按项目筛选')!
+        expect(picker.props('disabled')).toBe(false)
+        expect(picker.props('options')).toEqual([
+          { value: '', label: '全部项目' },
+          { value: '31', label: '山村短剧' },
+          { value: '32', label: '竹林仙侠' },
+        ])
+        expect(wrapper.get('.asset-library__state').text()).toContain(emptyText)
+
+        // 2) 选择项目失败态与重试恢复成功态
+        const targetItem: Asset = {
+          ...editedAsset,
+          id: 501,
+          novel_id: 31,
+          asset_type: expectedType,
+          canonical_name: kind === 'scene' ? '山村农家院坝' : '老式铁剪刀',
+          description: '项目专属设定',
+          main_image: '/media/proj-asset.png',
+        }
+        vi.mocked(catalogApi.projectAssets)
+          .mockRejectedValueOnce(new Error('项目资产加载超时'))
+          .mockResolvedValueOnce({ ...empty, data: { ...empty.data, items: [targetItem] } } as never)
+
+        picker.vm.$emit('update:modelValue', '31')
+        await flushPromises()
+        const alertBox = wrapper.get('.asset-library [role="alert"]')
+        expect(alertBox.text()).toContain('项目资产加载超时')
+        await alertBox.get('button').trigger('click')
+        await flushPromises()
+
+        expect(catalogApi.projectAssets).toHaveBeenLastCalledWith(31, expectedType)
+        const card = wrapper.get('.asset-library__card')
+        expect(card.text()).toContain(targetItem.canonical_name)
+        await card.trigger('click')
+        expect(card.classes()).toContain('is-active')
+
+        // 3) 切回 AI 生成 -> 图生图参考图片的「场景库 / 道具库」同样具备按项目筛选下拉框
+        await wrapper.findAll('.asset-mode button').find(btn => btn.text().includes('AI 生成'))!.trigger('click')
+        await wrapper.findAll('.asset-reference-sources button').find(btn => btn.text().includes(refBtnLabel))!.trigger('click')
+        await flushPromises()
+        const refPicker = wrapper.findAllComponents(AppSelect).find(c => c.props('ariaLabel') === '按项目筛选')
+        expect(refPicker).toBeDefined()
+      } finally {
+        wrapper.unmount()
+        vi.mocked(catalogApi.projectAssets).mockReset()
+        delete document.documentElement.dataset.appTheme
+      }
+    }
+  },
+)
