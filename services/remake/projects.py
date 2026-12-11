@@ -242,7 +242,7 @@ class RemakeProjectService:
                             "remake_asset_appearances": True,
                             "remake_assets_first": True,
                             "remake_short_storyboard": False,
-                            "remake_batch_shots": 2,
+                            "remake_batch_shots": 1,
                             "source_checksum": source.checksum,
                             **({"catalog_previous_task_id": str(created[-1][1].id)} if created else {}),
                             **({"model_config_id": payload.model_config_id} if payload.model_config_id is not None else {}),
@@ -478,7 +478,7 @@ class RemakeProjectService:
                 request_params={
                     **{key: previous_params[key] for key in ("workflow_version", "assistant_model_config_id", "agent_configuration", "skill_snapshot", "remake_context_version", "remake_shot_limit", "remake_action_memory", "remake_visible_references", "remake_assets_first", "remake_identity_evidence", "remake_cast_appearances", "remake_asset_appearances", "remake_short_storyboard", "remake_media_mode", "remake_batch_shots", "source_checksum", "catalog_seed_task_id", "catalog_previous_task_id", "remake_block_size", "remake_episode_count") if key in previous_params},
                     **(
-                        {"remake_batch_shots": min(max(1, int(previous_params.get("remake_batch_shots") or 2)), 2)}
+                        {"remake_batch_shots": 1}
                         if int(previous_params.get("remake_context_version") or 0) >= 6 and "remake_batch_shots" in previous_params
                         else {}
                     ),

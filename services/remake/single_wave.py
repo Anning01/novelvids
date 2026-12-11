@@ -296,7 +296,7 @@ async def analyze_frame_sheet_batches(
     work_dir,
     media_mode: str = "frames",
 ):
-    """按微批（默认每批 2 个区间）并发发送关键帧网格拼图与前置 ASR 台词，按单镜 Receipt 幂等落盘。"""
+    """默认单镜并发（1..N 每镜独立并发发送关键帧网格拼图与前置 ASR 台词），按单镜 Receipt 幂等落盘。"""
     from schemas.remake_motion import shot_contracts
     from services.remake.audio_evidence import slice_shot_audio
     from services.remake.delivered_output import delivered_batch
@@ -306,7 +306,7 @@ async def analyze_frame_sheet_batches(
 
     _, RemakeShortStoryboard = shot_contracts(params)
     direct = params.get("remake_action_memory") == "timeline"
-    batch_size = max(1, int(params.get("remake_batch_shots") or 2))
+    batch_size = max(1, int(params.get("remake_batch_shots") or 1))
     has_asr = (audio_evidence or {}).get("asr_status") == "ok"
 
     results = {}

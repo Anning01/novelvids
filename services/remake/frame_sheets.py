@@ -21,17 +21,17 @@ from services.remake.scene_detection import (
 )
 from utils.messages import localized_message
 
-MAX_SHEET_SIDE = 1440
-MAX_SHEET_PIXELS = 1_200_000
-MAX_TAIL_SIDE = 512
+MAX_SHEET_SIDE = 2048
+MAX_SHEET_PIXELS = 2_600_000
+MAX_TAIL_SIDE = 720
 THUMB_WIDTH = 160
-CANDIDATE_MAX_SIDE = 560
+CANDIDATE_MAX_SIDE = 720
 SAMPLE_TARGET_FPS = 8.0
-JPEG_QUALITY = 82
+JPEG_QUALITY = 90
 
-OVERVIEW_MAX_SHEETS = 2
+OVERVIEW_MAX_SHEETS = 3
 OVERVIEW_TILES_PER_SHEET = 16
-OVERVIEW_HIST_DEDUP_DISTANCE = 0.18
+OVERVIEW_HIST_DEDUP_DISTANCE = 0.16
 
 BORDER_PX = 4
 BORDER_BGR = (24, 24, 27)
@@ -153,15 +153,17 @@ def _detect_fine_cuts(
 
 def _target_tile_count(duration: float, internal_cuts: list[float], mean_motion: float) -> int:
     sub_shots = len(internal_cuts) + 1
-    if sub_shots >= 4 or duration >= 10.0:
-        base = 8 if sub_shots < 5 else 9
+    if sub_shots >= 5 or duration >= 12.0:
+        base = 12 if sub_shots >= 6 else 10
+    elif sub_shots >= 3 or duration >= 8.0:
+        base = 8
     elif sub_shots >= 2 or duration >= 5.0 or mean_motion >= 0.08:
         base = 6
     elif duration <= 2.2 and mean_motion < 0.035:
-        base = 2
+        base = 3
     else:
         base = 4
-    return max(min(9, sub_shots * 2), min(9, base))
+    return max(min(12, sub_shots * 2), min(12, base))
 
 
 def _measure_camera_and_motion(samples: list[FrameSample], internal_cuts: list[float]) -> dict[str, Any]:

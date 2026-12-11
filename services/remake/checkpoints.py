@@ -264,7 +264,7 @@ async def shot_progress(task, source, current_rows=None):
                 states.setdefault(index, state)
     elif total and task.request_params.get("remake_context_version", 0) >= 6:
         batch_states = dict(current_rows)
-        batch_size = max(1, int(task.request_params.get("remake_batch_shots") or 2))
+        batch_size = max(1, int(task.request_params.get("remake_batch_shots") or 1))
         for b_idx, start_seq in enumerate(range(1, total + 1, batch_size), start=1):
             state = (
                 batch_states.get(f"model:remake:RemakeShortStoryboard:{b_idx}-frames")
