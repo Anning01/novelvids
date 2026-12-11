@@ -64,15 +64,28 @@ class ProductionIntent(BaseModel):
 class RemakeAsset(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=255)
-    description: str = Field(min_length=1, max_length=100_000)
-    visual_fields: dict[str, str] = Field(description="补充视觉设计字段；无须补充时返回空字典")
+    description: str = Field(
+        min_length=1,
+        max_length=100_000,
+        description="独立生图参考图设定正文（角色、场景、道具彻底正交拆离：角色必须空手自然站立、不含任何手持道具或武器；道具只写单体静物、不含人物/手部/握持动作/火光烟雾；场景只写无人无道具的空环境）",
+    )
+    visual_fields: dict[str, str] = Field(description="按 asset_contract 标准维度填写的纯静态视觉设定字段；严禁包含持握方式、剧情动作、瞬时特效或他类资产")
     label: Literal["人物", "动物", "群像"] = "人物"
 
 
 class RemakeAssets(BaseModel):
-    characters: list[RemakeAsset] = Field(max_length=100)
-    scenes: list[RemakeAsset] = Field(max_length=100)
-    objects: list[RemakeAsset] = Field(max_length=100)
+    characters: list[RemakeAsset] = Field(
+        max_length=100,
+        description="角色/动物/群像独立设定（双手空手自然站立，单条目只写一套服饰，多套换装按 角色名#形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects，绝不写入角色）",
+    )
+    scenes: list[RemakeAsset] = Field(
+        max_length=100,
+        description="无人、无动物、无独立道具的空场景底图设定（严禁包含角色站位构图、打斗动作或爆炸烟雾）",
+    )
+    objects: list[RemakeAsset] = Field(
+        max_length=100,
+        description="白底静置独立道具单体设定（只写器物自身外形、尺寸、材质、配色与结构；严禁包含人物、手部、握持/使用动作、击发火光硝烟或场景）",
+    )
 
 
 class CastAppearance(BaseModel):
@@ -92,7 +105,10 @@ class TimedCharacter(RemakeAsset):
 
 
 class RemakeCastAssets(RemakeAssets):
-    characters: list[TimedCharacter] = Field(max_length=100)
+    characters: list[TimedCharacter] = Field(
+        max_length=100,
+        description="角色/动物/群像独立设定（双手空手自然站立，单条目只写一套服饰，多套换装按 角色名#形态名 拆分；所有手持武器、工具等独立道具必须拆入 objects，绝不写入角色）",
+    )
 
 
 class TimedVisualAsset(RemakeAsset):
@@ -100,8 +116,14 @@ class TimedVisualAsset(RemakeAsset):
 
 
 class RemakeTimedAssets(RemakeCastAssets):
-    scenes: list[TimedVisualAsset] = Field(max_length=100)
-    objects: list[TimedVisualAsset] = Field(max_length=100)
+    scenes: list[TimedVisualAsset] = Field(
+        max_length=100,
+        description="无人、无动物、无独立道具的空场景底图设定（严禁包含角色站位构图、打斗动作或爆炸烟雾）",
+    )
+    objects: list[TimedVisualAsset] = Field(
+        max_length=100,
+        description="白底静置独立道具单体设定（只写器物自身外形、尺寸、材质、配色与结构；严禁包含人物、手部、握持/使用动作、击发火光硝烟或场景）",
+    )
 
     @field_validator("characters", "scenes", "objects", mode="before")
     @classmethod

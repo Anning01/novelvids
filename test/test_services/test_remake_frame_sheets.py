@@ -265,20 +265,30 @@ def test_frame_sheet_storyboard_prompt_slims_unrelated_guides_while_retaining_se
     assert snapshot.read("speech_pacing") in slim
     assert ("核心生成指令" in slim) or ("Primary generation instruction" in slim)
 
+    from schemas.agent_workflow import RemakeTimedAssets
+
+    person_contract = json.loads(snapshot.read("asset_contract"))[language]["person"]["task"]
+    assets_schema_text = json.dumps(RemakeTimedAssets.model_json_schema(), ensure_ascii=False)
+    assert "双手空手" in assets_schema_text and "白底静置独立道具" in assets_schema_text
+
     assets_prompt_asr = frame_sheet_assets_instruction(language, has_asr=True)
     assets_prompt_no_asr = frame_sheet_assets_instruction(language, has_asr=False)
     assert "overview_timeline" in assets_prompt_asr
     assert "asset_contract" in assets_prompt_asr and "asset_contract" in assets_prompt_no_asr
     if language == "zh":
+        assert "双手空手自然下垂，不持握任何武器" in person_contract
         assert "严禁出现任何人物、手部" in assets_prompt_asr
-        assert "无人空场景底图" in assets_prompt_asr
+        assert "无人、无动物、无独立道具的空场景底图" in assets_prompt_asr
+        assert "所有手持道具必须拆分到 objects 单独建卡" in assets_prompt_asr
         assert "角色名#形态名" in assets_prompt_asr
         assert "visual_description 只写无人空环境或独立器物静态外观" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True
         )
     else:
+        assert "both hands empty and naturally relaxed, without holding any weapons" in person_contract
         assert "strictly exclude any people, hands" in assets_prompt_asr
-        assert "unoccupied empty environment plate" in assets_prompt_asr
+        assert "unoccupied empty environment plate without people, animals, or standalone props" in assets_prompt_asr
+        assert "extract every handheld object into objects" in assets_prompt_asr
         assert "Name#Form" in assets_prompt_asr
         assert "standalone static object appearance" in frame_sheet_storyboard_instruction(
             language, has_asr=True, has_previous_tail=True

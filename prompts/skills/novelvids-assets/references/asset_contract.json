@@ -1,7 +1,7 @@
 {
   "zh": {
     "person": {
-      "task": "任务：完成角色的上半身正面平视特写和该角色的全身三视图，左边是角色的上半身正面平视特写，右边是该角色的全身三视图。中性浅灰白色、无缝摄影棚背景、无环境元素、无墙角和地平线、仅保留浅接触阴影。三视图不可以有分割线，比例是{aspect_ratio}，左侧为角色胸部以上特写大图，占画面约 40% 宽度，用于展示面部、发型、表情、眼神、上半身服装和配饰细节，右侧为同一角色的三视图，占画面约 60% 宽度，依次展示正面全身、侧面全身、背面全身。禁止生成任何文字、标签、Logo 或水印。",
+      "task": "任务：完成角色的上半身正面平视特写和该角色的全身三视图，左边是角色的上半身正面平视特写，右边是该角色的全身三视图。中性浅灰白色、无缝摄影棚背景、无环境元素、无墙角和地平线、仅保留浅接触阴影。三视图不可以有分割线，比例是{aspect_ratio}，左侧为角色胸部以上特写大图，占画面约 40% 宽度，用于展示面部、发型、表情、眼神、上半身服装和配饰细节，右侧为同一角色的三视图，占画面约 60% 宽度，依次展示正面全身、侧面全身、背面全身。角色保持自然站立姿态，双手空手自然下垂，不持握任何武器、枪械、工具或独立道具（独立道具单独建卡生图）。禁止生成任何文字、标签、Logo 或水印。",
       "heading": "角色描述：",
       "fields": [
         "时代基底",
@@ -67,7 +67,7 @@
   },
   "en": {
     "person": {
-      "task": "Task: Create an upper-body, front-facing, eye-level close-up of the character together with a full-body three-view turnaround. Place the upper-body close-up on the left and the full-body turnaround on the right. Use a seamless neutral light gray-white studio background with no environment, corners, or horizon line, retaining only soft contact shadows. Use a {aspect_ratio} aspect ratio. The left close-up occupies about 40% of the canvas and clearly shows the face, hairstyle, expression, eyes, upper-body clothing, and accessories. The right side occupies about 60% and shows the same character in front, side, and back full-body views in that order. Identity, proportions, clothing, hairstyle, and accessories must remain exactly consistent across every view. Do not output borders or divider lines. Do not generate text, labels, logos, or watermarks.",
+      "task": "Task: Create an upper-body, front-facing, eye-level close-up of the character together with a full-body three-view turnaround. Place the upper-body close-up on the left and the full-body turnaround on the right. Use a seamless neutral light gray-white studio background with no environment, corners, or horizon line, retaining only soft contact shadows. Use a {aspect_ratio} aspect ratio. The left close-up occupies about 40% of the canvas and clearly shows the face, hairstyle, expression, eyes, upper-body clothing, and accessories. The right side occupies about 60% and shows the same character in front, side, and back full-body views in that order. Identity, proportions, clothing, hairstyle, and accessories must remain exactly consistent across every view. Show the character in a neutral standing pose with both hands empty and naturally relaxed, without holding any weapons, firearms, tools, or standalone props (standalone props are generated on separate prop cards). Do not output borders or divider lines. Do not generate text, labels, logos, or watermarks.",
       "heading": "Character description:",
       "fields": [
         "Era",
