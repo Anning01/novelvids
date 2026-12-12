@@ -3,11 +3,16 @@
 策略（D3）：任务提交前预检余额 > 0；任务完成后按计费流水金额原子扣减；
 并发下允许透支为负（欠费团队在管理端标红，禁止新任务）。
 计费/扣减是旁路副作用：消费失败只记日志，绝不打断生成主流程。
+
+2026-12-11 补充：平台调用在提交时就落一条 pending 记录并写入预估金额，
+预检改为「余额 − 在途预估」，避免批量并发提交把余额一口气跑穿
+（T02 曾用 6.8 元余额跑出 38 元任务、最终透支 −31.63）。
 """
 
 from utils.messages import localized_message
 
 import logging
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
 from fastapi import HTTPException
@@ -17,11 +22,16 @@ from tortoise.transactions import in_transaction
 
 from auth.models import BalanceTransaction, Team, TeamMember
 from config import settings
+from models.usage_record import ModelUsageRecord
 from services.team_lifecycle import require_unarchived
 
 logger = logging.getLogger(__name__)
 
 _CENT = Decimal("0.000001")
+
+# 超过这个窗口仍未结算的记录视为异常，不再占用额度：
+# 服务重启、任务卡死、回执长期缺失都不该把团队可用余额永久冻结。
+PENDING_WINDOW_HOURS = 24
 
 
 def _money(value) -> Decimal:
@@ -29,6 +39,12 @@ def _money(value) -> Decimal:
         return Decimal(str(value)).quantize(_CENT, rounding=ROUND_HALF_UP)
     except Exception:
         return Decimal("0")
+
+
+def _amount_text(value) -> str:
+    """金额转提示文案：去掉多余尾随零（10.000000 → 10，2.800000 → 2.8）。"""
+    text = f'{_money(value).normalize():f}'
+    return text if text else '0'
 
 
 async def get_balance(team_id: int) -> Decimal:
@@ -80,16 +96,56 @@ async def deduct(team_id: int, amount: Decimal, last_transaction_id: int, operat
     return await _adjust_ledger(team_id, -amount, "adjust", operator_user_id, note.strip(), last_transaction_id)
 
 
-async def ensure_solvent(
-    team_id: int | None, user_id: int | None = None
-) -> None:
-    """任务提交前预检：欠费团队禁止新任务；成员超出个人消费限额也拦截。
+async def pending_amount(team_id: int, *, user_id: int | None = None, db=None) -> Decimal:
+    """团队（或指定成员）在途占用金额：平台调用提交时写入 `usage.estimated_cost` 的未结算预估成本。
 
+    预估金额隔离在 `usage.estimated_cost`，不写入 `cost`，避免未结算/异常中断记录污染已入账成本看板。
+    时间条件放在 Python 里筛：避免 SQLite 对带时区偏移的 TEXT 时间做字符串比较时漏行。
+    """
+    filters = {
+        "team_id": team_id,
+        "cost_source": "platform_key",
+        "settlement_status__in": ["pending", "review"],
+    }
+    if user_id is not None:
+        filters["user_id"] = user_id
+    query = ModelUsageRecord.filter(**filters)
+    if db is not None:
+        query = query.using_db(db)
+    rows = await query.values("usage", "created_at")
+    now = datetime.now(timezone.utc)
+    total = Decimal("0")
+    for row in rows:
+        created = row.get("created_at")
+        if created is not None:
+            if created.tzinfo is None:
+                created = created.replace(tzinfo=timezone.utc)
+            if now - created > timedelta(hours=PENDING_WINDOW_HOURS):
+                continue
+        usage = row.get("usage")
+        estimated = usage.get("estimated_cost", 0) if isinstance(usage, dict) else 0
+        total += _money(estimated or 0)
+    return _money(total)
+
+
+async def ensure_solvent(
+    team_id: int | None, user_id: int | None = None, *,
+    reserve=None, db=None,
+) -> None:
+    """任务提交前预检：欠费团队禁止新任务；成员超出个人消费限额（含在途预估）也拦截。
+
+    `reserve` 是本次请求的预估成本：可用额度（余额 − 在途占用）必须覆盖它，
+    否则批量并发提交会在结算前把余额跑穿。`db` 用于在同一个写事务里对 `Team` 加行级锁，
+    保证 PostgreSQL / SQLite 下同一团队的「查占用 + 记占用」严格串行执行。
     关闭开关/超管（无团队）跳过。
     """
     if not settings.AUTH_ENABLED or team_id is None:
         return
-    team = await Team.get_or_none(id=team_id)
+    team = (
+        await Team.filter(id=team_id).using_db(db).select_for_update().first()
+        if db is not None
+        else await Team.get_or_none(id=team_id)
+    )
     if team is None:
         raise HTTPException(status_code=404, detail=localized_message('团队不存在'))
     require_unarchived(team)
@@ -97,10 +153,32 @@ async def ensure_solvent(
         raise HTTPException(
             status_code=402, detail=localized_message('团队余额不足，请联系团队管理员充值')
         )
+    pending = await pending_amount(team_id, db=db)
+    need = _money(reserve) if reserve is not None else Decimal("0")
+    available = _money(team.balance - pending)
+    if available <= 0 or (need > 0 and available < need):
+        raise HTTPException(
+            status_code=402,
+            detail=localized_message(
+                '团队可用余额不足：余额 {p1} 元，其中 {p2} 元任务在途，本次需要 {p3} 元，请充值或等待在途任务结算',
+                p1=_amount_text(team.balance), p2=_amount_text(pending), p3=_amount_text(need),
+            ),
+        )
     if user_id is not None:
-        membership = await TeamMember.get_or_none(team_id=team_id, user_id=user_id)
+        membership = (
+            await TeamMember.filter(team_id=team_id, user_id=user_id).using_db(db).first()
+            if db is not None
+            else await TeamMember.get_or_none(team_id=team_id, user_id=user_id)
+        )
         if membership is not None and membership.cost_limit is not None:
             if membership.total_cost >= membership.cost_limit:
+                raise HTTPException(
+                    status_code=402,
+                    detail=localized_message('你已达到个人消费限额，请联系团队管理员调整'),
+                )
+            member_pending = await pending_amount(team_id, user_id=user_id, db=db)
+            member_available = _money(membership.cost_limit - membership.total_cost - member_pending)
+            if member_available <= 0 or (need > 0 and member_available < need):
                 raise HTTPException(
                     status_code=402,
                     detail=localized_message('你已达到个人消费限额，请联系团队管理员调整'),
