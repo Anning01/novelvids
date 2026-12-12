@@ -136,10 +136,8 @@ class EditRenderer:
             paths.append(path)
             await self.progress(10 + int(50 * (i + 1) / len(segments)), 'editor_video')
         concat = directory / 'concat.txt'
-        # newline='' 必写：Windows 下 write_text 默认把 \n 转成 \r\n，而 ffmpeg 的
-        # concat demuxer 只按 \n 切行，行尾残留的 \r 会拼进文件名导致 "No such file"。
-        # Linux 上 write_text 不做换行转换，加不加等价。
-        concat.write_text('\n'.join(f"file '{path.name}'" for path in paths), newline='')
+        # FFmpeg concat demuxer splits lines on LF only; prevent Windows CRLF (\r) and GBK encoding drift.
+        concat.write_text('\n'.join(f"file '{path.name}'" for path in paths), encoding='utf-8', newline='\n')
         base = directory / 'base.mp4'
         # PCM segments have no per-clip AAC priming delay; encode the continuous audio once.
         await self.command(['-f', 'concat', '-safe', '1', '-i', str(concat), '-map', '0:v', '-map', '0:a',
