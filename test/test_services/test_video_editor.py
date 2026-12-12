@@ -663,3 +663,34 @@ async def test_partial_export_skips_missing_shots_compacts_overlays_clamps_bgm_a
     persisted = (await read_draft(chapter.id, AuthContext()))['document']['clips']
     assert len([c for c in persisted if c['type'] == 'video']) == 13
     assert len([c for c in persisted if c['type'] == 'video' and c['source']['kind'] == 'missing']) == 10
+
+
+@pytest.mark.asyncio
+async def test_concat_manifest_uses_explicit_lf_newlines_for_windows_ffmpeg(tmp_path, monkeypatch):
+    from pathlib import Path
+    from services.video_editor.render import EditRenderer
+
+    source = tmp_path / 'source.mp4'
+    ffmpeg('-f', 'lavfi', '-i', 'color=c=blue:s=160x90:r=24:d=1',
+           '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1',
+           '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', source)
+    original_write_text = Path.write_text
+    recorded = []
+
+    def spy_write_text(self, data, encoding=None, errors=None, newline=None):
+        if self.name == 'concat.txt':
+            recorded.append({'encoding': encoding, 'newline': newline, 'data': data})
+        return original_write_text(self, data, encoding=encoding, errors=errors, newline=newline)
+
+    monkeypatch.setattr(Path, 'write_text', spy_write_text)
+    document = EditDocument(width=160, height=90, fps=24, clips=[
+        video_clip(1, id='v1', start=0, duration=1),
+        video_clip(1, id='v2', start=1, duration=1),
+    ])
+    renderer = EditRenderer(cancelled=AsyncMock(return_value=False), progress=AsyncMock())
+    output = await renderer.render(document, {'video:1': (source, {'has_audio': True})}, tmp_path)
+    assert output.is_file()
+    assert len(recorded) == 1
+    assert recorded[0]['encoding'] == 'utf-8'
+    assert recorded[0]['newline'] in ('\n', '')
+    assert '\r' not in recorded[0]['data']

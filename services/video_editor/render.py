@@ -136,7 +136,8 @@ class EditRenderer:
             paths.append(path)
             await self.progress(10 + int(50 * (i + 1) / len(segments)), 'editor_video')
         concat = directory / 'concat.txt'
-        concat.write_text('\n'.join(f"file '{path.name}'" for path in paths))
+        # FFmpeg concat demuxer splits lines on LF only; prevent Windows CRLF (\r) and GBK encoding drift.
+        concat.write_text('\n'.join(f"file '{path.name}'" for path in paths), encoding='utf-8', newline='\n')
         base = directory / 'base.mp4'
         # PCM segments have no per-clip AAC priming delay; encode the continuous audio once.
         await self.command(['-f', 'concat', '-safe', '1', '-i', str(concat), '-map', '0:v', '-map', '0:a',
