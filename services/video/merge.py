@@ -253,7 +253,7 @@ class VideoMerger:
             self._run_merge_command(cmd)
             segments.append(segment)
         manifest = staged / 'segments.txt'
-        manifest.write_text(''.join(f"file '{segment.name}'\n" for segment in segments), encoding='utf-8')
+        manifest.write_text(''.join(f"file '{segment.name}'\n" for segment in segments), encoding='utf-8', newline='\n')
         self._run_merge_command(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'concat',
                                  '-safe', '0', '-i', str(manifest), '-c', 'copy',
                                  '-movflags', '+faststart', output_path])

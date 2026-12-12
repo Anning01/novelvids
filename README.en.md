@@ -1,37 +1,71 @@
 <p align="center">
-  <img src="docs/images/logo.png" width="200" alt="NovelVids logo">
+  <img src="docs/images/logo.png" width="120" alt="NovelVids · 猫影短剧">
 </p>
 
 <h1 align="center">NovelVids · 猫影短剧</h1>
 
 <p align="center">
-  <strong>An open-source local workspace for illustrated stories and short dramas, with your own models or the NovelVids developer platform.</strong>
+  <strong>Open-Source AI Studio for Short Dramas & Illustrated Stories</strong><br>
+  From novels, screenplays, character sheets and storyboards to AI images, video generation, reference video remakes and timeline editing — no coding required.
 </p>
 
 <p align="center">
-  Bring stories, character assets, storyboards, AI images, video generation and episode assembly<br>
-  into <strong>one project you can edit, track and keep refining</strong>.
+  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v2.0-6864e8" alt="Release v2.0"></a>
+  <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/online-Cat%20Shadow%20Studio-5b57e6" alt="Hosted Studio"></a>
+  <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20Tutorial-fb7299" alt="2.0 Video Tutorial"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
-  <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/online-hosted%20service-6864e8" alt="Hosted commercial service"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/language-中文%20%2F%20English-555" alt="Chinese / English"></a>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <strong>English</strong>
 </p>
 
 <p align="center">
-  <strong>English</strong> &nbsp;|&nbsp; <a href="README.md">简体中文</a>
+  <a href="#join-the-wechat-community">WeChat Group</a> ·
+  <a href="#tutorial--showcase">2.0 Tutorial & Showcase</a> ·
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#key-features">Key Features</a> ·
+  <a href="#interface-preview">Interface Preview</a> ·
+  <a href="#support-the-project">Support</a>
+</p>
+
+## Join the WeChat Community
+
+<p align="center">
+  <strong>Scan to join the NovelVids · 猫影短剧 WeChat Group</strong><br>
+  Get 2.0 tutorials and updates, share AI drama & remake tips, and get direct help with your creations 👇
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick start</a> · <a href="#join-the-community">Join the community</a> · <a href="#video-tutorial">Video tutorial</a> · <a href="#example-videos">Example videos</a> · <a href="https://shortdramas.xiazq.com">NovelVids service</a> · <a href="#local-development">Local development</a> · <a href="#development-and-community">Contribute</a> · <a href="#support-the-project">Support the project</a>
+  <a href="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg">
+    <img src="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg" width="260" alt="NovelVids WeChat Community QR Code">
+  </a>
 </p>
 
-## Quick start
+---
 
-Choose one option and send its prompt to your AI assistant.
+## Tutorial & Showcase
 
-**Download and run the studio**
+### 🎬 NovelVids 2.0 Full Tutorial
+
+- **[Watch the NovelVids 2.0 Complete Tutorial on Bilibili →](https://www.bilibili.com/video/BV1GWyczQEFn/)**<br>
+  Step-by-step walkthrough of the new 2.0 interface, novel-to-drama production, Remake Workshop cast swapping, Infinite Canvas and timeline editing.
+
+### 🎞️ Example Productions
+
+| Commercial Short Remake (Remake Workshop) | End-to-End AI Illustrated Drama (3D Xianxia) |
+| :---: | :---: |
+| [![Commercial remake preview](docs/videos/demo-preview.gif)](https://youtu.be/fdiw__J19uk) | [![Illustrated drama preview](docs/videos/comic-preview.gif)](https://youtu.be/NAuIKfsSero) |
+| [Watch on YouTube →](https://youtu.be/fdiw__J19uk) · [Bilibili →](https://www.bilibili.com/video/BV1U74P6hEpx/)<br>Break down reference pacing and recreate the story with your own cast and style | [Watch on YouTube →](https://youtu.be/NAuIKfsSero) · [Bilibili →](https://www.bilibili.com/video/BV1U74P6hEzD/)<br>From novel text to chapters, character sheets, storyboard shots and finished video |
+
+---
+
+## Quick Start
+
+- **Use online without installing anything**: Open **[Cat Shadow Studio (shortdramas.xiazq.com) →](https://shortdramas.xiazq.com)** and sign in with WeChat.
+- **Run on your own computer**: No manual setup needed — pick one option and **send its one-sentence prompt to your AI assistant**:
+
+**Download and run the full studio**
 
 ```text
 Download NovelVids from https://github.com/Anning01/novelvids, start it on my computer with Docker, enable online updates with scripts/update/install-docker.sh, and show me where to open the studio and import my novel.
@@ -43,157 +77,68 @@ Download NovelVids from https://github.com/Anning01/novelvids, start it on my co
 Use scripts/export_skill.py from https://github.com/Anning01/novelvids to install the screenplay, asset design and storyboard skills in my current project, then show me how to use them on the first chapter of my novel.
 ```
 
-## Online updates
+---
 
-After a PR is merged into `main`, GitHub Actions checks the code, builds both Docker images and publishes a release. Versions advance automatically (`1.2.0 → 1.3.0 → 1.4.0`). Version metadata is generated in the release tag and package; the workflow never pushes a commit to `main`. Failed builds are not published.
+## Key Features
 
-For an existing standard SQLite Compose installation, run `sh scripts/update/install-docker.sh` once from its installation directory. The updater runs in a separate container on Linux Docker or Docker Desktop, preserves existing Compose overrides and data mounts, and attaches its control socket by recreating only the backend. Only the updater receives the Docker socket needed to manage containers. Administrators can then select **Upgrade studio** when a newer release is available. The updater waits for active tasks, backs up the database, switches versions and rolls back if health checks fail. Migrate and stop an existing systemd updater before installing the container updater.
-
-## Join the community
-
-Join the **NovelVids · 猫影短剧 WeChat group** to discuss AI animation, short dramas, model workflows and open-source deployment.
-
-<p align="center">
-  <a href="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg"><img src="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg" width="320" alt="猫影短剧 NovelVids 微信交流群二维码，2026 年 12 月 13 日前有效"></a>
-</p>
-
-
-## NovelVids service
-
-**[Open the NovelVids commercial service →](https://shortdramas.xiazq.com)**
-
-Sign in with Qiling through WeChat. The new developer platform provides a model catalog, API documentation, API keys, usage records and top-ups. See Local studio and developer platform for project migration.
-
-This repository provides the creative workspace and creative rules. The developer platform is maintained separately as [Cat API](https://github.com/Anning01/cat-api). Workspace accounts, teams and balances are managed by the local deployment; platform accounts and model API billing are managed independently by Cat API.
-
-## Video tutorial
-
-**[Watch the tutorial on Bilibili →](https://www.bilibili.com/video/BV12JW76dEkj/)**
-
-Watch the tutorial to learn how to use NovelVids. For finished creations, see the example videos below.
-
-## Example videos
-
-**Commercial remake example**
-
-[![Commercial remake preview; click to watch on YouTube](docs/videos/demo-preview.gif)](https://youtu.be/fdiw__J19uk)
-
-[Watch the commercial remake on YouTube](https://youtu.be/fdiw__J19uk)
-
-**Illustrated drama example**
-
-[![Illustrated drama preview; click to watch on YouTube](docs/videos/comic-preview.gif)](https://youtu.be/NAuIKfsSero)
-
-[Watch the illustrated drama on YouTube](https://youtu.be/NAuIKfsSero) · Visual style: 3D xianxia; storyboard strategy: narrated storytelling. Generated automatically from story to finished video, without manually editing prompts or AI-generated prompts. Results depend on the material, models and creative revisions.
-
-## Keep the creative process in one project
-
-| Start with | What you can do |
-| --- | --- |
-| A visual idea | Choose an image or video model on the home page, reference images, video or audio, review the estimate and create a clip |
-| A story or manuscript | Import TXT, Markdown, DOCX or PDF, review chapter boundaries and story analysis, then work chapter by chapter |
-| Characters, locations and props | Manage reference images, aliases and variants; reuse the same assets and voice bindings |
-| A storyboard | Edit shot descriptions, complete prompts, reference media and generation parameters; inspect each result |
-| An infinite canvas | Connect assets, videos and enhanced results; switch between storyboard and workflow views |
-| A revision in mind | Ask the assistant to change selected objects, inspect diffs and recorded changes, and undo supported edits |
-| Generated footage | Track tasks and versions, connect shots, assemble episodes and optionally enhance resolution |
-
-You can also use **Remake studio** to analyze reference videos you are authorized to use and turn their shots into an editable project. New jobs first identify the characters, settings and props in each episode, then cut the source to the project’s maximum shot duration. Sources that fit stay whole. Longer sources are grouped at existing edits wherever possible, splitting an uninterrupted take only if it exceeds the duration budget. Each clip is analyzed independently with the episode’s asset catalog, sharing the selected model’s concurrency limit. Results are ordered locally and matched to known assets. Elapsed time starts at upload. Batches continue processing past the five-minute target.
-
-### Why a workspace?
-
-- **Reusable settings.** Characters, variants, locations and voices stay linked to shots across chapters.
-- **Editable steps.** Keep prompts and generation versions. Revise one shot before deciding whether to generate it again.
-- **Shared capabilities for buttons and chat.** The assistant orchestrates creation; image and video models generate the media. Tasks and usage remain recorded.
-- **Customizable creative rules.** One Chinese skill pack guides story analysis, assets, images and storyboards, with Chinese or English output selected by system language.
-- **Choose your models.** Keep projects on your computer and connect your own model provider or the NovelVids developer platform.
-
-### Current interface
-
-**Home: select a model, reference material and start with an image or video clip.**
-
-[![Current black home page with image/video creation and the works showcase](docs/images/screenshots/home.jpg)](docs/images/screenshots/home.jpg)
-
-| Storyboards and creation assistant | Infinite canvas workflow |
-| --- | --- |
-| [![Storyboard workspace and creation assistant](docs/images/screenshots/creation-agent.jpg)](docs/images/screenshots/creation-agent.jpg) | [![Assets, references and video nodes on the canvas](docs/images/screenshots/workbench.jpg)](docs/images/screenshots/workbench.jpg) |
-
-| Project assets | Works library |
-| --- | --- |
-| [![Character and scene assets](docs/images/screenshots/asset.jpg)](docs/images/screenshots/asset.jpg) | [![Current works library and finished episode archive](docs/images/screenshots/portfolio.jpg)](docs/images/screenshots/portfolio.jpg) |
-
-Screenshots use public example projects in the current Chinese interface. English is also supported.
-
-## Local studio and developer platform
-
-This repository runs the creative workspace with `NOVELVIDS_ROLE=studio` by default. Deploy the developer platform from the separate [Cat API repository](https://github.com/Anning01/cat-api). Use **Export project** in the project menu and **Import project** in another local studio to restore a new project. The exporting browser downloads cloud media directly from storage, which must permit cross-origin reads from the studio origin.
-
-Create a key for **Local Cat Shadow Studio** in the platform console. As a studio super administrator, open **Model configuration → Connect to the platform**, enter the key, and sync the models. The studio uses `https://shortdramas.xiazq.com/v1` by default. Set `STUDIO_PLATFORM_BASE_URL` to use a different platform address. The studio downloads completed videos directly to local storage.
-
-For direct Cat API calls, the studio sends images, videos, and audio as `media_ref` values. It requests an upload ticket from `POST /v1/media/uploads` and uploads the file using the URL and headers from the ticket. This covers local files, Base64 input, and public media URLs. The studio reuses valid references. Configure OSS on Cat API. The studio uploads with the signed ticket and needs no OSS credentials. Custom providers use their own media protocols. Novels and project originals stay on the workstation.
-
-## Creative workflow
+- **📖 Novel to Screenplay**: Import `TXT / Word / PDF / Markdown` stories with automatic episode splitting and **Story Memory** that tracks character relationships and continuity across chapters.
+- **🎭 Characters, Outfits & AI Voices**: Manage character turnarounds, outfit/form variants, scenes and props in one place, reusing consistent visuals and **AI-designed voices** across every episode.
+- **🎬 Storyboard × Infinite Canvas × AI Assistant**: Fine-tune dialogue and shots in **Storyboard** view, arrange references visually on the **Infinite Canvas**, or tell the **Creation Assistant** what to change in plain language with one-click undo.
+- **🔄 Remake Workshop 2.0**: Upload a reference video to break down shots and dialogue rapidly; characters, scenes and props stay completely separate from storytelling so you can **swap in your own cast and locations**.
+- **✂️ Built-in Timeline Editor & Dual-Color Subtitles**: Add music, stickers and edits right inside the studio with **24 CapCut-style dual-color high-definition subtitle presets**, **AI watermark/subtitle removal**, and instant export of completed shots.
+- **🧩 Full Studio or Standalone Skills**: Use the complete visual studio, or install NovelVids' screenplay, asset and storyboard skills directly inside your favorite AI assistant.
 
 ```mermaid
 flowchart LR
-    A[Story / manuscript] --> B[Analysis and chapters]
-    B --> C[Characters · locations · props]
-    C --> D[Editable storyboard]
-    D --> E[Image and video generation]
-    E --> F[Review and revise]
-    F --> D
-    F --> G[Episode / video enhancement]
+    A["Novel / Reference Video"] --> B["Screenplay · Story Memory"]
+    B --> C["Characters · Outfits · Scenes · Props"]
+    C --> D["Storyboard / Infinite Canvas / AI Assistant"]
+    D --> E["AI Image & Video Generation"]
+    E --> F["Timeline Editor · Dual-Color Subtitles · Export"]
 ```
 
-Use the storyboard to inspect each shot and the canvas to organize references and workflow. Accepted media tasks continue to be collected after you close the page. Failed requests can be retried explicitly while completed results are preserved. Regenerating missing results may incur a new charge.
+---
 
-## Local development
+## Interface Preview
 
-Install Python 3.12+, Node.js 22.12+, uv and FFmpeg.
+<p align="center">
+  <a href="docs/images/screenshots/home.jpg">
+    <img src="docs/images/screenshots/home.jpg" width="960" alt="NovelVids 2.0 Light-mode Home: video/image creation, references and studio tools">
+  </a>
+</p>
 
-```bash
-uv sync --frozen --dev
-make dev PORT=9000
-```
+| Storyboard & Creation Assistant | Infinite Canvas Workflow |
+| :---: | :---: |
+| [![Storyboard and creation assistant](docs/images/screenshots/creation-agent.jpg)](docs/images/screenshots/creation-agent.jpg) | [![Infinite canvas workflow](docs/images/screenshots/workbench.jpg)](docs/images/screenshots/workbench.jpg) |
 
-Start the frontend in another terminal:
+| Characters, Outfits & Scenes | Built-in Timeline Editor & Subtitles |
+| :---: | :---: |
+| [![Character turnarounds and asset library](docs/images/screenshots/asset.jpg)](docs/images/screenshots/asset.jpg) | [![Timeline video editor with 24 dual-color subtitle presets](docs/images/screenshots/video-editor.jpg)](docs/images/screenshots/video-editor.jpg) |
 
-```bash
-cd web
-npm ci
-npm run dev
-```
+> Switch freely between **Light / Dark** themes and **Chinese / English** interfaces. Feedback and ideas are welcome in the WeChat group or via GitHub [Issues](https://github.com/Anning01/novelvids/issues/new) · [Discussions](https://github.com/Anning01/novelvids/issues).
 
-Open [http://localhost:3000](http://localhost:3000). The frontend proxies requests to the local backend on port 9000.
+---
 
-## Development and community
+## Support the Project
 
-The frontend uses **Vue 3, TypeScript and Vue Flow**; the backend uses **FastAPI, Tortoise ORM, Deep Agents and Pydantic AI**. Creative guidance lives in [`prompts/skills/`](prompts/skills/), separate from model adapters and task execution.
-
-Bring a real creative problem: [report a bug](https://github.com/Anning01/novelvids/issues/new), [discuss an idea](https://github.com/Anning01/novelvids/issues), or [contribute](https://github.com/Anning01/novelvids/pulls). For generation problems, include a shareable minimal example, model configuration type and reproduction steps. Keep keys and private media out of reports.
-
-Directions for discussion include **asset consistency, reproducible workflows, deployment and recovery, model/skill extensibility and production quality checks**.
-
-If NovelVids helps you, consider a Star, report your experience, or share work and production notes you are authorized to publish.
-
-## Support the project
-
-If NovelVids helps you, consider supporting my work through WeChat Pay or Alipay. Your support helps me keep developing and maintaining the project. Thank you!
+If NovelVids helps your creations, please give the repo a **Star**, or support ongoing updates through WeChat Pay or Alipay:
 
 | WeChat Pay | Alipay |
 | :---: | :---: |
-| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="260" alt="WeChat Pay donation QR code"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="260" alt="Alipay donation QR code"></a> |
+| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="240" alt="WeChat Pay QR code"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="240" alt="Alipay QR code"></a> |
+
+---
+
+## Star History
+
+<!-- star-growth-card:start -->
+<p align="center">
+  <a href="https://github.com/Anning01/novelvids/stargazers">
+    <img src="https://novelvids-star-history.864399407.workers.dev/card.svg" width="920" alt="NovelVids GitHub Star History">
+  </a>
+</p>
+<!-- star-growth-card:end -->
 
 ## License
 
-Project code and documentation use the **[MIT License](LICENSE)**. Commercial use, modification and redistribution are permitted with the copyright and license notice retained. The software is provided as is, without warranty.
-
-Third-party dependencies, fonts, media and model services retain their own terms. Demonstration content is not a grant of rights to underlying stories, music or voices. See [third-party notices](NOTICE.md).
-
-## Star history
-
-[![NovelVids Star history](https://novelvids-star-history.864399407.workers.dev/card.svg)](https://github.com/Anning01/novelvids/stargazers)
-
-New creation-assistant conversations use the Python Deep Agents runtime for tool execution, on-demand skills and context compaction. Application services retain permission, version and output-contract checks. Conversation checkpoints default to `data/creation_agent_checkpoints.db`; set `CREATION_AGENT_CHECKPOINT_PATH` to change the location and include this state file in backups when retaining conversation recovery. Historical runs keep their original execution path.
-
-The script workspace stores project visual style, audiovisual direction and an optional line-art storyboard switch (off by default). New shots can generate one storyboard image each; existing shots offer individual generation and retry. Images can be attached as video references with companion guidance. Installed official prompt optimizers are loaded from `CREATION_AGENT_OPTIONAL_SKILLS_PATH` (default `.agents/skills`) for the selected project video model. Generic and model-specific prompts are retained separately.
+Released under the **[MIT License](LICENSE)**. Third-party dependency and font notices are listed in **[NOTICE.md](NOTICE.md)**.

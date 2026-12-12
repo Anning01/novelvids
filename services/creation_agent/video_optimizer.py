@@ -22,7 +22,9 @@ def snapshot_optimizer(model_type: str | None, root: Path) -> dict:
     files = {}
     for path in sorted(package.rglob('*')):
         if path.is_file() and path.suffix in {'.md', '.txt', '.json'} and path.resolve().is_relative_to(package):
-            files[str(path.relative_to(package))] = path.read_text(encoding='utf-8')
+            # as_posix() 不能省：消费方（提示词契约、技能文件清单）一律用正斜杠做 key，
+            # Windows 上的反斜杠会让这些文件查不到（Linux 上二者等价）。
+            files[path.relative_to(package).as_posix()] = path.read_text(encoding='utf-8')
     return {'mode': 'optimize', 'model_type': model_type, 'skill': name, 'files': files}
 
 

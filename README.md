@@ -1,37 +1,71 @@
 <p align="center">
-  <img src="docs/images/logo.png" width="200" alt="猫影短剧 · NovelVids Logo">
+  <img src="docs/images/logo.png" width="120" alt="猫影短剧 · NovelVids">
 </p>
 
 <h1 align="center">猫影短剧 · NovelVids</h1>
 
 <p align="center">
-  <strong>开源 AI 漫剧与短剧工作台，在本地管理作品，可接入自有模型或猫影开放平台。</strong>
+  <strong>开源 AI 漫剧与短剧全流程创作工作台</strong><br>
+  从小说剧本、角色设定、分镜设计，到 AI 生图、视频生成、爆款复刻与剪辑成片——不懂代码也能独立做出完整短剧。
 </p>
 
 <p align="center">
-  从故事、角色资产、分镜设计，到 AI 图片、视频生成与成片，<br>
-  把整个创作过程放进一个<strong>可编辑、可追踪、能反复打磨的项目</strong>。
+  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v2.0-6864e8" alt="Release v2.0"></a>
+  <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/在线体验-猫影商业站-5b57e6" alt="猫影商业站"></a>
+  <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20视频教程-fb7299" alt="B 站 2.0 视频教程"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT License"></a>
-  <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/online-猫影商业站-6864e8" alt="猫影商业站"></a>
-  <a href="README.en.md"><img src="https://img.shields.io/badge/language-中文%20%2F%20English-555" alt="中文 / English"></a>
+  <strong>简体中文</strong> &nbsp;|&nbsp; <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="README.en.md">English</a> &nbsp;|&nbsp; <strong>简体中文</strong>
+  <a href="#加入微信交流群">加入交流群</a> ·
+  <a href="#视频教程与示例">2.0 教程与示例</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#界面预览">界面预览</a> ·
+  <a href="#赞赏支持">赞赏支持</a>
+</p>
+
+## 加入微信交流群
+
+<p align="center">
+  <strong>扫码加入「猫影短剧 · NovelVids 微信交流群」</strong><br>
+  第一时间获取 2.0 教程与更新动态，交流 AI 漫剧制作与爆款复刻玩法，使用遇到问题群内直接解答 👇
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#加入交流群">加入交流群</a> · <a href="#使用教程">使用教程</a> · <a href="#作品示例">作品示例</a> · <a href="https://shortdramas.xiazq.com">进入商业站</a> · <a href="#本地开发">本地开发</a> · <a href="#开发与社区">参与贡献</a> · <a href="#赞赏支持">赞赏支持</a>
+  <a href="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg">
+    <img src="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg" width="260" alt="猫影短剧 NovelVids 微信交流群二维码">
+  </a>
 </p>
+
+---
+
+## 视频教程与示例
+
+### 🎬 2.0 新版完整教程
+
+- **[在 B 站观看《猫影短剧 2.0 完整使用教程》 →](https://www.bilibili.com/video/BV1GWyczQEFn/)**<br>
+  手把手演示 2.0 新版界面、小说转短剧全流程、重制工坊换角复刻、无限画布以及剪辑导出成片。
+
+### 🎞️ 成片示例
+
+| 商业短片复刻（重制工坊） | AI 漫剧全流程生成（3D 仙侠） |
+| :---: | :---: |
+| [![商业复刻示例预览](docs/videos/demo-preview.gif)](https://www.bilibili.com/video/BV1U74P6hEpx/) | [![漫剧制作示例预览](docs/videos/comic-preview.gif)](https://www.bilibili.com/video/BV1U74P6hEzD/) |
+| [在 B 站观看完整成片 →](https://www.bilibili.com/video/BV1U74P6hEpx/)<br>自动拆解原片镜头节奏，换上自己的角色与风格复刻剧情 | [在 B 站观看完整成片 →](https://www.bilibili.com/video/BV1U74P6hEzD/)<br>从小说文本自动完成分章、角色设定、分镜画面与成片合成 |
+
+---
 
 ## 快速开始
 
-选一种用法，把对应的一句话发给 AI。
+- **不想装软件，直接在线创作**：打开 **[猫影商业站（shortdramas.xiazq.com） →](https://shortdramas.xiazq.com)**，微信扫码即可使用。
+- **在自己电脑上使用**：无需手工部署，选一种用法，**把对应的一句话复制发给你的 AI 助手**即可：
 
-**下载并使用猫影工作台**
+**下载并使用猫影工作台（完整软件）**
 
 ```text
 请从 https://github.com/Anning01/novelvids 下载猫影工作台，用 Docker 在我的电脑上启动它，并用 scripts/update/install-docker.sh 启用在线升级，然后告诉我在哪里打开工作台、导入小说。
@@ -43,154 +77,57 @@
 请用 https://github.com/Anning01/novelvids 里的 scripts/export_skill.py，把剧本改编、资产设定和分镜设计三个 Skills 安装到我当前的创作项目，然后告诉我怎么用它们处理第一章小说。
 ```
 
-## 在线升级
+---
 
-合并 PR 到 `main` 后，GitHub Actions 自动检查、构建前后端 Docker 镜像并发布新版，版本按 `1.2.0 → 1.3.0 → 1.4.0` 递增。版本标签和安装包包含对应的版本信息；自动发布不会向 `main` 推送代码或版本提交。构建失败不会发布新版。
+## 核心功能
 
-已有 Docker Compose 部署在安装目录运行一次 `sh scripts/update/install-docker.sh`，即可启用工作台里的「升级工作台」。支持 Linux Docker 和 Docker Desktop，更新服务自身也运行在容器中，不需要宿主机安装 Python 或 systemd。它沿用现有 Compose 项目、端口覆盖、环境配置和数据目录；目前支持默认 SQLite 部署。安装会重建后端容器以接入更新服务，已有数据和素材保留。更新容器需要管理本项目的 Docker 容器，因此单独挂载 Docker socket；业务容器不挂载该 socket。
-
-收到新版后，由部署管理员点击升级。更新服务先准备镜像、等待任务结束，再备份数据库并切换版本；健康检查失败会恢复上一版。旧的 Linux systemd 更新服务须先停用并迁移，不能与容器更新服务同时管理同一部署。
-
-## 加入交流群
-
-欢迎加入 **猫影短剧 · NovelVids 微信交流群**，交流 AI 漫剧、短剧制作、模型使用与开源部署。
-
-<p align="center">
-  <a href="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg"><img src="https://shortdramas.xiazq.com/assets/group-C1fNjbHA.jpg" width="320" alt="猫影短剧 NovelVids 微信交流群二维码，2026 年 12 月 13 日前有效"></a>
-</p>
-
-
-## 猫影服务
-
-**[进入猫影商业站 →](https://shortdramas.xiazq.com)**
-
-使用器灵账号微信扫码登录。新版开放平台提供模型目录、接口文档、API Key、用量和充值。旧作品的迁移入口见「本地工作台和开放平台」。
-
-本仓库提供猫影创作工作台与创作规则。模型开放平台已独立为 [Cat API](https://github.com/Anning01/cat-api)。本地工作台的账号、团队和余额由部署者管理，平台账号与模型调用费用由 Cat API 独立管理。
-
-## 使用教程
-
-**[观看 B 站使用教程 →](https://www.bilibili.com/video/BV12JW76dEkj/)**
-
-想了解猫影短剧怎么用，可以先看视频教程；生成的成片效果见下方「作品示例」。
-
-## 作品示例
-
-**商业复刻示例**
-
-[![商业复刻示例预览，点击在 B 站观看](docs/videos/demo-preview.gif)](https://www.bilibili.com/video/BV1U74P6hEpx/)
-
-[在 B 站观看商业复刻示例](https://www.bilibili.com/video/BV1U74P6hEpx/)
-
-**漫剧制作示例**
-
-[![漫剧制作示例预览，点击在 B 站观看](docs/videos/comic-preview.gif)](https://www.bilibili.com/video/BV1U74P6hEzD/)
-
-[在 B 站观看漫剧制作示例](https://www.bilibili.com/video/BV1U74P6hEzD/) · 视觉风格：3D仙侠；分镜策略：旁白叙事。从故事到成片自动生成，全程没有人工修改提示词或 AI 生成的 Prompt。实际效果取决于素材、模型和创作调整。
-
-## 在一个项目里完成创作
-
-| 从哪里开始 | 你可以做什么 |
-| --- | --- |
-| 一句画面描述 | 从首页选择图片或视频模型，引用图片、视频或音频，查看报价并生成独立片段 |
-| 一段故事或小说 | 导入 TXT、Markdown、DOCX、PDF，检查分章与故事分析，逐章推进 |
-| 角色、场景与道具 | 管理参考图、别名、变装与衍生形态，复用同一资产和声音绑定 |
-| 一组分镜 | 编辑镜头描述、完整提示词、参考素材和生成参数，检查每次结果 |
-| 一张无限画布 | 连接素材、视频与高清结果，在故事板和工作流之间切换 |
-| 一个修改想法 | 让创作助手调整指定对象，查看差异、保存回执与可撤销修改 |
-| 已生成的视频 | 跟踪任务与版本、衔接镜头、合并章节成片，按需做画质增强 |
-
-也可以从有权使用的参考视频进入**重制工坊**，分析镜头并建立可编辑的创作项目。新任务先从每集原片提取人物、场景和道具，再按项目设置的单分镜最长时长切片。时长范围内的原片整段保留；长片优先在原有转场处分段，只有连续长镜头超出上限时才在镜内分割。每个片段携带本集资产目录独立生成提示词，各分镜共享所选模型的并发额度。系统按镜号汇总，关联能确认的资产。耗时从上传开始计算，运行超过五分钟仍会继续处理。
-
-### 为什么用工作台，而不是把过程散在几个工具里？
-
-- **设定可以复用。** 角色、形态、场景和声音与分镜关联，跨章节沿用项目资产。
-- **每一步可以修改。** 保留提示词与生成版本；可以只调整一个镜头，再决定是否生成。
-- **按钮与对话用同一套能力。** 创作助手负责编排，图片和视频模型负责生成，任务与用量有记录。
-- **规则可以自己改。** 故事、资产、生图和分镜规则集中在一套中文 Skills；按系统语言输出中文或英文。
-- **模型可选。** 作品保存在本地，可使用自有模型服务，也可配置猫影开放平台。
-
-### 新版界面
-
-**首页：选择模型、引用素材，从图片或视频片段开始。**
-
-[![新版黑色首页，支持图片与视频创作、参考素材和作品展示](docs/images/screenshots/home.jpg)](docs/images/screenshots/home.jpg)
-
-| 分镜与创作助手 | 无限画布工作流 |
-| --- | --- |
-| [![分镜工作区与创作助手](docs/images/screenshots/creation-agent.jpg)](docs/images/screenshots/creation-agent.jpg) | [![资产、参考素材和视频节点组成的无限画布](docs/images/screenshots/workbench.jpg)](docs/images/screenshots/workbench.jpg) |
-
-| 项目资产 | 作品库 |
-| --- | --- |
-| [![角色与场景资产管理](docs/images/screenshots/asset.jpg)](docs/images/screenshots/asset.jpg) | [![新版作品库与成片归档](docs/images/screenshots/portfolio.jpg)](docs/images/screenshots/portfolio.jpg) |
-
-截图使用公开示例项目，展示当前版本的中文界面；系统也支持英文。
-
-## 本地工作台和开放平台
-
-本仓库部署创作工作台，默认使用 `NOVELVIDS_ROLE=studio`。开放平台请使用独立的 [Cat API 项目](https://github.com/Anning01/cat-api)。在项目列表的更多操作中选择「导出作品」，在另一套本地工作台选择「导入作品」即可恢复为新项目。云端素材由导出浏览器直接下载，存储域名需允许该工作台来源的跨域读取。
-
-在平台控制台创建用途为「本地猫影」的 API Key，然后用工作台超级管理员打开「模型配置 → 连接开放平台」，填入 Key 并同步模型。工作台默认连接 `https://shortdramas.xiazq.com/v1`，也可通过 `STUDIO_PLATFORM_BASE_URL` 指定其他平台地址。成片由工作台直接下载并保存在本地。
-
-工作台直连 Cat API 时，图片、视频和音频参考均使用上传票据返回的 `media_ref`。工作台通过 `POST /v1/media/uploads` 申请票据，按票据指定的地址和请求头上传素材。已有的有效引用可直接复用。上传覆盖本地文件、Base64 和公网媒体链接。Cat API 应配置 OSS，工作台使用票据中的签名上传，无需 OSS 密钥。自定义供应商使用各自的素材上传协议。小说和项目原件保存在本机。
-
-## 创作流程
+- **📖 小说一键转剧本**：导入小说文档（`TXT / Word / PDF / Markdown`）自动分集，内置**故事记忆**跨集记住人物关系与前情设定，自动改编成可拍摄的短剧剧本。
+- **🎭 角色、换装与配音管理**：统一管理角色设定图、多套变装形态、场景与道具图，跨集复用同一套人设与 **AI 自动配音音色**，保持全剧人物长相与声音前后一致。
+- **🎬 故事板 × 无限画布 × 创作助手**：**故事板**方便逐镜检查台词与画面，**无限画布**方便自由连线组合素材；哪里想改直接用自然语言告诉 **AI 创作助手**，修改随时可撤销。
+- **🔄 重制工坊 2.0（爆款复刻）**：上传参考视频即可快速拆出分镜与台词；人物、场景、道具完全独立，**替换成你设定的新角色和新场景即可复刻同款故事**。
+- **✂️ 内置剪辑与双色字幕**：在工作台内直接完成配乐、贴纸与多轨剪辑，内置 **24 款剪映风格双色高清字幕**及 **AI 去水印 / 去字幕**，已生成的分镜随时可合成导出。
+- **🧩 整套软件与独立 Skills 任选**：既可以使用完整可视化工作台，也可以把猫影的剧本、设定、分镜 Skills 单独装进你的 AI 助手中使用。
 
 ```mermaid
 flowchart LR
-    A[故事 / 书稿] --> B[分析与分章]
-    B --> C[角色 · 场景 · 道具]
-    C --> D[可编辑分镜]
-    D --> E[图片与视频生成]
-    E --> F[检查与调整]
-    F --> D
-    F --> G[章节成片 / 画质增强]
+    A["小说文稿 / 参考视频"] --> B["剧本改编 · 故事记忆"]
+    B --> C["角色 · 换装 · 场景 · 道具"]
+    C --> D["故事板 / 无限画布 / 创作助手"]
+    D --> E["AI 生图与生视频"]
+    E --> F["时间线剪辑 · 双色字幕 · 导出成片"]
 ```
 
-故事板适合逐镜头检查，画布适合组织引用与工作流。开始生成后可以关闭页面，后台继续查询已受理任务；失败后可重试未完成部分，已完成结果会保留；重新生成缺失结果可能产生新的费用。
+---
 
-## 本地开发
+## 界面预览
 
-需要 Python 3.12+、Node.js 22.12+、uv 与 FFmpeg。
+<p align="center">
+  <a href="docs/images/screenshots/home.jpg">
+    <img src="docs/images/screenshots/home.jpg" width="960" alt="猫影短剧 2.0 浅色首页：支持视频生成、图片创作、灵感引用与工具导航">
+  </a>
+</p>
 
-```bash
-uv sync --frozen --dev
-make dev PORT=9000
-```
+| 故事板与 AI 创作助手 | 无限画布工作流 |
+| :---: | :---: |
+| [![故事板分镜与创作助手](docs/images/screenshots/creation-agent.jpg)](docs/images/screenshots/creation-agent.jpg) | [![无限画布多模态节点工作流](docs/images/screenshots/workbench.jpg)](docs/images/screenshots/workbench.jpg) |
 
-另开终端启动前端：
+| 角色、变装与场景设定 | 内置时间线剪辑与双色字幕 |
+| :---: | :---: |
+| [![角色三视图与资产管理](docs/images/screenshots/asset.jpg)](docs/images/screenshots/asset.jpg) | [![内置多轨剪辑器与24款双色字幕预设](docs/images/screenshots/video-editor.jpg)](docs/images/screenshots/video-editor.jpg) |
 
-```bash
-cd web
-npm ci
-npm run dev
-```
+> 工作台支持**浅色 / 深色**外观切换与**中文 / English** 界面。遇到问题或有新想法，欢迎在群内反馈，或在 GitHub [提交问题](https://github.com/Anning01/novelvids/issues/new) · [参与讨论](https://github.com/Anning01/novelvids/issues)。
 
-打开 [http://localhost:3000](http://localhost:3000)。前端代理指向本地后端的 9000 端口。
-
-## 开发与社区
-
-前端使用 **Vue 3、TypeScript、Vue Flow**，后端使用 **FastAPI、Tortoise ORM、Deep Agents 和 Pydantic AI**。创作规则位于 [`prompts/skills/`](prompts/skills/)，模型适配与任务执行保持独立。
-
-欢迎带着实际创作问题参与：[报告问题](https://github.com/Anning01/novelvids/issues/new) · [讨论需求](https://github.com/Anning01/novelvids/issues) · [提交贡献](https://github.com/Anning01/novelvids/pulls)。报告生成问题时，提供可公开的最小样例、模型配置类型和复现步骤，别附 Key 或私人素材。
-
-后续重点围绕**资产一致性、可复现工作流、部署恢复、模型与 Skills 扩展、成片质量检查**讨论和推进。
-
-如果 NovelVids 帮到了你，欢迎 Star、反馈使用体验，或分享有权公开的作品与制作过程。
+---
 
 ## 赞赏支持
 
-如果这个项目对你有帮助，欢迎通过微信或支付宝赞赏，支持我继续开发和维护猫影短剧。感谢你的支持！
+如果这个项目帮到了你的创作，欢迎点一颗 **Star**，或通过微信、支付宝赞赏支持我持续更新和维护猫影短剧：
 
 | 微信支付 | 支付宝 |
 | :---: | :---: |
-| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="260" alt="微信支付收款二维码"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="260" alt="支付宝收款二维码"></a> |
+| <a href="docs/images/donate-wechat.jpg"><img src="docs/images/donate-wechat.jpg" width="240" alt="微信支付赞赏码"></a> | <a href="docs/images/donate-alipay.jpg"><img src="docs/images/donate-alipay.jpg" width="240" alt="支付宝赞赏码"></a> |
 
-## 许可证
-
-项目代码和文档采用 **[MIT License](LICENSE)**，允许商业使用、修改与再分发，须保留版权及许可声明。软件按原样提供，不附带保证。
-
-第三方依赖、字体、素材和模型服务仍遵循各自许可；演示内容不代表授予第三方小说、音乐或声音的使用权，详见[第三方声明](NOTICE.md)。
+---
 
 ## Star 历史
 
@@ -202,4 +139,6 @@ npm run dev
 </p>
 <!-- star-growth-card:end -->
 
-创作助手的新会话由 Python Deep Agents 管理工具循环、按需技能加载和上下文整理，业务工具继续校验权限、版本和输出协议。会话检查点默认保存在 `data/creation_agent_checkpoints.db`，可用 `CREATION_AGENT_CHECKPOINT_PATH` 指定位置；需要保留长会话恢复能力时，请将该状态文件纳入备份。历史运行保留原执行路径。
+## 许可证
+
+本项目采用 **[MIT License](LICENSE)** 开源。第三方依赖与字体声明见 **[NOTICE.md](NOTICE.md)**。
