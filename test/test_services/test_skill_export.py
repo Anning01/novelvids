@@ -400,3 +400,33 @@ def test_portable_model_drafts_follow_their_source_after_reordering(tmp_path):
         assert subprocess.run(command + args, capture_output=True).returncode != 0
         assert path.read_bytes() == before
     assert subprocess.check_output(command + ["--shot-id", "d"], text=True).strip() == "d"
+
+
+def test_windows_relative_paths_use_posix_separators_across_skills_optimizer_and_mcp():
+    import ast
+    from services.creation_agent.deep_execution import skill_files
+
+    snapshot = SkillSnapshot.model_validate(snapshot_skills())
+    mounted = skill_files(snapshot)
+    for pkg in ("novelvids-story", "novelvids-assets", "novelvids-screenplay", "novelvids-storyboard"):
+        assert f"/skills/{pkg}/SKILL.md" in mounted
+    assert all("\\" not in value for value in FILES.values())
+
+    repo_root = Path(__file__).resolve().parents[2]
+    for rel in (
+        "prompts/skill_pack.py",
+        "services/creation_agent/video_optimizer.py",
+        "services/local_mcp/package.py",
+    ):
+        tree = ast.parse((repo_root / rel).read_text(encoding="utf-8"), filename=rel)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "str"
+                and node.args
+                and isinstance(node.args[0], ast.Call)
+                and isinstance(node.args[0].func, ast.Attribute)
+                and node.args[0].func.attr == "relative_to"
+            ):
+                raise AssertionError(f"{rel} must call .relative_to(...).as_posix(), never str(...relative_to(...))")
