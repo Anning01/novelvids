@@ -19,17 +19,15 @@ def test_all_asset_writing_entries_receive_the_single_view_prop_contract(languag
     assert specification['suffix'] in rendered
     assert specification['fields'] and all(field in rendered for field in specification['fields'])
     if language == 'zh':
-        assert '普通道具默认一件物体、一个视角' in specification['task']
-        assert '不自动生成三视图、四视图' in specification['task']
-        assert '不能另画一件侧视物体' in specification['task']
-        assert '剧情必需文字' in specification['suffix']
-        assert '禁止生成任何文字' not in specification['suffix']
+        assert '单一视角居中完整展示一件道具' in specification['task']
+        assert '三视图' not in specification['task']
+        assert '四视图' not in specification['task']
+        assert specification['suffix'] == ''
     else:
-        assert 'one physical object and one view' in specification['task']
-        assert 'Do not automatically create three-view or four-view sheets' in specification['task']
-        assert 'not a second side-view object' in specification['task']
-        assert 'story-essential text' in specification['suffix']
-        assert 'Do not generate text' not in specification['suffix']
+        assert 'Center and display the complete prop from a single clear camera angle' in specification['task']
+        assert 'three-view' not in specification['task']
+        assert 'four-view' not in specification['task']
+        assert specification['suffix'] == ''
 
 
 @pytest.mark.parametrize('language', ['zh', 'en'])
@@ -85,7 +83,7 @@ async def test_existing_props_and_variants_use_single_view_without_mutating_save
     try:
         contract = await standards.contract('item', 'character_turnaround')
         assert contract['reference_layout'] == PROP_SINGLE_VIEW
-        assert '一件物体、一个视角' in contract['asset_contract']['task']
+        assert '单一视角居中完整展示一件道具' in contract['asset_contract']['task']
     finally:
         current_execution.reset(token)
     await prop.refresh_from_db(); await variant.refresh_from_db()

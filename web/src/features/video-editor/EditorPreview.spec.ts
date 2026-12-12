@@ -232,6 +232,10 @@ it.each(['light', 'dark'])('updates the paused preview when the selected font fi
     await flushPromises()
     expect(fontSet.add).toHaveBeenCalledOnce()
     expect(subtitle.element.style.fontFamily).toContain(`Subtitle-${font}`)
+    const svgText = subtitle.get('svg.editor-subtitle-svg text')
+    expect(svgText.attributes('stroke-linejoin')).toBe('round')
+    expect(svgText.attributes('stroke-linecap')).toBe('round')
+    expect(svgText.attributes('paint-order')).toBe('stroke fill')
     expect(wrapper.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.emitted('update:playing')).toBeUndefined()
   } finally {

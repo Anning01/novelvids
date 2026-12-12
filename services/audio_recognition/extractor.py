@@ -115,7 +115,7 @@ async def extract_timeline_audio(
 
         # 合并所有切片并导出为 MP3
         concat_file = temp_dir / "concat.txt"
-        concat_file.write_text("\n".join(f"file '{p.name}'" for p in segment_paths), encoding="utf-8")
+        concat_file.write_text("\n".join(f"file '{p.name}'" for p in segment_paths), encoding="utf-8", newline="\n")
 
         output_mp3 = temp_dir / "timeline.mp3"
         merge_cmd = [

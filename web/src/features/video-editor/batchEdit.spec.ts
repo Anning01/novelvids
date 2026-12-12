@@ -35,3 +35,15 @@ it('retimes several videos using each source endpoint and keeps the main track c
   expect(next.clips.find(c=>c.id==='s')?.start).toBe(2)
   expect(fixture.document.clips[0]?.duration).toBe(2)
 })
+
+it('applies and clears dual-color box background and colored shadow across multiple subtitles',()=>{
+  const doc=editorFixture().document
+  doc.clips.push(
+    {id:'s1',type:'subtitle',name:'',start:0,duration:2,text:'A',font:'sans',font_size:42,color:'#ffffff',bottom:10},
+    {id:'s2',type:'subtitle',name:'',start:2,duration:2,text:'B',font:'sans',font_size:42,color:'#ffffff',bottom:10},
+  )
+  const boxed=patchClips(doc,['s1','s2'],{color:'#111111',background_color:'#ffd600',stroke_width:0,shadow:0,shadow_color:'#000000'})
+  expect(boxed.clips.filter(c=>c.type==='subtitle').map(c=>c.background_color)).toEqual(['#ffd600','#ffd600'])
+  const popped=patchClips(boxed,['s1','s2'],{color:'#ffffff',stroke_color:'#1d4ed8',stroke_width:2,shadow:4,shadow_color:'#3b82f6',background_color:null})
+  expect(popped.clips.filter(c=>c.type==='subtitle').map(c=>[c.background_color,c.shadow_color])).toEqual([[null,'#3b82f6'],[null,'#3b82f6']])
+})

@@ -106,7 +106,9 @@ class PackageFiles:
                         pending.replace(target)
                     finally:
                         pending.unlink(missing_ok=True)
-            urls[relative] = '/media/' + str(target.relative_to(destination.parent))
+            # as_posix() 不能省：Windows 上会拼出 '/media/work-packages\clip.mp4'，
+            # 消费方按 '/' 切分就找不到文件（Linux 上二者等价）。
+            urls[relative] = '/media/' + target.relative_to(destination.parent).as_posix()
         return urls
 
     def receipt(self, receipt: dict):

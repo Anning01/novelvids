@@ -100,37 +100,72 @@ async def _upload_generated_file(key: str, path: Path, content_type: str) -> Non
 
 
 async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -> tuple[str, dict[str, str | float]]:
-    """将远程视频下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
+    """将远程视频支持断点续传地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
     video_dir = os.path.join(settings.MEDIA_PATH, "videos")
     os.makedirs(video_dir, exist_ok=True)
 
     filename = f"{video_id}.mp4"
     local_path = os.path.join(video_dir, filename)
+    part_path = Path(video_dir) / f".{video_id}.mp4.part"
 
-    logger.info("Video download start: video_id=%s", video_id)
-    from tempfile import NamedTemporaryFile
-    with NamedTemporaryFile(dir=video_dir, suffix=".download", delete=False) as target:
-        temp_path = Path(target.name)
-        try:
-            async with httpx.AsyncClient(timeout=120) as client:
-                async with client.stream("GET", remote_url) as resp:
+    existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
+    logger.info("Video download start: video_id=%s resume_offset=%s", video_id, existing_bytes)
+    stream_timeout = httpx.Timeout(connect=30.0, read=90.0, write=30.0, pool=30.0)
+    keep_partial = False
+    wrote_valid_chunk = existing_bytes > 0
+    try:
+        async with httpx.AsyncClient(timeout=stream_timeout) as client:
+            for attempt_range in (True, False):
+                req_headers = (
+                    {"Range": f"bytes={existing_bytes}-"}
+                    if attempt_range and existing_bytes > 0
+                    else {}
+                )
+                async with client.stream("GET", remote_url, headers=req_headers) as resp:
+                    if resp.status_code == 416 and existing_bytes > 0 and attempt_range:
+                        part_path.unlink(missing_ok=True)
+                        existing_bytes = 0
+                        wrote_valid_chunk = False
+                        continue
                     resp.raise_for_status()
-                    expected_size = resp.headers.get("content-length")
                     content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
                     if content_type and content_type not in {"video/mp4", "video/webm", "video/quicktime", "application/octet-stream"}:
                         raise ValueError("Video download returned a non-video response")
-                    async for chunk in resp.aiter_bytes(chunk_size=64*1024):
-                        target.write(chunk)
-            if not target.tell():
-                raise ValueError("Empty video")
-            if expected_size and resp.headers.get("content-encoding", "identity").lower() == "identity" and target.tell() != int(expected_size):
-                raise ValueError("Incomplete video download")
-            target.close()
-            from services.video.duration import measure_video_duration
-            duration_seconds = await asyncio.to_thread(measure_video_duration, temp_path)
-            temp_path.replace(local_path)
-        finally:
-            temp_path.unlink(missing_ok=True)
+                    is_partial = resp.status_code == 206 and existing_bytes > 0
+                    mode = "ab" if is_partial else "wb"
+                    start_offset = existing_bytes if is_partial else 0
+                    expected_total: int | None = None
+                    if is_partial:
+                        content_range = resp.headers.get("content-range", "")
+                        if "/" in content_range:
+                            total_token = content_range.rsplit("/", 1)[-1].strip()
+                            if total_token.isdigit():
+                                expected_total = int(total_token)
+                    if expected_total is None:
+                        cl = resp.headers.get("content-length")
+                        if cl and cl.isdigit() and resp.headers.get("content-encoding", "identity").lower() == "identity":
+                            expected_total = start_offset + int(cl)
+                    written = start_offset
+                    with part_path.open(mode) as target:
+                        async for chunk in resp.aiter_bytes():
+                            target.write(chunk)
+                            written += len(chunk)
+                            if chunk:
+                                wrote_valid_chunk = True
+                    if written <= 0:
+                        raise ValueError("Empty video")
+                    if expected_total is not None and written != expected_total:
+                        raise ValueError("Incomplete video download")
+                    break
+        from services.video.duration import measure_video_duration
+        duration_seconds = await asyncio.to_thread(measure_video_duration, part_path)
+        part_path.replace(local_path)
+    except (TimeoutError, asyncio.CancelledError, httpx.TransportError):
+        keep_partial = wrote_valid_chunk and part_path.is_file() and part_path.stat().st_size > 0
+        raise
+    finally:
+        if not keep_partial:
+            part_path.unlink(missing_ok=True)
 
     media_url = f"/media/videos/{filename}"
     from services.oss import make_upload_key, oss

@@ -34,16 +34,85 @@ async def describe_export(row):
             'url': f'/api/video/exports/{row.id}/download' if row.media_ref else None}
 
 
+def exportable_document(document: EditDocument) -> EditDocument:
+    """Skip ungenerated shot placeholders while compacting ready shots and keeping overlays aligned."""
+    working = document.model_copy(deep=True)
+    compact_video_track(working)
+    missing_videos = sorted(
+        (c for c in working.clips if c.type == 'video' and c.source.kind == 'missing'),
+        key=lambda c: c.start,
+    )
+    if not missing_videos:
+        return working
+    ready_videos = sorted(
+        (c for c in working.clips if c.type == 'video' and c.source.kind != 'missing'),
+        key=lambda c: c.start,
+    )
+    if not ready_videos:
+        raise HTTPException(422, msg('时间线仍有未生成或失效的视频，请先补全或移除对应片段'))
+
+    fps = working.fps
+    min_dur = 1 / fps
+
+    def remap_time(t: float) -> float:
+        skipped = 0.0
+        for m in missing_videos:
+            m_end = m.start + m.duration
+            if t <= m.start:
+                break
+            skipped += min(t, m_end) - m.start
+        return max(0.0, t - skipped)
+
+    exported_clips = []
+    frame = 0
+    for clip in ready_videos:
+        frames = max(1, round(clip.duration * fps))
+        exported_clips.append(clip.model_copy(update={'start': frame / fps, 'duration': frames / fps}))
+        frame += frames
+    video_end = frame / fps
+
+    for clip in working.clips:
+        if clip.type == 'video':
+            continue
+        raw_start = remap_time(clip.start)
+        raw_end = remap_time(clip.start + clip.duration)
+        if clip.type == 'audio':
+            if raw_end - raw_start < 1e-6:
+                continue
+            new_start = round(raw_start * fps) / fps
+            if new_start >= video_end - 1e-6:
+                continue
+            new_dur = min(clip.duration, round((video_end - new_start) * fps) / fps)
+            if new_dur < min_dur:
+                continue
+            exported_clips.append(clip.model_copy(update={
+                'start': new_start,
+                'duration': new_dur,
+                'fade_in': min(clip.fade_in, new_dur),
+                'fade_out': min(clip.fade_out, new_dur),
+            }))
+        else:
+            new_start = round(raw_start * fps) / fps
+            new_end = min(video_end, round(raw_end * fps) / fps)
+            new_dur = round((new_end - new_start) * fps) / fps
+            if new_dur < min_dur:
+                continue
+            exported_clips.append(clip.model_copy(update={'start': new_start, 'duration': new_dur}))
+
+    return EditDocument(width=working.width, height=working.height, fps=working.fps, clips=exported_clips)
+
+
 async def submit_export(chapter_id, revision, ctx):
     chapter = await chapter_scope(chapter_id, ctx, write=True)
     draft = await ChapterEditDraft.get_or_none(chapter_id=chapter_id)
     if not draft or draft.revision != revision:
         raise HTTPException(409, msg('请先保存当前剪辑草稿后再导出'))
     document = EditDocument.model_validate(draft.document)
-    snapshot = document.model_dump(mode='json') if compact_video_track(document) else draft.document
     if not document.clips:
         raise HTTPException(422, msg('时间线没有可导出的片段'))
-    manifest = await EditSources(chapter.novel_id, chapter.id).validate(document)
+    export_doc = exportable_document(document)
+    snapshot = export_doc.model_dump(mode='json')
+    manifest = await EditSources(chapter.novel_id, chapter.id).validate(export_doc)
     if any(item.get('missing') for item in manifest):
         raise HTTPException(422, msg('时间线仍有未生成或失效的视频，请先补全或移除对应片段'))
     manifest = [{key: value for key, value in row.items() if key not in {'url', 'poster'}} for row in manifest]

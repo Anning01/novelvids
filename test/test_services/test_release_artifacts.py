@@ -12,9 +12,12 @@ from scripts.update.prepare_release import next_version, prepare
 
 
 @pytest.mark.parametrize("current,latest,expected", [
-    ("1.1.0", "", "1.2.0"), ("1.1.0", "1.9.0", "1.10.0"), ("2.0.0", "1.9.0", "2.1.0"),
+    ("1.1.0", "", "1.2.0"),
+    ("1.1.0", "1.9.0", "1.10.0"),
+    ("2.0.0", "1.30.0", "2.0.0"),
+    ("2.0.0", "2.0.0", "2.1.0"),
 ])
-def test_release_increments_minor_without_manual_version_edit(current, latest, expected):
+def test_release_increments_minor_or_adopts_new_major_floor(current, latest, expected):
     assert next_version(current, latest) == expected
 
 

@@ -308,6 +308,72 @@ async def test_invalid_download_never_replaces_saved_video(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_interrupted_video_download_resumes_from_partial_file_with_http_range(monkeypatch, tmp_path):
+    from controllers.video import _download_video
+
+    full_payload = b"ftypisom" + b"A" * 2048 + b"B" * 3072
+    split_at = 2056
+    monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr("services.video.duration.measure_video_duration", lambda _path: 30.0)
+    monkeypatch.setattr(
+        "controllers.video.video_poster_service.extract_file_and_store",
+        AsyncMock(return_value={"poster_url": "/media/videos/posters/99-preview.webp"}),
+    )
+
+    real_client = httpx.AsyncClient
+    seen_ranges: list[str | None] = []
+    attempt = 0
+
+    class InterruptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield full_payload[:split_at]
+            raise httpx.ReadTimeout("stream stalled mid-transfer")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal attempt
+        attempt += 1
+        range_header = request.headers.get("Range")
+        seen_ranges.append(range_header)
+        if attempt == 1:
+            return httpx.Response(
+                200,
+                headers={"content-type": "video/mp4", "content-length": str(len(full_payload))},
+                stream=InterruptedStream(),
+            )
+        assert range_header == f"bytes={split_at}-"
+        tail = full_payload[split_at:]
+        return httpx.Response(
+            206,
+            content=tail,
+            headers={
+                "content-type": "video/mp4",
+                "content-length": str(len(tail)),
+                "content-range": f"bytes {split_at}-{len(full_payload) - 1}/{len(full_payload)}",
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: real_client(**options, transport=httpx.MockTransport(respond)),
+    )
+
+    with pytest.raises(httpx.ReadTimeout):
+        await _download_video("https://cdn.example/large-30s.mp4", 99, keep_local=True)
+
+    part_file = tmp_path / "videos" / ".99.mp4.part"
+    assert part_file.is_file() and part_file.stat().st_size == split_at
+
+    url, posters = await _download_video("https://cdn.example/large-30s.mp4", 99, keep_local=True)
+    saved_file = tmp_path / "videos" / "99.mp4"
+    assert url == "/media/videos/99.mp4"
+    assert posters["duration_seconds"] == 30.0
+    assert saved_file.read_bytes() == full_payload
+    assert not part_file.exists()
+    assert seen_ranges == [None, f"bytes={split_at}-"]
+
+
+@pytest.mark.asyncio
 async def test_crash_after_saving_result_retains_settlement_receipt_without_requerying_provider(monkeypatch):
     from models.ai_task import AiTask
     from models.agent_operation import AgentOperation

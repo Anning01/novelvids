@@ -6,7 +6,10 @@ from schemas.remake_timeline import RemakeShot as TimelineShot, RemakeShortStory
 
 
 class VisibleReference(RemakeReference):
-    visual_description: str = Field(default="", description="Visible setting or prop details for the asset library")
+    visual_description: str = Field(
+        default="",
+        description="Standalone static design for asset library only: unoccupied empty environment for scene, isolated object without people/hands/actions/VFX for object, empty string for character",
+    )
 
 
 class RemakeShot(TimelineShot):

@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class MediaWorkerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["create", "prepare", "split", "split_timeline", "process", "cleanup"]
+    action: Literal["create", "prepare", "split", "split_timeline", "build_sheets", "process", "cleanup"]
     job_id: UUID
     extension: Literal[".mp4", ".mov"] = ".mp4"
     natural_cuts: Literal[True] | None = None
@@ -31,3 +31,16 @@ class MediaScene(BaseModel):
 class MediaScenes(BaseModel):
     model_config = ConfigDict(extra="forbid")
     scenes: Annotated[list[MediaScene], Field(min_length=1)]
+
+
+class MediaSheetItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    filename: str = Field(pattern=r"^shot-[0-9]{3,}\.jpg$")
+    tail_filename: str = Field(pattern=r"^tail-[0-9]{3,}\.jpg$")
+    duration_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+
+class MediaSheets(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    overview_files: Annotated[list[Annotated[str, Field(pattern=r"^overview-[0-9]{2,}\.jpg$")]], Field(min_length=1)]
+    shots: Annotated[list[MediaSheetItem], Field(min_length=1)]
