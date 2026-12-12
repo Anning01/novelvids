@@ -28,8 +28,8 @@ RESULT_ASSET_MAP = [
 ExtractedAsset = Person | Scene | Item
 
 GENDER_ALIASES = (
-    ("女", (r"女性", r"\bfemale\b", r"\bwoman\b", r"\bgirl\b")),
-    ("男", (r"男性", r"\bmale\b", r"\bman\b", r"\bboy\b")),
+    ("女", (r"女(?:性|子|生|士|人|孩|童|儿)?", r"\bfemale\b", r"\bwoman\b", r"\bgirl\b")),
+    ("男", (r"男(?:性|子|生|士|人|孩|童|儿)?", r"\bmale\b", r"\bman\b", r"\bboy\b")),
 )
 AGE_ALIASES = (
     ("中年", (r"中年", r"middle[- ]?aged", r"\bmidlife\b")),
@@ -91,6 +91,8 @@ def _trait_value(base_traits: str, label: str) -> str:
 
 def _normalize_gender(value: str) -> str | None:
     normalized = value.casefold()
+    if "男" in normalized and "女" in normalized:
+        return None
     for result, patterns in GENDER_ALIASES:
         if any(re.search(pattern, normalized) for pattern in patterns):
             return result

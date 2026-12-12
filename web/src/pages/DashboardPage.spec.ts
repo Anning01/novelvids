@@ -490,7 +490,7 @@ it('filters series and home creations before pagination, retaining the source wh
   vi.mocked(api.projectOverview).mockResolvedValue(response([series, ...clips]))
   let wrapper = render()
   await flushPromises()
-  const choose = (label: string) => wrapper.get('[aria-label="作品来源"]').findAll('button').find(button => button.text() === label)!.trigger('click')
+  const choose = (label: string) => wrapper.get('[aria-label="作品来源"]').findAll('button').find(button => button.get('.project-sources__label').text() === label)!.trigger('click')
   await choose('剧集项目')
   expect(wrapper.findAll('.project-overview-card h2').map(card => card.text())).toEqual(['一集的短剧'])
   expect(wrapper.get('.project-overview-card__source').text()).toBe('剧集项目')
@@ -503,10 +503,10 @@ it('filters series and home creations before pagination, retaining the source wh
   wrapper.unmount()
   wrapper = render()
   await flushPromises()
-  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"]').text()).toBe('首页单次创作')
+  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"] .project-sources__label').text()).toBe('首页单次创作')
   await wrapper.get('input[type="search"]').setValue('一集的短剧')
   await wrapper.get('.projects-page__empty button').trigger('click')
-  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"]').text()).toBe('全部')
+  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"] .project-sources__label').text()).toBe('全部')
   wrapper.unmount()
 })
 
@@ -560,7 +560,7 @@ it('shows watermark & subtitle removal records inside 我的创作 with polling,
     expect(wrapper.find('.projects-library__grid .erasure-card').exists()).toBe(true)
     expect(wrapper.find('.erasure-library').exists()).toBe(false)
 
-    await wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.text() === '去水印 / 去字幕')!.trigger('click')
+    await wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.get('.project-sources__label').text() === '去水印 / 去字幕')!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('clip-watermarked.mp4')
     expect(wrapper.text()).toContain('50%')
@@ -612,7 +612,7 @@ it('separates remake projects, restores their selection and resets search, sourc
   vi.mocked(api.projectOverview).mockResolvedValue(response([project(1, '雨夜'), clip, remake]))
   let wrapper = render()
   await flushPromises()
-  const choose = (label: string) => wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.text() === label)!.trigger('click')
+  const choose = (label: string) => wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.get('.project-sources__label').text() === label)!.trigger('click')
   await choose('剧集项目')
   expect(wrapper.findAll('.project-overview-card h2').map(h => h.text())).toEqual(['雨夜'])
   await choose('重制工坊')
@@ -623,89 +623,82 @@ it('separates remake projects, restores their selection and resets search, sourc
   wrapper.unmount()
   wrapper = render()
   await flushPromises()
-  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"]').text()).toBe('重制工坊')
+  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"] .project-sources__label').text()).toBe('重制工坊')
   await wrapper.get('input[type="search"]').setValue('翻拍')
   await wrapper.get('[aria-label="创作状态"]').setValue('in_progress')
   await wrapper.get('[aria-label="项目排序"]').setValue('name')
   await wrapper.get('.projects-library__reset').trigger('click')
   expect(wrapper.findAll('.project-overview-card')).toHaveLength(3)
   expect(wrapper.get<HTMLSelectElement>('[aria-label="项目排序"]').element.value).toBe('updated')
-  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"]').text()).toBe('全部')
+  expect(wrapper.get('[aria-label="作品来源"] [aria-pressed="true"] .project-sources__label').text()).toBe('全部')
   wrapper.unmount()
 })
 
-it('shows watermark & subtitle removal records inside 我的创作 with polling, preview toggle, download and delete', async () => {
-  vi.useFakeTimers()
+it.each(['light', 'dark'])('shows compact 4-metric overview ribbon, tab count badges and real settled cost even when some projects have pending calls (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const seriesReady = project(1, '穿越明朝', 'ready')
+  const clipActive = { ...project(2, '单次画面', 'in_progress'), author: '片段创作' }
+  const remakeZeroPending = { ...project(3, '刚发起的重制', 'in_progress'), workflow_kind: 'remake' as const, remake: { source_count: 1, analyzed_count: 0 } }
+  const erasureDone: ErasureTaskItem = {
+    id: 'erase-9',
+    kind: 'remove_subtitles',
+    status: TaskStatusEnum.COMPLETED,
+    stage: 'completed',
+    progress: 100,
+    source_filename: 'clean.mp4',
+    source_media_ref: '/media/video-erasure/uploads/clean.mp4',
+    source_url: '/media/video-erasure/uploads/clean.mp4',
+    source_size_bytes: 1024,
+    source_duration_seconds: 8,
+    source_width: 1080,
+    source_height: 1920,
+    model_config_id: 7,
+    model_name: 'WeNew Auto',
+    estimated_cost: 0.2,
+    actual_cost: 0.2,
+    created_at: '2026-10-22 10:00:00',
+    updated_at: '2026-10-22 10:00:00',
+  }
+  vi.mocked(api.projectOverview).mockResolvedValue(response([seriesReady, clipActive, remakeZeroPending]))
+  vi.mocked(api.erasureTasks).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [erasureDone], pagination: { total: 1, page: 1, page_size: 50, pages: 1 } },
+  })
+  vi.mocked(api.billingProjects).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      items: [
+        { novel_id: 1, novel_name: '穿越明朝', total_cost: 447.3966, record_count: 40 },
+        { novel_id: 2, novel_name: '单次画面', total_cost: 3.21, record_count: 17, pending_records: 2 },
+        { novel_id: 3, novel_name: '刚发起的重制', total_cost: 0, record_count: 1, pending_records: 1 },
+      ],
+      pagination: { total: 3, page: 1, page_size: 100, pages: 1 },
+    },
+  })
+  const wrapper = render()
   try {
-    const activeTask: ErasureTaskItem = {
-      id: 'erase-1',
-      kind: 'remove_watermark',
-      status: TaskStatusEnum.PROCESSING,
-      stage: 'processing',
-      progress: 50,
-      source_filename: 'clip-watermarked.mp4',
-      source_media_ref: '/media/video-erasure/uploads/clip.mp4',
-      source_url: '/media/video-erasure/uploads/clip.mp4',
-      source_size_bytes: 1024,
-      source_duration_seconds: 10,
-      source_width: 1080,
-      source_height: 1920,
-      model_config_id: 7,
-      model_name: 'WeNew Auto',
-      estimated_cost: 0.1,
-      actual_cost: null,
-      created_at: '2026-12-09T10:00:00Z',
-      updated_at: '2026-12-09T10:00:00Z',
-    }
-    vi.mocked(api.erasureTasks).mockResolvedValue({
-      code: 0,
-      message: 'ok',
-      data: { items: [activeTask], pagination: { total: 1, page: 1, page_size: 50, pages: 1 } },
-    })
-    vi.mocked(api.erasureTask).mockResolvedValue({
-      code: 0,
-      message: 'ok',
-      data: {
-        ...activeTask,
-        status: TaskStatusEnum.COMPLETED,
-        stage: 'completed',
-        progress: 100,
-        result_media_ref: '/media/video-erasure/results/clean.mp4',
-        result_url: '/media/video-erasure/results/clean.mp4',
-        actual_cost: 0.1,
-      },
-    })
-    vi.mocked(api.downloadErasureVideo).mockResolvedValue(undefined as never)
-    vi.mocked(api.deleteErasureTask).mockResolvedValue({ code: 0, message: 'ok', data: null })
-    vi.mocked(appConfirm).mockResolvedValue(true)
-
-    const wrapper = render()
     await flushPromises()
-    expect(wrapper.find('.projects-library__grid .erasure-card').exists()).toBe(true)
-    expect(wrapper.find('.erasure-library').exists()).toBe(false)
-
-    await wrapper.get('[aria-label="作品来源"]').findAll('button').find(b => b.text() === '去水印 / 去字幕')!.trigger('click')
-    await flushPromises()
-    expect(wrapper.text()).toContain('clip-watermarked.mp4')
-    expect(wrapper.text()).toContain('50%')
-
-    await vi.advanceTimersByTimeAsync(2500)
-    await flushPromises()
-    expect(wrapper.text()).toContain('实扣 ¥0.1000')
-    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/results/clean.mp4')
-
-    await wrapper.get('.erasure-card__switch button:nth-child(2)').trigger('click')
-    expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/uploads/clip.mp4')
-
-    await wrapper.findAll('.erasure-card__actions button')[0]!.trigger('click')
-    expect(api.downloadErasureVideo).toHaveBeenCalledWith('erase-1', 'clip-watermarked-no-watermark.mp4')
-
-    await wrapper.get('button[aria-label="删除任务"]').trigger('click')
-    await flushPromises()
-    expect(api.deleteErasureTask).toHaveBeenCalledWith('erase-1')
-    expect(wrapper.find('.erasure-card').exists()).toBe(false)
-    wrapper.unmount()
+    const tabBadges = wrapper.get('[aria-label="作品来源"]').findAll('button').map(btn => `${btn.get('.project-sources__label').text()}:${btn.get('.project-sources__count').text()}`)
+    expect(tabBadges).toEqual(['全部:4', '剧集项目:1', '首页单次创作:1', '重制工坊:1', '去水印 / 去字幕:1'])
+    const summaryItems = wrapper.findAll('.projects-summary__item')
+    expect(summaryItems).toHaveLength(4)
+    expect(summaryItems.map(item => `${item.get('h2').text()}:${item.get('p').text()}`)).toEqual([
+      '作品总数:4',
+      '制作中:2',
+      '已有结果:2',
+      '累计已花费:¥450.81',
+    ])
+    expect(wrapper.get('.projects-summary__item.is-cost').attributes('title')).toContain('3 条调用费用待结算')
+    const cardCosts = wrapper.findAll('.project-overview-card').map(card => `${card.get('h2').text()}:${card.get('.project-overview-card__cost dd').text()}`)
+    expect(cardCosts).toEqual([
+      '刚发起的重制:待结算',
+      '单次画面:¥3.21',
+      '穿越明朝:¥447.40',
+    ])
   } finally {
-    vi.useRealTimers()
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
   }
 })

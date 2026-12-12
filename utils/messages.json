@@ -1063,5 +1063,10 @@
   "请上传有效且未加密的 ZIP 或 .skill 压缩包": "Upload a valid, unencrypted ZIP or .skill archive.",
   "请上传未加密的 ZIP 或 .skill 压缩包": "Upload an unencrypted ZIP or .skill archive.",
   "请使用标准 ZIP 压缩方式，不支持其他压缩算法": "Use standard ZIP compression. Other compression algorithms are not supported.",
-  "此技能已使用文件夹格式，请刷新后编辑": "This skill uses the folder format. Refresh before editing."
+  "此技能已使用文件夹格式，请刷新后编辑": "This skill uses the folder format. Refresh before editing.",
+  "视频关键帧拼图编码失败": "Failed to encode video keyframe contact sheet.",
+  "视频尾帧图像编码失败": "Failed to encode video closing-frame image.",
+  "轻量代理视频编码失败": "Failed to encode lightweight proxy video.",
+  "请更新媒体工作机以支持关键帧拼图拆解": "Update the media worker to support keyframe contact-sheet analysis.",
+  "远程切分的关键帧拼图传输不完整": "Incomplete transfer of remote keyframe contact sheets."
 }

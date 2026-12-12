@@ -92,6 +92,7 @@ class VolcSeedAsrClient:
         audio_bytes: bytes | None = None,
         audio_url: str | None = None,
         format: str = "mp3",
+        enable_speaker_info: bool = False,
     ) -> list[dict[str, Any]]:
         """提交音频并轮询查询识别结果。
 
@@ -115,6 +116,7 @@ class VolcSeedAsrClient:
                 "enable_itn": True,
                 "enable_punc": True,
                 "show_utterances": True,
+                **({"enable_speaker_info": True} if enable_speaker_info else {}),
             },
         }
 

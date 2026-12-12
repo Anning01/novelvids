@@ -478,3 +478,55 @@ it('keeps the selected subtitle group when dragging a selected caption in the pr
   timeline.vm.$emit('undo');await flushPromises()
   expect(timeline.props('document').clips.find(c=>c.id==='s2')).toMatchObject({x:35,bottom:10})
 })
+
+it.each(['light', 'dark'])('exports partial chapters with ready shots while automatically skipping ungenerated placeholders (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const fixture = editorFixture()
+  // fixture has 3 ready 2s shots (6s total); append 10 ungenerated placeholder shots (40s) like a 13-shot chapter with 3 completed shots.
+  let cursor = 6
+  for (let i = 4; i <= 13; i++) {
+    fixture.document.clips.push({
+      id: `scene-${i}`,
+      name: `分镜 ${i}`,
+      type: 'video',
+      source: { kind: 'missing', id: 100 + i },
+      start: cursor,
+      duration: 4,
+      trim_in: 0,
+      speed: 1,
+      volume: 1,
+      scale: 1,
+      fit: 'contain',
+    })
+    fixture.media.push({
+      key: `missing:${100 + i}`,
+      source: { kind: 'missing', id: 100 + i },
+      kind: 'video',
+      name: `分镜 ${i}`,
+      duration: 4,
+      missing: true,
+    })
+    cursor += 4
+  }
+  vi.mocked(editorApi.get).mockResolvedValue({ data: fixture } as never)
+  vi.mocked(editorApi.export).mockResolvedValue({ data: { id: 9, task_id: 'partial-task', status: 6, progress: 0, revision: 1 } } as never)
+  const wrapper = render()
+  try {
+    await flushPromises()
+    wrapper.vm.openExport()
+    await flushPromises()
+    const dialog = document.querySelector<HTMLElement>('.editor-export-dialog')!
+    expect(dialog.textContent).toContain('00:06')
+    expect(dialog.textContent).toContain('将合成已生成的 3 个视频片段，自动跳过 10 个未生成分镜。')
+    expect(dialog.querySelector('[role="alert"]')).toBeNull()
+    const exportBtn = dialog.querySelector<HTMLButtonElement>('button.primary')!
+    expect(exportBtn.disabled).toBe(false)
+    exportBtn.click()
+    await flushPromises()
+    expect(editorApi.export).toHaveBeenCalledWith(450, 1)
+    expect(wrapper.findComponent(EditorTimeline).props('document').clips.filter(c => c.type === 'video')).toHaveLength(13)
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})

@@ -51,7 +51,9 @@ export function validateDocument(document: EditDocument) {
       const within = (value: number, min: number, max: number) => Number.isFinite(value) && value >= min && value <= max
       if (!within(clip.letter_spacing ?? 0, -5, 50) || !within(clip.line_spacing ?? 0, 0, 100) || !within(clip.opacity ?? 1, 0, 1)
         || !within(clip.stroke_width ?? 2, 0, 10) || !within(clip.shadow ?? 1, 0, 10)
-        || !['left','center','right'].includes(clip.align ?? 'center') || !/^#[a-fA-F0-9]{6}$/.test(clip.stroke_color ?? '#000000')) throw new Error(tr('片段参数无效'))
+        || !['left','center','right'].includes(clip.align ?? 'center') || !/^#[a-fA-F0-9]{6}$/.test(clip.stroke_color ?? '#000000')
+        || !/^#[a-fA-F0-9]{6}$/.test(clip.shadow_color ?? '#000000')
+        || (clip.background_color != null && !/^#[a-fA-F0-9]{6}$/.test(clip.background_color))) throw new Error(tr('片段参数无效'))
     }
     if (clip.type === 'subtitle' && (!Number.isFinite(clip.font_size) || clip.font_size < 12 || clip.font_size > 160 || clip.bottom < 0 || clip.bottom > 100)) throw new Error(tr('片段参数无效'))
     if (clip.type === 'audio' && (clip.fade_in < 0 || clip.fade_out < 0 || Math.max(clip.fade_in, clip.fade_out) > clip.duration)) throw new Error(tr('淡入淡出时长不能超过片段时长'))
@@ -238,3 +240,28 @@ export function audioVolume(clip: AudioClip, time: number) {
 
 export const volumeDb = (volume: number) => volume > 0 ? Math.round(20 * Math.log10(volume) * 10) / 10 : -20
 export const dbVolume = (db: number) => 10 ** (db / 20)
+
+export function exportSummary(document: EditDocument | null, media: readonly EditorMedia[]) {
+  if (!document) return { duration: 0, readyVideoCount: 0, skippedVideoCount: 0, brokenCount: 0 }
+  const byKey = new Map(media.map(item => [item.key, item]))
+  let readyVideoCount = 0
+  let skippedVideoCount = 0
+  let brokenCount = 0
+  let readyFrames = 0
+  for (const clip of document.clips) {
+    if (!('source' in clip)) continue
+    const item = byKey.get(sourceKey(clip.source))
+    if (clip.type === 'video' && clip.source.kind === 'missing') {
+      skippedVideoCount++
+    } else if (!item?.url || item.missing) {
+      brokenCount++
+    } else if (clip.type === 'video') {
+      readyVideoCount++
+      readyFrames += Math.max(1, Math.round(clip.duration * document.fps))
+    }
+  }
+  const duration = skippedVideoCount > 0
+    ? (readyVideoCount > 0 ? readyFrames / document.fps : 0)
+    : totalDuration(document)
+  return { duration, readyVideoCount, skippedVideoCount, brokenCount }
+}
