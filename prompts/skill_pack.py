@@ -58,7 +58,10 @@ FILES = {
 }
 
 # Package entrypoints share the same immutable snapshot as their references.
-FILES.update({path.parent.name: str(path.relative_to(ROOT))
+# as_posix() 不能省：Windows 上 relative_to 给的是反斜杠，而 deep_execution 的
+# skill_files 用 f'{package}/SKILL.md' 正斜杠比对 key，反斜杠会让 novelvids-{story,
+# assets,storyboard} 三个技能的 SKILL.md 全部静默漏挂（Linux 上二者等价）。
+FILES.update({path.parent.name: path.relative_to(ROOT).as_posix()
               for path in sorted(ROOT.glob("novelvids-*/SKILL.md"))})
 
 
