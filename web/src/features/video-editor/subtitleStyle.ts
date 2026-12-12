@@ -3,41 +3,92 @@ import type { ClipPatch, EditDocument, SubtitleClip, SubtitlePreset } from './ty
 import { subtitleFontFamily } from './subtitleFonts'
 import { subtitleLines } from './model'
 
+const BASE_FONT_SIZE = 42
+
+function px(value: number): string {
+  return `${Number(value.toFixed(2))}px`
+}
+
+/**
+ * Builds a round-join outer stroke + optional 3D / ambient shadow via concentric circular
+ * text-shadow rings so acute CJK strokes get plump CapCut/libass rounded corners instead
+ * of spiky CSS miter needles.
+ */
+function roundOutlineAndShadow(
+  outward: number,
+  strokeColor: string,
+  shadowPx: number,
+  shadowColor: string,
+  coloredShadow: boolean,
+  ambientOffset: number,
+): string {
+  const layers: string[] = []
+  if (outward > 0) {
+    const rings = Math.max(1, Math.min(6, Math.ceil(outward / 2.2)))
+    for (let ring = 1; ring <= rings; ring++) {
+      const r = (outward * ring) / rings
+      const steps = Math.min(24, Math.max(8, Math.ceil((2 * Math.PI * r) / 2.2)))
+      for (let i = 0; i < steps; i++) {
+        const angle = (2 * Math.PI * i) / steps
+        layers.push(`${px(Math.cos(angle) * r)} ${px(Math.sin(angle) * r)} 0px ${strokeColor}`)
+      }
+    }
+  }
+  if (shadowPx > 0) {
+    if (coloredShadow) {
+      const extrudeSteps = Math.max(1, Math.min(5, Math.ceil(shadowPx / 1.8)))
+      for (let step = 1; step <= extrudeSteps; step++) {
+        const offset = (shadowPx * step) / extrudeSteps
+        if (outward > 0 && step === extrudeSteps) {
+          for (let i = 0; i < 8; i++) {
+            const angle = (Math.PI * i) / 4
+            layers.push(`${px(offset + Math.cos(angle) * outward)} ${px(offset + Math.sin(angle) * outward)} 0px ${shadowColor}`)
+          }
+        }
+        layers.push(`${px(offset)} ${px(offset)} 0px ${shadowColor}`)
+      }
+    } else {
+      const shift = ambientOffset + outward * 0.35
+      layers.push(`${px(shift)} ${px(shift)} ${px(shadowPx)} ${shadowColor}`)
+    }
+  }
+  return layers.length ? layers.join(', ') : 'none'
+}
+
 export function subtitleAppearance(clip: SubtitleClip, height: number): CSSProperties {
   const scale = height / 1080
-  const outward = (clip.stroke_width ?? 2) * scale
+  const fontScale = clip.font_size / BASE_FONT_SIZE
+  const outward = (clip.stroke_width ?? 2) * fontScale * scale
   const stroke = clip.stroke_color ?? '#000000'
-  const shadowSize = clip.shadow ?? 1
+  const shadowSize = (clip.shadow ?? 1) * fontScale * scale
   const shadowColor = clip.shadow_color ?? '#000000'
   const bg = clip.background_color ?? null
   const coloredShadow = shadowColor.toLowerCase() !== '#000000'
-  const textShadow = bg || !shadowSize
-    ? 'none'
-    : coloredShadow
-      ? `${shadowSize * scale}px ${shadowSize * scale}px 0px ${shadowColor}`
-      : `${scale}px ${scale}px ${shadowSize * scale}px ${shadowColor}`
   return {
     color: clip.color,
     fontFamily: subtitleFontFamily(clip.font),
-    fontSize: `${clip.font_size * scale}px`,
+    fontSize: px(clip.font_size * scale),
     fontWeight: clip.bold ? 700 : 400,
     fontStyle: clip.italic ? 'italic' : 'normal',
     textDecoration: clip.underline ? 'underline' : 'none',
     opacity: clip.opacity ?? 1,
-    letterSpacing: `${(clip.letter_spacing ?? 0) * scale}px`,
-    lineHeight: `${(clip.font_size * 1.2 + (clip.line_spacing ?? 0)) * scale}px`,
+    letterSpacing: px((clip.letter_spacing ?? 0) * scale),
+    lineHeight: px((clip.font_size * 1.2 + (clip.line_spacing ?? 0)) * scale),
     textAlign: clip.align ?? 'center',
-    WebkitTextStroke: bg || !outward ? '0px transparent' : `${outward * 2}px ${stroke}`,
+    // Keep inner vector stroke <= 0.5 * outward so Chromium's 4x miter limit stays strictly inside radius `outward`.
+    WebkitTextStroke: bg || !outward ? '0px transparent' : `${px(outward * 0.5)} ${stroke}`,
     paintOrder: 'stroke fill',
-    textShadow,
+    textShadow: bg ? 'none' : roundOutlineAndShadow(outward, stroke, shadowSize, shadowColor, coloredShadow, scale),
     ...(bg
       ? {
           backgroundColor: bg,
-          padding: `${Math.max(1, 4 * scale)}px ${Math.max(2, 12 * scale)}px`,
-          borderRadius: `${Math.max(2, 6 * scale)}px`,
+          padding: `${px(Math.max(2, 5 * fontScale * scale))} ${px(Math.max(4, 13 * fontScale * scale))}`,
+          borderRadius: px(Math.max(2, 6 * fontScale * scale)),
           boxSizing: 'content-box' as const,
         }
-      : {}),
+      : {
+          outlineOffset: `${Math.max(3, Math.round(outward + 4 * scale))}px`,
+        }),
   }
 }
 
@@ -63,15 +114,13 @@ export function presetSwatchStyle(preset: SubtitlePreset): CSSProperties {
   }
   const shadowColor = preset.shadow_color ?? '#000000'
   const coloredShadow = shadowColor.toLowerCase() !== '#000000'
+  const outward = preset.stroke_width ? Math.max(1.5, preset.stroke_width * 0.45) : 0
+  const shadowPx = preset.shadow ? (coloredShadow ? 2.4 : 1.8) : 0
   return {
     color: preset.color,
-    WebkitTextStroke: preset.stroke_width ? `${Math.max(2.6, preset.stroke_width * 0.72)}px ${preset.stroke_color}` : '0px transparent',
+    WebkitTextStroke: outward ? `${px(outward * 0.5)} ${preset.stroke_color}` : '0px transparent',
     paintOrder: 'stroke fill',
-    textShadow: preset.shadow
-      ? coloredShadow
-        ? `2.2px 2.2px 0px ${shadowColor}`
-        : '1px 1.5px 2px #000a'
-      : 'none',
+    textShadow: roundOutlineAndShadow(outward, preset.stroke_color, shadowPx, coloredShadow ? shadowColor : '#000a', coloredShadow, 1),
   }
 }
 

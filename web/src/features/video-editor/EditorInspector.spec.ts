@@ -43,6 +43,8 @@ it.each(['light','dark'])('edits subtitle formatting, dual-color presets, stroke
  }
  await wrapper.get('input[aria-label="描边颜色"]').setValue('#2b84ff')
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{stroke_color:'#2b84ff'}])
+ await wrapper.get('input[aria-label="描边粗细"]').setValue(7.5)
+ expect(wrapper.emitted('change')?.at(-1)).toEqual([{stroke_width:7.5}])
  await wrapper.get('input[aria-label="字幕透明度"]').setValue(.35)
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{opacity:.35}])
  await wrapper.get('input[aria-label="字号数值"]').setValue(90)

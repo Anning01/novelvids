@@ -41,6 +41,8 @@ def test_ass_layout_encodes_formatting_opacity_alignment_box_and_shadow_color():
     assert ',804.00000)' in events[0] and ',888.00000)' in events[1]
     boxed=subtitle_ass(caption(color='#111111',background_color='#ffd600',stroke_width=0,shadow=0),1920,1080)
     assert '&H0000d6ff,&H0000d6ff' in boxed and ',0,3,8.00000,0.00000,' in boxed
+    scaled=subtitle_ass(caption(font_size=84,stroke_width=6,shadow=0),1920,1080)
+    assert ',0,1,12.00000,0.00000,' in scaled
     assert wrap_subtitle('你好世界你好',100,30,20)=='你好\n世界\n你好'
     escaped=escape_ass(r'{\alpha&HFF&}\Nunsafe')
     assert r'{\alpha' not in escaped and r'\Nunsafe' not in escaped
@@ -86,7 +88,7 @@ async def test_rendered_subtitle_opacity_and_rich_formatting_reach_encoded_frame
     shadowed=await pixels('shadowed',color='#111111',stroke_width=0,shadow=8,shadow_color='#22c55e')
     invisible=await pixels('invisible',bold=True,underline=True,opacity=0)
     assert max(plain)>220 and max(invisible)<20
-    assert 60<max(styled)<185
+    assert 60<max(styled)<200 and max(styled[1::3])<155
     assert styled!=plain
     assert any(boxed[idx]>200 and boxed[idx+1]>180 and boxed[idx+2]<40 for idx in range(0,len(boxed),3))
     assert any(shadowed[idx]<80 and shadowed[idx+1]>150 and shadowed[idx+2]<120 for idx in range(0,len(shadowed),3))
