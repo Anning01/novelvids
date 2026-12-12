@@ -240,3 +240,28 @@ export function audioVolume(clip: AudioClip, time: number) {
 
 export const volumeDb = (volume: number) => volume > 0 ? Math.round(20 * Math.log10(volume) * 10) / 10 : -20
 export const dbVolume = (db: number) => 10 ** (db / 20)
+
+export function exportSummary(document: EditDocument | null, media: readonly EditorMedia[]) {
+  if (!document) return { duration: 0, readyVideoCount: 0, skippedVideoCount: 0, brokenCount: 0 }
+  const byKey = new Map(media.map(item => [item.key, item]))
+  let readyVideoCount = 0
+  let skippedVideoCount = 0
+  let brokenCount = 0
+  let readyFrames = 0
+  for (const clip of document.clips) {
+    if (!('source' in clip)) continue
+    const item = byKey.get(sourceKey(clip.source))
+    if (clip.type === 'video' && clip.source.kind === 'missing') {
+      skippedVideoCount++
+    } else if (!item?.url || item.missing) {
+      brokenCount++
+    } else if (clip.type === 'video') {
+      readyVideoCount++
+      readyFrames += Math.max(1, Math.round(clip.duration * document.fps))
+    }
+  }
+  const duration = skippedVideoCount > 0
+    ? (readyVideoCount > 0 ? readyFrames / document.fps : 0)
+    : totalDuration(document)
+  return { duration, readyVideoCount, skippedVideoCount, brokenCount }
+}

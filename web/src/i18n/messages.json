@@ -4308,6 +4308,7 @@
     "下载失败": "Download failed",
     "不透明度": "Opacity",
     "仍有 {p0} 个片段缺少素材，需先补全或从时间线移除": "{p0} clips have missing media. Complete or remove them first.",
+    "将合成已生成的 {p0} 个视频片段，自动跳过 {p1} 个未生成分镜。": "Will export {p0} generated video clips and automatically skip {p1} ungenerated shots.",
     "从左侧添加素材": "Add media from the library",
     "从时间线移除": "Remove from timeline",
     "位置与大小": "Position and size",
