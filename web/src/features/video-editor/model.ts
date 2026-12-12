@@ -51,7 +51,9 @@ export function validateDocument(document: EditDocument) {
       const within = (value: number, min: number, max: number) => Number.isFinite(value) && value >= min && value <= max
       if (!within(clip.letter_spacing ?? 0, -5, 50) || !within(clip.line_spacing ?? 0, 0, 100) || !within(clip.opacity ?? 1, 0, 1)
         || !within(clip.stroke_width ?? 2, 0, 10) || !within(clip.shadow ?? 1, 0, 10)
-        || !['left','center','right'].includes(clip.align ?? 'center') || !/^#[a-fA-F0-9]{6}$/.test(clip.stroke_color ?? '#000000')) throw new Error(tr('片段参数无效'))
+        || !['left','center','right'].includes(clip.align ?? 'center') || !/^#[a-fA-F0-9]{6}$/.test(clip.stroke_color ?? '#000000')
+        || !/^#[a-fA-F0-9]{6}$/.test(clip.shadow_color ?? '#000000')
+        || (clip.background_color != null && !/^#[a-fA-F0-9]{6}$/.test(clip.background_color))) throw new Error(tr('片段参数无效'))
     }
     if (clip.type === 'subtitle' && (!Number.isFinite(clip.font_size) || clip.font_size < 12 || clip.font_size > 160 || clip.bottom < 0 || clip.bottom > 100)) throw new Error(tr('片段参数无效'))
     if (clip.type === 'audio' && (clip.fade_in < 0 || clip.fade_out < 0 || Math.max(clip.fade_in, clip.fade_out) > clip.duration)) throw new Error(tr('淡入淡出时长不能超过片段时长'))

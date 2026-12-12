@@ -81,7 +81,19 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
         top = height * (1 - clip.bottom / 100) - len(lines) * line_height
         alignment = {'left': 7, 'center': 8, 'right': 9}[clip.align]
         family = SUBTITLE_FONTS[clip.font]['family'] if clip.font != 'sans' else 'sans-serif'
-        styles.append(f"Style: Text{clip_index},{family},{size:.5f},{ass_color(clip.color,clip.opacity)},{ass_color(clip.color,clip.opacity)},{ass_color(clip.stroke_color,clip.opacity)},{ass_color('#000000',clip.opacity)},{-int(clip.bold)},{-int(clip.italic)},{-int(clip.underline)},0,100,100,{spacing:.5f},0,1,{clip.stroke_width*scale:.5f},{clip.shadow*scale:.5f},{alignment},0,0,0,1")
+        if clip.background_color:
+            border_style = 3
+            outline_colour = ass_color(clip.background_color, clip.opacity)
+            back_colour = ass_color(clip.background_color, clip.opacity)
+            outline_px = max(clip.stroke_width, 8) * scale
+            shadow_px = 0.0
+        else:
+            border_style = 1
+            outline_colour = ass_color(clip.stroke_color, clip.opacity)
+            back_colour = ass_color(clip.shadow_color, clip.opacity)
+            outline_px = clip.stroke_width * scale
+            shadow_px = clip.shadow * scale
+        styles.append(f"Style: Text{clip_index},{family},{size:.5f},{ass_color(clip.color,clip.opacity)},{ass_color(clip.color,clip.opacity)},{outline_colour},{back_colour},{-int(clip.bold)},{-int(clip.italic)},{-int(clip.underline)},0,100,100,{spacing:.5f},0,{border_style},{outline_px:.5f},{shadow_px:.5f},{alignment},0,0,0,1")
         for index, line in enumerate(lines):
             if line:
                 position = f'{{\\an{alignment}\\pos({x:.5f},{top + index * line_height:.5f})}}'

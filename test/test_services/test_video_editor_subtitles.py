@@ -9,30 +9,38 @@ def caption(**patch):
     return SubtitleClip(id='caption',type='subtitle',start=0,duration=1,text='文本\n字幕',**patch)
 
 
-def test_exactly_thirteen_bounded_presets_plus_none():
+def test_twenty_four_dual_color_presets_plus_none():
     styles=subtitle_styles()
-    assert len(styles)==14 and styles[0]['id']=='none'
-    assert len({style['id'] for style in styles})==14
+    assert len(styles)==24 and styles[0]['id']=='none'
+    assert len({style['id'] for style in styles})==24
     for style in styles:
         clip=caption(**{key:value for key,value in style.items() if key not in {'id','name'}})
-        assert clip.stroke_width <= 3
-    assert caption().align=='center' and caption().opacity==1
+        assert clip.stroke_width <= 6
+        if style['id'] != 'none':
+            assert (
+                clip.stroke_width > 0 and clip.color.lower() != clip.stroke_color.lower()
+                or (clip.background_color is not None and clip.color.lower() != clip.background_color.lower())
+                or (clip.shadow > 0 and clip.color.lower() != clip.shadow_color.lower())
+            )
+    assert caption().align=='center' and caption().opacity==1 and caption().background_color is None and caption().shadow_color=='#000000'
 
 
-@pytest.mark.parametrize('patch',[{'letter_spacing':-6},{'line_spacing':101},{'opacity':1.1},{'opacity':float('nan')},{'align':'justify'},{'stroke_color':'red'},{'stroke_width':11}])
+@pytest.mark.parametrize('patch',[{'letter_spacing':-6},{'line_spacing':101},{'opacity':1.1},{'opacity':float('nan')},{'align':'justify'},{'stroke_color':'red'},{'stroke_width':11},{'shadow_color':'blue'},{'background_color':'#12345'}])
 def test_invalid_subtitle_styles_are_rejected(patch):
     with pytest.raises(ValidationError):caption(**patch)
 
 
-def test_ass_layout_encodes_formatting_opacity_alignment_and_line_spacing():
-    clip=caption(font_size=60,bold=True,italic=True,underline=True,letter_spacing=4,line_spacing=12,align='left',opacity=.5,stroke_color='#ff244a')
+def test_ass_layout_encodes_formatting_opacity_alignment_box_and_shadow_color():
+    clip=caption(font_size=60,bold=True,italic=True,underline=True,letter_spacing=4,line_spacing=12,align='left',opacity=.5,stroke_color='#ff244a',shadow=4,shadow_color='#3b82f6')
     text=subtitle_ass(clip,1920,1080)
-    assert '&H80ffffff' in text and '&H804a24ff' in text
-    assert ',-1,-1,-1,0,100,100,4.00000,' in text
+    assert '&H80ffffff' in text and '&H804a24ff' in text and '&H80f6823b' in text
+    assert ',-1,-1,-1,0,100,100,4.00000,0,1,' in text
     events=[line for line in text.splitlines() if line.startswith('Dialogue:')]
     assert len(events)==2
     assert r'\an7' in events[0]
     assert ',804.00000)' in events[0] and ',888.00000)' in events[1]
+    boxed=subtitle_ass(caption(color='#111111',background_color='#ffd600',stroke_width=0,shadow=0),1920,1080)
+    assert '&H0000d6ff,&H0000d6ff' in boxed and ',0,3,8.00000,0.00000,' in boxed
     assert wrap_subtitle('你好世界你好',100,30,20)=='你好\n世界\n你好'
     escaped=escape_ass(r'{\alpha&HFF&}\Nunsafe')
     assert r'{\alpha' not in escaped and r'\Nunsafe' not in escaped
@@ -74,14 +82,18 @@ async def test_rendered_subtitle_opacity_and_rich_formatting_reach_encoded_frame
         return ffmpeg('-ss','0.5','-i',output,'-frames:v','1','-pix_fmt','rgb24','-f','rawvideo','-')
     plain=await pixels('plain',stroke_width=0,shadow=0)
     styled=await pixels('styled',bold=True,underline=True,italic=True,letter_spacing=5,line_spacing=20,align='left',opacity=.5,stroke_color='#ff244a',stroke_width=3)
+    boxed=await pixels('boxed',color='#111111',background_color='#ffd600',stroke_width=0,shadow=0)
+    shadowed=await pixels('shadowed',color='#111111',stroke_width=0,shadow=8,shadow_color='#22c55e')
     invisible=await pixels('invisible',bold=True,underline=True,opacity=0)
     assert max(plain)>220 and max(invisible)<20
     assert 60<max(styled)<185
     assert styled!=plain
+    assert any(boxed[idx]>200 and boxed[idx+1]>180 and boxed[idx+2]<40 for idx in range(0,len(boxed),3))
+    assert any(shadowed[idx]<80 and shadowed[idx+1]>150 and shadowed[idx+2]<120 for idx in range(0,len(shadowed),3))
 
 
 @pytest.mark.asyncio
-async def test_capabilities_publish_the_same_thirteen_presets(client):
+async def test_capabilities_publish_the_same_twenty_four_presets(client):
     from auth.deps import get_auth_context,AuthContext
     from main import app
     app.dependency_overrides[get_auth_context]=lambda:AuthContext()

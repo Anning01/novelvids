@@ -28,7 +28,7 @@ it('disables editing controls for viewers',()=>{
  expect(wrapper.get('fieldset').attributes('disabled')).toBeDefined()
 })
 
-it.each(['light','dark'])('edits subtitle formatting, thirteen presets and opacity without timeline controls (%s)',async theme=>{
+it.each(['light','dark'])('edits subtitle formatting, dual-color presets, stroke color and opacity without timeline controls (%s)',async theme=>{
  document.documentElement.dataset.appTheme=theme
  const {readFileSync}=await import('node:fs')
  const presets=JSON.parse(readFileSync('../seeds/subtitle_styles.json','utf8')) as import('./types').SubtitlePreset[]
@@ -36,20 +36,29 @@ it.each(['light','dark'])('edits subtitle formatting, thirteen presets and opaci
  const wrapper=mount(EditorInspector,{props:{clip,subtitleStyles:presets,readOnly:false,open:true}})
  expect(wrapper.text()).not.toContain('素材信息')
  expect(wrapper.text()).not.toContain('时长')
- expect(wrapper.findAll('.editor-subtitle-preset')).toHaveLength(14)
+ expect(wrapper.findAll('.editor-subtitle-preset')).toHaveLength(24)
  for(const [label,patch] of [['加粗',{bold:true}],['下划线',{underline:true}],['斜体',{italic:true}],['右对齐',{align:'right'}]] as const){
   await wrapper.get(`button[aria-label="${label}"]`).trigger('click')
   expect(wrapper.emitted('change')?.at(-1)).toEqual([patch])
  }
+ await wrapper.get('input[aria-label="描边颜色"]').setValue('#2b84ff')
+ expect(wrapper.emitted('change')?.at(-1)).toEqual([{stroke_color:'#2b84ff'}])
  await wrapper.get('input[aria-label="字幕透明度"]').setValue(.35)
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{opacity:.35}])
  await wrapper.get('input[aria-label="字号数值"]').setValue(90)
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{font_size:90}])
  const preset=presets.find(preset=>preset.id==='yellow-black')!
  await wrapper.get(`button[aria-label="${preset.name}"]`).trigger('click')
- expect(wrapper.emitted('change')?.at(-1)).toEqual([{color:preset.color,bold:preset.bold,stroke_color:preset.stroke_color,stroke_width:preset.stroke_width,shadow:preset.shadow}])
+ expect(wrapper.emitted('change')?.at(-1)).toEqual([{color:preset.color,bold:preset.bold,stroke_color:preset.stroke_color,stroke_width:preset.stroke_width,shadow:preset.shadow,shadow_color:'#000000',background_color:null}])
  await wrapper.setProps({clip:{...clip,...preset}})
  expect(wrapper.get(`button[aria-label="${preset.name}"]`).attributes('aria-pressed')).toBe('true')
+ const boxPreset=presets.find(p=>p.id==='box-yellow-black')!
+ const boxBtn=wrapper.get(`button[aria-label="${boxPreset.name}"]`)
+ expect(boxBtn.classes()).toContain('is-box-preset')
+ await boxBtn.trigger('click')
+ expect(wrapper.emitted('change')?.at(-1)).toEqual([{color:boxPreset.color,bold:boxPreset.bold,stroke_color:boxPreset.stroke_color,stroke_width:boxPreset.stroke_width,shadow:boxPreset.shadow,shadow_color:'#000000',background_color:'#ffd600'}])
+ await wrapper.setProps({clip:{...clip,...boxPreset}})
+ expect(boxBtn.attributes('aria-pressed')).toBe('true')
 })
 
 it.each(['light','dark'])('keeps sticker controls limited to scale, aspect lock, opacity and reset (%s)',async theme=>{

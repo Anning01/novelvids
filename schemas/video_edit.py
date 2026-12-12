@@ -76,6 +76,8 @@ class SubtitleClip(ClipBase):
     stroke_color: str = Field('#000000', pattern=r'^#[a-fA-F0-9]{6}$')
     stroke_width: float = Field(2, ge=0, le=10)
     shadow: float = Field(1, ge=0, le=10)
+    shadow_color: str = Field('#000000', pattern=r'^#[a-fA-F0-9]{6}$')
+    background_color: str | None = Field(None, pattern=r'^#[a-fA-F0-9]{6}$')
 
     @field_validator('font')
     @classmethod
