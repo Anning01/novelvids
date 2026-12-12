@@ -614,3 +614,52 @@ async def test_export_preserves_frame_aligned_segments_with_shorter_source_strea
         'stream=nb_frames', '-of', 'json', str(output),
     ]))
     assert int(raw['streams'][0]['nb_frames']) == 9 * 49
+
+
+@pytest.mark.asyncio
+async def test_partial_export_skips_missing_shots_compacts_overlays_clamps_bgm_and_preserves_placeholders(media):
+    novel, chapter, first_scene, first_video = await project()
+    extra_scenes = [await Scene.create(chapter=chapter, sequence=i, duration=4, prompt=f'Shot {i}') for i in range(2, 14)]
+    all_scenes = [first_scene, *extra_scenes]
+    second_video = await Video.create(scene=all_scenes[1], model_type=1, status=3, url=first_video.url, metadata={'duration_seconds': 2})
+    fourth_video = await Video.create(scene=all_scenes[3], model_type=1, status=3, url=first_video.url, metadata={'duration_seconds': 2})
+    music = await editor_storage.import_file(
+        chapter, UploadFile(filename='bgm.wav', file=io.BytesIO(media[1].read_bytes())), 'audio', AuthContext(),
+    )
+    clips = [
+        video_clip(first_video.id, id='s1', start=0, duration=2),
+        video_clip(second_video.id, id='s2', start=2, duration=2),
+        {'id': 's3', 'type': 'video', 'name': '分镜 3', 'start': 4, 'duration': 4, 'source': {'kind': 'missing', 'id': all_scenes[2].id}},
+        video_clip(fourth_video.id, id='s4', start=8, duration=2),
+    ]
+    cursor = 10
+    for idx, sc in enumerate(all_scenes[4:], start=5):
+        clips.append({'id': f's{idx}', 'type': 'video', 'name': f'分镜 {idx}', 'start': cursor, 'duration': 4, 'source': {'kind': 'missing', 'id': sc.id}})
+        cursor += 4
+    clips.extend([
+        {'id': 'bgm', 'type': 'audio', 'name': 'BGM', 'source': music['source'], 'start': 0, 'duration': 20, 'loop': True, 'fade_in': 1.5, 'fade_out': 5},
+        {'id': 'sub-on-s4', 'type': 'subtitle', 'start': 8.5, 'duration': 1, 'text': '第四镜对白'},
+        {'id': 'sub-on-missing', 'type': 'subtitle', 'start': 14, 'duration': 2, 'text': '未生成镜头字幕'},
+    ])
+    document = EditDocument(width=320, height=180, clips=clips)
+    await save_draft(chapter.id, EditSave(revision=0, document=document), AuthContext())
+
+    row = await submit_export(chapter.id, 1, AuthContext())
+    await editor_export_worker.execute(row.id)
+    task = await AiTask.get(id=row.task_id)
+    assert task.status == 3, task.error_message
+    await row.refresh_from_db()
+    assert abs(float(row.output_probe['duration']) - 6.0) < 0.12
+
+    exported_clips = row.recipe['document']['clips']
+    assert [c['id'] for c in exported_clips if c['type'] == 'video'] == ['s1', 's2', 's4']
+    assert [(c['start'], c['duration']) for c in exported_clips if c['type'] == 'video'] == [(0, 2), (2, 2), (4, 2)]
+    subs = [c for c in exported_clips if c['type'] == 'subtitle']
+    assert len(subs) == 1 and subs[0]['id'] == 'sub-on-s4' and subs[0]['start'] == 4.5
+    bgm = next(c for c in exported_clips if c['type'] == 'audio')
+    assert bgm['duration'] == 6.0 and bgm['fade_out'] == 5.0
+
+    # Saved timeline draft must still preserve all 13 shot slots (including 10 missing placeholders) for future generation sync.
+    persisted = (await read_draft(chapter.id, AuthContext()))['document']['clips']
+    assert len([c for c in persisted if c['type'] == 'video']) == 13
+    assert len([c for c in persisted if c['type'] == 'video' and c['source']['kind'] == 'missing']) == 10

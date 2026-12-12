@@ -17,7 +17,10 @@ def version_key(value):
 
 
 def next_version(current, latest):
-    major, minor, _ = max(version_key(current), version_key(latest or current))
+    current_key = version_key(current)
+    if latest and current_key > version_key(latest):
+        return f"{current_key[0]}.{current_key[1]}.{current_key[2]}"
+    major, minor, _ = max(current_key, version_key(latest or current))
     return f"{major}.{minor + 1}.0"
 
 

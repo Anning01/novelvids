@@ -90,6 +90,7 @@ def test_update_host_builds_new_tag_and_finishes_after_health_check(tmp_path, mo
 async def test_version_manifest_checks_release_tag_and_feature_minimum(monkeypatch):
     import httpx
     from services.releases import status
+    monkeypatch.setattr(status, "LOCAL", {**status.LOCAL, "version": "1.1.0"})
     latest = {"tag_name":"v2.1.0","draft":False,"prerelease":False}
     manifest = {"version":"2.1.0","update_format":1,"summary":"升级", "summary_en":"Upgrade",
                 "minimum":{"images":"2.0.0","text":"1.0.0"}}

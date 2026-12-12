@@ -32,7 +32,10 @@ class SoundCue(BaseModel):
 class SourceSound(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ambience: Text = Field(description="Background audio or silence, without timecodes")
-    cues: list[SoundCue] = Field(default_factory=list)
+    cues: list[SoundCue] = Field(
+        default_factory=list,
+        description="仅填写物理动作音效与环境突发声响（如剪断声、脚步声、碰撞声）；严禁在此重复填写“某某角色同期对白”（人物对白及其起止秒数必须统一写入 dialogue）",
+    )
 
 
 class SoundFields:
@@ -53,14 +56,20 @@ class SoundFields:
 
 class RemakeShot(SoundFields, LegacyShot):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-    transition: Text = Field(alias="last_visible_state", description="Physical state in the last visible frame of this interval")
+    transition: Text = Field(
+        alias="last_visible_state",
+        description="末格可见的最终动作定格、持物归属、表情与视线状态（仅用 @资产名 指代，严禁描写角色服装、帽子头巾、发型或外貌特征）",
+    )
     sound_design: SourceSound
     actions: list[ActionView] = Field(min_length=1)
 
 
 class ShortMotionShot(SoundFields, ShortShot):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
-    transition: Text = Field(alias="last_visible_state", description="Physical state in the last visible frame of this interval")
+    transition: Text = Field(
+        alias="last_visible_state",
+        description="末格可见的最终动作定格、持物归属、表情与视线状态（仅用 @资产名 指代，严禁描写角色服装、帽子头巾、发型或外貌特征）",
+    )
     sound_design: SourceSound
     actions: list[ActionView] = Field(min_length=1)
 

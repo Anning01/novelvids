@@ -124,7 +124,9 @@ async def test_removed_prop_conflict_is_preserved_without_a_unique_local_charact
     ("gender_value", "age_value", "expected_gender", "expected_age"),
     [
         ("女性", "19岁", "女", "青年"),
+        ("女", "二十三四岁", "女", "青年"),
         ("male", "middle-aged", "男", "中年"),
+        ("男", "二十四五岁", "男", "青年"),
         ("woman", "32-year-old", "女", "青年"),
         ("男性", "七十多岁", "男", "老年"),
     ],

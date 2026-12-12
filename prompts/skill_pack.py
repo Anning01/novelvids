@@ -133,8 +133,9 @@ def snapshot_skills() -> dict:
 
 
 def instructions(snapshot: SkillSnapshot, language: str, skill: str, *, output_kind: str | None = None) -> str:
+    remake_frame_shots = skill == 'remake' and output_kind == 'frame_sheet_storyboard'
     remake_shots = skill == 'remake' and output_kind in {'professional_video_prompt_material', 'short_video_storyboard'}
-    remake_assets = skill == 'remake' and not remake_shots
+    remake_assets = skill == 'remake' and not (remake_shots or remake_frame_shots)
     contract = ""
     if skill == "assets" or remake_assets:
         # Extraction writes final image prompts, so layout rules cannot be optional tool reads.
@@ -145,6 +146,8 @@ def instructions(snapshot: SkillSnapshot, language: str, skill: str, *, output_k
     if remake_shots:
         contract += '\n' + snapshot.read('storyboard')
         contract += snapshot.template("remake_templates", "shots")
+    elif remake_frame_shots:
+        contract += snapshot.template("remake_templates", "shots")
     if skill in {"assets", "editing", "image"} or remake_assets:
         if "asset_contract" in snapshot.contents:
             specification = json.loads(snapshot.read("asset_contract")).get(language)
@@ -152,11 +155,11 @@ def instructions(snapshot: SkillSnapshot, language: str, skill: str, *, output_k
                 contract += (
                     snapshot.template("asset_templates", "contract") + json.dumps(specification, ensure_ascii=False)
                 )
-    if (skill in {"storyboard", "video"} or remake_shots) and "video_presentation" in snapshot.contents:
+    if (skill in {"storyboard", "video"} or remake_shots or remake_frame_shots) and "video_presentation" in snapshot.contents:
         contract += "\n" + snapshot.read("video_presentation")
-    if (skill == "storyboard" or remake_shots) and "storyboard_contract" in snapshot.contents:
+    if (skill == "storyboard" or remake_shots or remake_frame_shots) and "storyboard_contract" in snapshot.contents:
         from prompts.labels import prompt_label
-        if "blocking_guide" in snapshot.contents:
+        if not remake_frame_shots and "blocking_guide" in snapshot.contents:
             contract += "\n" + snapshot.read("blocking_guide")
         if "speech_pacing" in snapshot.contents:
             contract += "\n" + snapshot.read("speech_pacing")

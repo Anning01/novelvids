@@ -24,7 +24,7 @@ const overview = ref<ProjectOverview | null>(null)
 const loading = ref(true)
 const errorMessage = ref('')
 const costs = ref(new Map<number, number>())
-const pendingCosts = ref(new Set<number>())
+const pendingCosts = ref(new Map<number, number>())
 const costState = ref<'loading' | 'ready' | 'error'>('loading')
 const costError = ref('')
 const search = ref('')
@@ -168,6 +168,20 @@ const erasureStats = computed(() => {
     { key: 'cost', label: tr('累计实扣费用'), value: money(totalSpent), icon: Coins },
   ]
 })
+const sourceCounts = computed<Record<SourceFilter, number>>(() => {
+  const allItems = overview.value?.items ?? []
+  let series = 0
+  let clip = 0
+  let remake = 0
+  for (const item of allItems) {
+    const src = projectSource(item)
+    if (src === 'clip') clip++
+    else if (src === 'remake') remake++
+    else series++
+  }
+  const erasure = erasureTasks.value.length
+  return { all: allItems.length + erasure, series, clip, remake, erasure }
+})
 const seriesSummary = computed(() => {
   if (sourceFilter.value === 'all') return overview.value?.summary
   return sourceItems.value.reduce((totals, { production: p }) => ({
@@ -180,13 +194,14 @@ const seriesSummary = computed(() => {
 })
 const runtime = computed(() => projectRuntime(seriesSummary.value?.finished_seconds ?? 0, seriesSummary.value?.unknown_finished_duration_count ?? 0))
 const costHint = computed(() => auth.role === 'creator' ? tr('仅本人已入账费用') : tr('当前项目已入账费用'))
-const stats = computed(() => {
+type SummaryStat = { key: string; label: string; value: string; unit: string; icon: typeof Image; hint?: string; tooltip?: string }
+const stats = computed<SummaryStat[]>(() => {
   const items = sourceItems.value
   const remakes = items.filter(item => projectSource(item) === 'remake')
   const clips = items.filter(item => projectSource(item) === 'clip')
   const erasures = sourceFilter.value === 'all' ? erasureTasks.value : []
-  const count = (key: string, label: string, value: number, icon: typeof Image, hint = '') => ({ key, label, value: projectNumber(value), unit: '', icon, hint })
-  const result = [count('projects', tr('作品总数'), items.length + erasures.length, FolderOpen)]
+  const count = (key: string, label: string, value: number, icon: typeof Image, tooltip = ''): SummaryStat => ({ key, label, value: projectNumber(value), unit: '', icon, tooltip })
+  const result: SummaryStat[] = [count('projects', tr('作品总数'), items.length + erasures.length, FolderOpen)]
   if (sourceFilter.value === 'clip') {
     result.push(count('images', tr('图片'), clips.filter(p => p.clip?.kind === 'image' || p.clip?.kind === 'gif').length, Image, tr('含 GIF 动图')),
       count('videos', tr('视频'), clips.filter(p => p.clip?.kind === 'video').length, Clapperboard),
@@ -196,22 +211,35 @@ const stats = computed(() => {
       count('analyzed', tr('已拆解原片'), remakes.reduce((n, p) => n + (p.remake?.analyzed_count ?? 0), 0), Clapperboard),
       count('shots', tr('分镜数'), remakes.reduce((n, p) => n + p.production.shot_count, 0), Image))
   } else if (sourceFilter.value === 'all' && (clips.length || remakes.length || erasures.length)) {
-    result.push(count('series', tr('剧集项目'), items.length - clips.length - remakes.length, BookOpen),
-      count('clips', tr('首页单次创作'), clips.length, Sparkles),
-      ...(remakes.length ? [count('remakes', tr('重制工坊'), remakes.length, Film)] : []),
-      ...(erasures.length ? [count('erasures', tr('去水印 / 去字幕'), erasures.length, Eraser)] : []),
-      count('ready', tr('已有结果'), items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length, Clapperboard))
+    const activeTotal = items.filter(p => p.production.state === 'in_progress').length + erasures.filter(isErasureActive).length
+    const readyTotal = items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length
+    result.push(
+      count('active', tr('制作中'), activeTotal, Clock3),
+      count('ready', tr('已有结果'), readyTotal, Clapperboard),
+    )
   } else {
     result.push(count('chapters', tr('累计章节'), seriesSummary.value?.chapter_count ?? 0, BookOpen, tr('已有文字章节')),
       count('assets', tr('累计资产'), seriesSummary.value?.asset_count ?? 0, Image, tr('项目内文件去重')),
-      { key: 'runtime', label: tr('累计成片时长'), value: runtime.value.value, unit: runtime.value.unit, hint: tr('已合成作品的实际时长'), icon: Clock3 })
+      { key: 'runtime', label: tr('累计成片时长'), value: runtime.value.value, unit: runtime.value.unit, tooltip: tr('已合成作品的实际时长'), icon: Clock3 })
   }
   if (auth.canAccessBilling) {
-    const pending = items.some(p => pendingCosts.value.has(p.id))
+    const pendingRecords = items.reduce((sum, p) => sum + (pendingCosts.value.get(p.id) ?? 0), 0)
     const projectTotal = items.reduce((sum, p) => sum + Math.round((costs.value.get(p.id) ?? 0) * 1_000_000), 0)
     const erasureTotal = erasures.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0)
     const total = (projectTotal + erasureTotal) / 1_000_000
-    result.push({ key: 'cost', label: tr('累计已花费'), value: costState.value === 'ready' ? pending ? tr('待结算') : money(total) : costState.value === 'loading' ? tr('正在读取…') : tr('读取失败'), unit: '', hint: costHint.value, icon: Coins })
+    const showPendingPlaceholder = costState.value === 'ready' && total === 0 && pendingRecords > 0
+    const tooltip = pendingRecords > 0
+      ? `${costHint.value} · ${tr('{p0} 条调用费用待结算，实际成本会自动更新。', { p0: pendingRecords })}`
+      : costHint.value
+    result.push({
+      key: 'cost',
+      label: tr('累计已花费'),
+      value: costState.value === 'ready' ? (showPendingPlaceholder ? tr('待结算') : money(total)) : costState.value === 'loading' ? tr('正在读取…') : tr('读取失败'),
+      unit: '',
+      hint: auth.role === 'creator' ? costHint.value : '',
+      tooltip,
+      icon: Coins,
+    })
   }
   return result
 })
@@ -316,13 +344,13 @@ async function load() {
 
 async function loadCosts(revision: number) {
   costs.value = new Map()
-  pendingCosts.value = new Set()
+  pendingCosts.value = new Map()
   costState.value = 'loading'
   costError.value = ''
   if (!auth.canAccessBilling) return
   try {
     const values = new Map<number, number>()
-    const pending = new Set<number>()
+    const pending = new Map<number, number>()
     let pages = 1
     for (let current = 1; current <= pages; current++) {
       // Reuse the billing endpoint's server-side role, team and user scope.
@@ -330,7 +358,7 @@ async function loadCosts(revision: number) {
       if (revision !== requestRevision) return
       for (const item of data.items) {
         values.set(item.novel_id, item.total_cost)
-        if (item.pending_records) pending.add(item.novel_id)
+        if (item.pending_records) pending.set(item.novel_id, item.pending_records)
       }
       pages = data.pagination.pages
     }
@@ -478,7 +506,8 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
           <Film v-if="source === 'remake'" :size="15" aria-hidden="true" />
           <Sparkles v-if="source === 'clip'" :size="15" aria-hidden="true" />
           <Eraser v-if="source === 'erasure'" :size="15" aria-hidden="true" />
-          {{ source === 'all' ? tr('全部') : source === 'erasure' ? tr('去水印 / 去字幕') : projectSourceLabel(source) }}
+          <span class="project-sources__label">{{ source === 'all' ? tr('全部') : source === 'erasure' ? tr('去水印 / 去字幕') : projectSourceLabel(source) }}</span>
+          <span v-if="overview || (source === 'erasure' && !erasureLoading)" class="project-sources__count">{{ projectNumber(sourceCounts[source]) }}</span>
         </button>
       </div>
       <div class="projects-library__filters">
@@ -499,10 +528,10 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
     </div>
 
     <template v-if="sourceFilter === 'erasure'">
-      <section class="projects-summary" :aria-label="tr('去水印与去字幕统计')">
+      <section class="projects-summary" :style="{ '--stat-cols': erasureStats.length }" :aria-label="tr('去水印与去字幕统计')">
         <article v-for="stat in erasureStats" :key="stat.key" class="projects-summary__item" :class="`is-${stat.key}`">
-          <span class="projects-summary__icon"><component :is="stat.icon" :size="23" :stroke-width="1.7" aria-hidden="true" /></span>
-          <div><h2>{{ stat.label }}</h2><p>{{ stat.value }}</p></div>
+          <span class="projects-summary__icon"><component :is="stat.icon" :size="18" :stroke-width="1.8" aria-hidden="true" /></span>
+          <div class="projects-summary__body"><h2>{{ stat.label }}</h2><p>{{ stat.value }}</p></div>
         </article>
       </section>
       <div class="projects-library">
@@ -520,14 +549,17 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
       </div>
     </template>
     <div v-else-if="loading && !overview" class="projects-page__loading" role="status">
-      <div class="projects-page__summary-skeleton" :class="{ 'has-cost': auth.canAccessBilling }"><span v-for="n in stats.length" :key="n" /></div>
+      <div class="projects-page__summary-skeleton" :style="{ '--stat-cols': stats.length }"><span v-for="n in stats.length" :key="n" /></div>
       <p>{{ tr('正在加载项目…') }}</p>
     </div>
     <template v-else-if="overview">
-      <section class="projects-summary" :class="{ 'has-cost': auth.canAccessBilling }" :aria-label="tr('作品概况')" :aria-busy="loading || (auth.canAccessBilling && costState === 'loading')">
-        <article v-for="stat in stats" :key="stat.key" class="projects-summary__item" :class="`is-${stat.key}`">
-          <span class="projects-summary__icon"><component :is="stat.icon" :size="23" :stroke-width="1.7" aria-hidden="true" /></span>
-          <div><h2>{{ stat.label }}</h2><p :class="{ 'is-pending': (stat.key === 'runtime' && runtime.incomplete && !runtime.unit) || (stat.key === 'cost' && costState !== 'ready') }">{{ stat.value }}<small v-if="stat.unit">{{ stat.unit }}</small></p><span v-if="stat.hint">{{ stat.hint }}</span></div>
+      <section class="projects-summary" :class="{ 'has-cost': auth.canAccessBilling }" :style="{ '--stat-cols': stats.length }" :aria-label="tr('作品概况')" :aria-busy="loading || (auth.canAccessBilling && costState === 'loading')">
+        <article v-for="stat in stats" :key="stat.key" class="projects-summary__item" :class="`is-${stat.key}`" :title="stat.tooltip || undefined">
+          <span class="projects-summary__icon"><component :is="stat.icon" :size="18" :stroke-width="1.8" aria-hidden="true" /></span>
+          <div class="projects-summary__body">
+            <div class="projects-summary__meta"><h2>{{ stat.label }}</h2><span v-if="stat.hint" class="projects-summary__hint">{{ stat.hint }}</span></div>
+            <p :class="{ 'is-pending': (stat.key === 'runtime' && runtime.incomplete && !runtime.unit) || (stat.key === 'cost' && (costState !== 'ready' || stat.value === tr('待结算'))) }">{{ stat.value }}<small v-if="stat.unit">{{ stat.unit }}</small></p>
+          </div>
         </article>
       </section>
       <p v-if="stats.some(stat => stat.key === 'runtime') && seriesSummary?.unknown_duration_count" class="projects-page__duration-note"><Info :size="13" aria-hidden="true" />{{ tr('另有 {p0} 个视频的实际时长待确认，未使用剧本预计时长。', { p0: seriesSummary.unknown_duration_count }) }}</p>
@@ -564,37 +596,39 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
 .projects-support summary { width: fit-content; padding: 5px 0; cursor: pointer; }
 .projects-support summary:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
 
-.projects-page { container: projects / inline-size; min-height: 100%; padding: 32px 30px 60px; color: var(--app-text); background: var(--app-canvas); }
-.projects-page__header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 28px; }
+.projects-page { container: projects / inline-size; min-height: 100%; padding: 28px 30px 56px; color: var(--app-text); background: var(--app-canvas); }
+.projects-page__header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
 .projects-page__migration-hint { margin: 8px 0 0; color: var(--app-text-secondary); font-size: 13px; line-height: 1.5; }
 .projects-page__actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.projects-page h1 { margin: 0; font-size: clamp(26px, 2.6vw, 34px); font-weight: 700; line-height: 1.25; letter-spacing: -.035em; }
-.projects-page__create { display: inline-flex; min-height: 42px; flex: 0 0 auto; align-items: center; gap: 7px; padding: 0 17px; border-radius: 11px; color: #fff; background: #5b5cf6; box-shadow: 0 5px 14px rgb(91 92 246 / 16%); font-size: 13px; font-weight: 600; transition: background-color 150ms ease; }
+.projects-page h1 { margin: 0; font-size: clamp(25px, 2.4vw, 32px); font-weight: 700; line-height: 1.25; letter-spacing: -.035em; }
+.projects-page__create { display: inline-flex; min-height: 40px; flex: 0 0 auto; align-items: center; gap: 7px; padding: 0 16px; border-radius: 10px; color: #fff; background: #5b5cf6; box-shadow: 0 4px 12px rgb(91 92 246 / 16%); font-size: 13px; font-weight: 600; transition: background-color 150ms ease; }
 .projects-page__create:hover { background: #4d4ee5; }
 .projects-page__create:focus-visible, .projects-page__empty-link:focus-visible { outline: 3px solid var(--app-accent); outline-offset: 3px; }
-.projects-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
-.projects-summary.has-cost, .projects-page__summary-skeleton.has-cost { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-.projects-summary__item { display: flex; min-width: 0; min-height: 119px; align-items: center; gap: 16px; padding: 21px; border: 1px solid var(--app-border); border-radius: 16px; background: var(--app-surface); box-shadow: 0 2px 10px rgb(35 39 55 / 2%); }
-.projects-summary__icon { display: grid; width: 48px; height: 48px; flex: 0 0 auto; place-items: center; border-radius: 13px; color: var(--app-accent); background: var(--app-accent-soft); }
-.projects-summary__item.is-chapters .projects-summary__icon { color: #2878c2; background: color-mix(in srgb, #4095e5 11%, var(--app-surface)); }
-.projects-summary__item.is-assets .projects-summary__icon { color: var(--creation-success); background: color-mix(in srgb, var(--creation-success) 10%, var(--app-surface)); }
-.projects-summary__item.is-runtime .projects-summary__icon { color: var(--creation-warning); background: color-mix(in srgb, var(--creation-warning) 10%, var(--app-surface)); }
-.projects-summary__item > div { min-width: 0; }
-.projects-summary h2 { margin: 0; color: var(--app-text-secondary); font-size: 12px; font-weight: 500; line-height: 1.4; }
-.projects-summary p { margin: 7px 0 4px; font-size: clamp(23px, 2.4vw, 30px); font-weight: 700; line-height: 1.1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.projects-summary small { margin-left: 4px; font-size: 13px; font-weight: 600; letter-spacing: 0; }
-.projects-summary p.is-pending { font-size: clamp(16px, 1.6vw, 20px); line-height: 1.4; letter-spacing: 0; }
-.projects-summary__item > div > span { color: var(--app-text-secondary); font-size: 11px; }
-.projects-page__duration-note { display: flex; align-items: start; gap: 6px; margin: 12px 0 0; color: var(--app-text-secondary); font-size: 12px; line-height: 1.5; }
+.projects-summary { display: grid; grid-template-columns: repeat(var(--stat-cols, 4), minmax(0, 1fr)); border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-surface); box-shadow: 0 1px 4px rgb(15 23 42 / 3%); overflow: hidden; }
+.projects-summary__item { display: flex; min-width: 0; min-height: 64px; align-items: center; gap: 12px; padding: 12px 18px; background: transparent; transition: background-color 140ms ease; }
+.projects-summary__item:hover { background: var(--app-surface-hover); }
+.projects-summary__item + .projects-summary__item { border-left: 1px solid var(--app-border); }
+.projects-summary__icon { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 10px; color: var(--app-accent); background: var(--app-accent-soft); }
+.projects-summary__item:is(.is-chapters, .is-active, .is-analyzed) .projects-summary__icon { color: color-mix(in srgb, var(--app-accent) 45%, #0ea5e9); background: color-mix(in srgb, #0ea5e9 12%, var(--app-surface)); }
+.projects-summary__item:is(.is-assets, .is-ready, .is-videos) .projects-summary__icon { color: var(--creation-success); background: color-mix(in srgb, var(--creation-success) 11%, var(--app-surface)); }
+.projects-summary__item:is(.is-runtime, .is-sources, .is-images, .is-shots) .projects-summary__icon { color: var(--creation-warning); background: color-mix(in srgb, var(--creation-warning) 11%, var(--app-surface)); }
+.projects-summary__body { min-width: 0; flex: 1 1 auto; }
+.projects-summary__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.projects-summary h2 { margin: 0; color: var(--app-text-secondary); font-size: 12px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.projects-summary__hint { color: var(--app-text-secondary); font-size: 11px; line-height: 1.2; opacity: .82; }
+.projects-summary p { margin: 3px 0 0; font-size: clamp(18px, 1.75vw, 22px); font-weight: 700; line-height: 1.15; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.projects-summary small { margin-left: 3px; font-size: 12px; font-weight: 600; letter-spacing: 0; color: var(--app-text-secondary); }
+.projects-summary p.is-pending { font-size: 14px; font-weight: 600; line-height: 1.35; letter-spacing: 0; color: var(--app-text-secondary); }
+.projects-page__duration-note { display: flex; align-items: start; gap: 6px; margin: 10px 0 0; color: var(--app-text-secondary); font-size: 12px; line-height: 1.5; }
 .projects-page__duration-note svg { flex: 0 0 auto; margin-top: 2px; }
-.projects-page__cost-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; color: var(--app-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.projects-library { margin-top: 32px; }
-.projects-library__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 20px; }
-.projects-library__heading { margin-bottom: 14px; display: flex; flex: 0 0 auto; align-items: baseline; gap: 12px; }
-.projects-library__heading h2 { margin: 0; font-size: 19px; font-weight: 650; line-height: 1.4; }
+.projects-page__cost-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; color: var(--app-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+.projects-library { margin-top: 22px; }
+.projects-library__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.projects-library__heading { margin-bottom: 12px; display: flex; flex: 0 0 auto; align-items: baseline; gap: 10px; }
+.projects-library__heading h2 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4; }
 .projects-library__heading > span { color: var(--app-text-secondary); font-size: 12px; }
 .projects-library__filters { display: flex; flex: 0 1 720px; align-items: center; gap: 10px; }
-.projects-search { display: flex; min-width: 150px; height: 40px; flex: 1 1 240px; align-items: center; gap: 9px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 10px; color: var(--app-text-secondary); background: var(--app-surface); }
+.projects-search { display: flex; min-width: 150px; height: 38px; flex: 1 1 240px; align-items: center; gap: 9px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 10px; color: var(--app-text-secondary); background: var(--app-surface); }
 .projects-search:focus-within { border-color: var(--app-accent); box-shadow: 0 0 0 2px var(--app-accent-soft); }
 .projects-search svg { flex: 0 0 auto; }
 .projects-search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; color: var(--app-text); background: transparent; font: inherit; font-size: 12px; }
@@ -603,44 +637,47 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
 .projects-search button:focus-visible { outline: 2px solid var(--app-accent); }
 .projects-library__reset { white-space: nowrap; }
 .projects-library__filters :deep(.app-select) { min-width: 0; flex: 0 0 124px; }
-.projects-library__filters :deep(.app-select__trigger) { height: 40px; }
-.project-sources { display: flex; width: fit-content; max-width: 100%; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface-muted); }
-.project-sources button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 4px 10px; border: 0; border-radius: 7px; font: inherit; font-size: 13px; color: var(--app-text-secondary); background: transparent; cursor: pointer; }
+.projects-library__filters :deep(.app-select__trigger) { height: 38px; }
+.project-sources { display: flex; width: fit-content; max-width: 100%; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--app-border); border-radius: 11px; background: var(--app-surface-muted); }
+.project-sources button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 33px; padding: 4px 11px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; color: var(--app-text-secondary); background: transparent; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
 .project-sources button:hover { color: var(--app-text); background: var(--app-surface-hover); }
-.project-sources button[aria-pressed="true"] { color: var(--app-text); background: var(--app-surface); box-shadow: inset 0 0 0 1px var(--app-border-strong); font-weight: 650; }
+.project-sources button[aria-pressed="true"] { color: var(--app-text); background: var(--app-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 6%), inset 0 0 0 1px var(--app-border-strong); font-weight: 600; }
 .project-sources button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+.project-sources__count { display: inline-flex; min-width: 20px; height: 18px; align-items: center; justify-content: center; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; color: var(--app-text-secondary); background: color-mix(in srgb, var(--app-text) 7%, transparent); }
+.project-sources button[aria-pressed="true"] .project-sources__count { color: var(--app-accent); background: var(--app-accent-soft); }
 .projects-library__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
 .projects-page__empty, .projects-page__error { display: grid; min-height: 285px; place-items: center; align-content: center; gap: 12px; text-align: center; }
 .projects-page__empty-icon { display: grid; width: 64px; height: 64px; margin-bottom: 4px; place-items: center; border-radius: 18px; color: var(--app-text-secondary); background: var(--app-surface-muted); }
 .projects-page__empty h3, .projects-page__error h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .projects-page__empty p, .projects-page__error p { max-width: 500px; margin: 0 0 6px; color: var(--app-text-secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 .projects-page__empty-link { display: inline-flex; min-height: 38px; align-items: center; gap: 7px; color: var(--app-accent); font-size: 13px; font-weight: 600; }
-.projects-page__summary-skeleton { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
-.projects-page__summary-skeleton span { min-height: 119px; border-radius: 16px; background: var(--app-surface-muted); }
+.projects-page__summary-skeleton { display: grid; grid-template-columns: repeat(var(--stat-cols, 4), minmax(0, 1fr)); gap: 1px; border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-border); overflow: hidden; }
+.projects-page__summary-skeleton span { min-height: 64px; background: var(--app-surface-muted); }
 .projects-page__loading p { padding: 35px; color: var(--app-text-secondary); font-size: 13px; text-align: center; }
 .projects-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@container projects (min-width: 1101px) {
-  .projects-summary:has(.is-remakes, .is-erasures) { grid-auto-columns: minmax(0,1fr); grid-template-columns: none; grid-auto-flow: column; }
-}
 @container projects (max-width: 420px) {
   .project-sources { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @container projects (min-width: 1800px) { .projects-library__grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-@container projects (max-width: 1160px) { .projects-library__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .projects-summary__item { padding: 17px; gap: 11px; } }
-@container projects (max-width: 1100px) { .projects-summary.has-cost, .projects-page__summary-skeleton.has-cost { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@container projects (max-width: 870px) { .projects-library__grid, .projects-summary, .projects-summary.has-cost, .projects-page__summary-skeleton, .projects-page__summary-skeleton.has-cost { grid-template-columns: repeat(2, minmax(0, 1fr)); } .projects-library__filters { flex-basis: 100%; } }
-@container projects (max-width: 560px) { .projects-library__grid { grid-template-columns: minmax(0, 1fr); } .projects-library__filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; } .projects-search { grid-column: 1 / -1; } .projects-summary__item { min-height: 112px; gap: 9px; padding: 14px; } .projects-summary__icon { width: 34px; height: 34px; border-radius: 9px; } .projects-summary__icon svg { width: 19px; } .projects-summary p { font-size: 23px; } .projects-summary__item > div > span { font-size: 11px; } }
-@container projects (max-width: 380px) { .projects-summary__icon { display: none; } .projects-summary__item > div > span { font-size: 11px; } }
-@container projects (max-width: 560px) {
-  .projects-library__filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
-  .projects-library__filters :deep(.app-select__trigger) { padding-inline: 7px; }
-  .projects-summary, .projects-summary.has-cost { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
-  .projects-summary__item { min-height: 66px; padding: 10px; border-radius: 10px; }
-  .projects-summary__icon { display: none; }
-  .projects-summary__item:not(.is-cost) > div > span { display: none; }
-  .projects-summary p { margin: 4px 0 0; font-size: 19px; }
-  .projects-library { margin-top: 20px; }
+@container projects (max-width: 1160px) { .projects-library__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .projects-summary__item { padding: 11px 14px; gap: 10px; } }
+@container projects (max-width: 870px) { .projects-library__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .projects-library__filters { flex-basis: 100%; } .projects-summary__icon { width: 32px; height: 32px; border-radius: 9px; } }
+@container projects (max-width: 660px) {
+  .projects-summary, .projects-page__summary-skeleton { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .projects-summary__item + .projects-summary__item { border-left: 0; }
+  .projects-summary__item:nth-child(even) { border-left: 1px solid var(--app-border); }
+  .projects-summary__item:nth-child(n+3) { border-top: 1px solid var(--app-border); }
+  .projects-summary__item:last-child:nth-child(odd) { grid-column: 1 / -1; border-left: 0; }
 }
-@media (max-width: 720px) { .projects-page { padding: 24px 16px 45px; } .projects-page__header { gap: 10px; margin-bottom: 23px; } .projects-page__create { padding: 0 12px; font-size: 12px; } }
-@media (prefers-reduced-motion: reduce) { .projects-page__create { transition: none; } }
+@container projects (max-width: 560px) {
+  .projects-library__grid { grid-template-columns: minmax(0, 1fr); }
+  .projects-library__filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+  .projects-search { grid-column: 1 / -1; }
+  .projects-library__filters :deep(.app-select__trigger) { padding-inline: 7px; }
+  .projects-summary__item { min-height: 54px; padding: 10px 12px; }
+  .projects-summary__icon { display: none; }
+  .projects-summary p { margin: 2px 0 0; font-size: 18px; }
+  .projects-library { margin-top: 18px; }
+}
+@media (max-width: 720px) { .projects-page { padding: 22px 16px 45px; } .projects-page__header { gap: 10px; margin-bottom: 18px; } .projects-page__create { padding: 0 12px; font-size: 12px; } }
+@media (prefers-reduced-motion: reduce) { .projects-page__create, .project-sources button, .projects-summary__item { transition: none; } }
 </style>

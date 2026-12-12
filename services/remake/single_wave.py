@@ -254,3 +254,360 @@ async def analyze_short_storyboard(source_path, paths, evidence, gateway, strate
         await report(len(results), len(paths))
     return [{**results[i], "shot_index": i, "file": path.name, "source_interval": evidence[path.name]["interval"]}
             for i,path in enumerate(paths,1) if i in results]
+
+
+def _norm_speech_chars(text: str) -> str:
+    return "".join(ch.casefold() for ch in (text or "") if ch.isalnum())
+
+
+def _attach_asr_dialogue_timestamps(lines: list[str], utterances: list[dict]) -> list[str]:
+    """当模型漏写对白行首起止秒数时，依据本区间 SeedASR 毫秒级时间戳做无歧义确定性归位。"""
+    from prompts.storyboard import split_storyboard_voice_track
+    from services.remake.handoff import _RANGE, normalize_voice_timestamp_prefix
+
+    if not lines:
+        return lines
+    normalized_lines = [normalize_voice_timestamp_prefix(str(line)) for line in lines]
+    if not utterances or all(_RANGE.match(line) for line in normalized_lines):
+        return normalized_lines
+
+    prepared_utts = []
+    for u in utterances:
+        if not isinstance(u, dict):
+            continue
+        u_norm = _norm_speech_chars(str(u.get("text") or ""))
+        u_start = u.get("start_seconds")
+        u_end = u.get("end_seconds")
+        if u_norm and isinstance(u_start, (int, float)) and isinstance(u_end, (int, float)) and u_end > u_start:
+            prepared_utts.append((float(u_start), float(u_end), u_norm))
+    if not prepared_utts:
+        return normalized_lines
+
+    u_cursor = 0
+    char_cursor = 0
+    out: list[str] = []
+    for line in normalized_lines:
+        if _RANGE.match(line):
+            out.append(line)
+            continue
+        _, body = split_storyboard_voice_track(line)
+        body_norm = _norm_speech_chars(body or line)
+        if len(body_norm) < 2:
+            out.append(line)
+            continue
+        matched_span: tuple[float, float] | None = None
+        for idx in range(u_cursor, len(prepared_utts)):
+            u_start, u_end, u_norm = prepared_utts[idx]
+            search_from = char_cursor if idx == u_cursor else 0
+            pos = u_norm.find(body_norm, search_from)
+            if pos >= 0:
+                total = max(1, len(u_norm))
+                end_pos = min(total, pos + len(body_norm))
+                seg_start = round(u_start + (u_end - u_start) * (pos / total), 3)
+                seg_end = round(u_start + (u_end - u_start) * (end_pos / total), 3)
+                if seg_end <= seg_start:
+                    seg_end = round(min(u_end, seg_start + 0.2), 3)
+                matched_span = (seg_start, seg_end)
+                if end_pos >= total:
+                    u_cursor = idx + 1
+                    char_cursor = 0
+                else:
+                    u_cursor = idx
+                    char_cursor = end_pos
+                break
+            if search_from == 0 and u_norm in body_norm and len(u_norm) >= 4:
+                matched_span = (round(u_start, 3), round(u_end, 3))
+                u_cursor = idx + 1
+                char_cursor = 0
+                break
+            if search_from == 0:
+                line_bigrams = {body_norm[k : k + 2] for k in range(len(body_norm) - 1)}
+                utt_bigrams = {u_norm[k : k + 2] for k in range(len(u_norm) - 1)}
+                if line_bigrams and utt_bigrams:
+                    overlap = len(line_bigrams & utt_bigrams) / min(len(line_bigrams), len(utt_bigrams))
+                    if overlap >= 0.65:
+                        matched_span = (round(u_start, 3), round(u_end, 3))
+                        u_cursor = idx + 1
+                        char_cursor = 0
+                        break
+        if matched_span is not None:
+            out.append(f"{matched_span[0]:g}s-{matched_span[1]:g}s: {line.strip()}")
+        else:
+            out.append(line)
+    return out
+
+
+def _can_split_failed_batch(exc: BaseException) -> bool:
+    if isinstance(exc, asyncio.CancelledError):
+        return False
+    if getattr(exc, "public_model_error", None) is not None:
+        return False
+    code = getattr(exc, "error_code", None)
+    if code == "REMAKE_ANALYSIS_OUTPUT_INVALID":
+        return True
+    if code not in {None, "REMAKE_VIDEO_ANALYSIS_FAILED", "REMAKE_ANALYSIS_FAILED"}:
+        return False
+    text = str(exc).casefold()
+    return any(
+        marker in text
+        for marker in (
+            "output validation",
+            "validation error",
+            "json",
+            "输出被截断",
+            "格式无效",
+        )
+    )
+
+
+async def analyze_frame_sheet_batches(
+    *,
+    source_path,
+    paths,
+    tail_paths,
+    evidence,
+    audio_evidence,
+    gateway,
+    strategy,
+    saved,
+    checkpoint,
+    report,
+    catalog,
+    params,
+    work_dir,
+    media_mode: str = "frames",
+):
+    """默认单镜并发（1..N 每镜独立并发发送关键帧网格拼图与前置 ASR 台词），按单镜 Receipt 幂等落盘。"""
+    from schemas.remake_motion import shot_contracts
+    from services.remake.audio_evidence import slice_shot_audio
+    from services.remake.delivered_output import delivered_batch
+    from services.remake.frame_sheets import encode_lowres_clip
+    from services.remake.media_capacity import finish_thread, media_capacity
+    from services.remake.short_admission import run_admitted
+
+    _, RemakeShortStoryboard = shot_contracts(params)
+    direct = params.get("remake_action_memory") == "timeline"
+    batch_size = max(1, int(params.get("remake_batch_shots") or 1))
+    has_asr = (audio_evidence or {}).get("asr_status") == "ok"
+
+    results = {}
+    for i in range(1, len(paths) + 1):
+        stored = saved.get(f"model:remake:RemakeShot:{i}")
+        if stored is not None:
+            results[i] = stored
+
+    progress_lock = asyncio.Lock()
+    if report:
+        await report(len(results), len(paths))
+
+    async def save_shot(i: int, material: dict) -> None:
+        async def value():
+            return material
+
+        committed = await checkpoint(f"model:remake:RemakeShot:{i}", value)
+        async with progress_lock:
+            results[i] = committed
+            if report:
+                await report(len(results), len(paths))
+
+    batches = [
+        (b_idx, list(range(start, min(len(paths) + 1, start + batch_size))))
+        for b_idx, start in enumerate(range(1, len(paths) + 1, batch_size), start=1)
+    ]
+
+    async def run_batch(b_idx: int, seqs: list[int], *, segment_label: str | None = None) -> None:
+        pending_seqs = [i for i in seqs if i not in results]
+        if not pending_seqs:
+            return
+        seg_key = segment_label or str(b_idx)
+
+        intervals = []
+        for pos, i in enumerate(pending_seqs):
+            raw_span = dict(evidence[paths[i - 1].name]["interval"])
+            raw_span.pop("tail_file", None)
+            audio_slice = slice_shot_audio(
+                audio_evidence or {},
+                float(raw_span["start_seconds"]),
+                float(raw_span["end_seconds"]),
+            )
+            span = {
+                "sequence": i,
+                **raw_span,
+                "audio_cues": audio_slice["audio_cues"],
+            }
+            if has_asr:
+                span["heard_utterances"] = audio_slice["heard_utterances"]
+            if pos == 0 and i > 1:
+                prior = results.get(i - 1) or saved.get(f"model:remake:RemakeShot:{i - 1}")
+                if "output_seconds" in span and prior:
+                    from services.remake.handoff import end_state_memory
+
+                    span["confirmed_handoff"] = end_state_memory(prior, i - 1)
+            intervals.append(span)
+
+        stored_batch = saved.get(f"model:remake:RemakeShortStoryboard:{seg_key}")
+        if stored_batch is not None and direct:
+            batch_intervals = [{"sequence": i, **evidence[paths[i - 1].name]["interval"]} for i in seqs]
+            material = delivered_batch(stored_batch, batch_intervals)
+        elif stored_batch is not None:
+            batch_obj = RemakeShortStoryboard.model_validate(
+                {key: stored_batch[key] for key in ("looks", "shots")}
+            )
+            indices = {shot.sequence for shot in batch_obj.shots}
+            sub_intervals = [
+                {"sequence": i, **evidence[paths[i - 1].name]["interval"]}
+                for i in seqs
+                if i in indices
+            ]
+            material = batch_obj.materialize(sub_intervals)
+        else:
+            input_key = f"remake:short-input:{seg_key}"
+
+            async def input_manifest():
+                return {"intervals": intervals}
+
+            if await checkpoint(input_key, input_manifest) != {"intervals": intervals}:
+                raise ValueError("Requested shot intervals changed")
+
+            sheet_media = []
+            first_seq = pending_seqs[0]
+            has_previous_tail = False
+            if (
+                first_seq > 1
+                and first_seq - 2 < len(tail_paths)
+                and tail_paths[first_seq - 2] is not None
+                and tail_paths[first_seq - 2].is_file()
+            ):
+                sheet_media.append(tail_paths[first_seq - 2])
+                has_previous_tail = True
+            sheet_media.extend(paths[i - 1] for i in pending_seqs)
+
+            primary_media = sheet_media
+            fallback_media = None
+            if media_mode == "video_lowres" and source_path.is_file():
+                clip_start = float(intervals[0]["start_seconds"])
+                clip_dur = max(0.2, float(intervals[-1]["end_seconds"]) - clip_start)
+                clip_dest = work_dir / "lowres" / f"batch-{seg_key}.mp4"
+                async with media_capacity():
+                    lowres = await finish_thread(
+                        encode_lowres_clip,
+                        source_path,
+                        clip_start,
+                        clip_dur,
+                        clip_dest,
+                        include_audio=not has_asr,
+                    )
+                primary_media = [lowres]
+                fallback_media = sheet_media
+
+            batch_context = {
+                "assets": catalog,
+                "intervals": intervals,
+                "storyboard_strategy": strategy,
+                "has_asr": has_asr,
+                "has_previous_tail": has_previous_tail,
+            }
+
+            async def request(segment):
+                effective_seg = segment or (seg_key if segment_label is not None else None)
+                return await gateway.analyze_one(
+                    index=b_idx,
+                    path=primary_media[-1],
+                    media_paths=primary_media,
+                    fallback_media_paths=fallback_media,
+                    prompt="",
+                    schema_name="frame_sheet_storyboard",
+                    response_schema=RemakeShortStoryboard.model_json_schema(),
+                    include_segment_metadata=False,
+                    context=batch_context,
+                    **({"readmission_segment": effective_seg} if effective_seg else {}),
+                )
+
+            try:
+                raw = await run_admitted(
+                    request,
+                    gateway.config,
+                    params,
+                    "RemakeShortStoryboard",
+                    segment=seg_key,
+                )
+            except (Exception, asyncio.CancelledError) as exc:
+                from services.remake.output_recovery import latest_response_text, recover_short_rows
+
+                material = {}
+                for seg in (f"{seg_key}-frames", f"{seg_key}-readmit", seg_key):
+                    text = await latest_response_text(
+                        params["task_id"],
+                        f"model:remake:RemakeShortStoryboard:{seg}",
+                    )
+                    if text:
+                        material = recover_short_rows(text, intervals, RemakeShortStoryboard)
+                        if material:
+                            break
+                for seq_no, item in material.items():
+                    await save_shot(seq_no, item)
+                remaining = [i for i in pending_seqs if i not in results]
+                if not remaining:
+                    return
+                if len(pending_seqs) > 1 and _can_split_failed_batch(exc):
+                    sub_tasks = [
+                        asyncio.create_task(
+                            run_batch(b_idx, [seq_no], segment_label=f"{seg_key}-s{seq_no}")
+                        )
+                        for seq_no in remaining
+                    ]
+                    try:
+                        sub_outcomes = await asyncio.gather(*sub_tasks, return_exceptions=True)
+                    finally:
+                        for st in sub_tasks:
+                            if not st.done():
+                                st.cancel()
+                        await asyncio.gather(*sub_tasks, return_exceptions=True)
+                    for sub_outcome in sub_outcomes:
+                        if isinstance(sub_outcome, BaseException):
+                            raise sub_outcome
+                    return
+                raise
+            else:
+                material = (
+                    delivered_batch(raw, intervals)
+                    if direct
+                    else RemakeShortStoryboard.model_validate(raw).materialize(intervals)
+                )
+
+        if not direct and not {span["sequence"] for span in intervals}.issubset(material):
+            raise ValueError("Saved storyboard does not cover every unfinished source interval")
+        for span in intervals:
+            seq_no = span["sequence"]
+            if seq_no not in results and seq_no in material:
+                shot_item = material[seq_no]
+                utts = span.get("heard_utterances") or []
+                if isinstance(shot_item, dict) and isinstance(shot_item.get("dialogue"), list):
+                    shot_item = {
+                        **shot_item,
+                        "dialogue": _attach_asr_dialogue_timestamps(shot_item["dialogue"], utts),
+                    }
+                await save_shot(seq_no, shot_item)
+
+    tasks = [asyncio.create_task(run_batch(b_idx, seqs)) for b_idx, seqs in batches]
+    try:
+        outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+
+    return [
+        {
+            **results[i],
+            "shot_index": i,
+            "file": path.name,
+            "source_interval": evidence[path.name]["interval"],
+        }
+        for i, path in enumerate(paths, 1)
+        if i in results
+    ]

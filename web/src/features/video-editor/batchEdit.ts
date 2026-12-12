@@ -4,7 +4,7 @@ import type { ClipKind, ClipPatch, EditDocument, EditorMedia } from './types'
 const FIELDS: Record<ClipKind, ReadonlySet<string>> = {
   video: new Set(['volume', 'scale', 'fit', 'rotation']),
   audio: new Set(['volume', 'fade_in', 'fade_out', 'loop']),
-  subtitle: new Set(['text', 'font', 'font_size', 'color', 'bottom', 'x', 'bold', 'italic', 'underline', 'letter_spacing', 'line_spacing', 'align', 'opacity', 'stroke_color', 'stroke_width', 'shadow']),
+  subtitle: new Set(['text', 'font', 'font_size', 'color', 'bottom', 'x', 'bold', 'italic', 'underline', 'letter_spacing', 'line_spacing', 'align', 'opacity', 'stroke_color', 'stroke_width', 'shadow', 'shadow_color', 'background_color']),
   sticker: new Set(['x', 'y', 'scale', 'scale_y', 'lock_aspect', 'rotation', 'opacity']),
 }
 
