@@ -32,6 +32,13 @@ from services.billing.pricing import (
 
 active_model_call = ContextVar("platform_model_call", default=None)
 logger = logging.getLogger(__name__)
+ORPHAN_404_GRACE = timedelta(minutes=10)
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
 
 def is_platform_model(config):
@@ -188,6 +195,7 @@ async def finish_model_call(call, *, completed, usage, duration):
             summary_output_tokens=measured.get("output_tokens", 0))
     await ModelUsageRecord.filter(id=row.usage_record_id).update(status=3 if completed else 4, duration_seconds=duration)
     await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status__in=["pending", "review"]).update(usage=measured)
+    await StudioCall.filter(id=row.id, state="pending").update(next_check_at=datetime.now(timezone.utc))
 
 
 async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None:
@@ -257,20 +265,82 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         await query.update(state="settled" if status == "settled" else "rejected")
 
 
+async def _claim_due_call(row_id: int, now: datetime) -> StudioCall | None:
+    async with in_transaction() as db:
+        locked = await StudioCall.filter(id=row_id, state="pending").using_db(db).select_for_update().first()
+        if locked is None:
+            return None
+        due_at = _as_utc(locked.next_check_at)
+        if due_at is not None and due_at > now:
+            return None
+        await StudioCall.filter(id=row_id, state="pending").using_db(db).update(next_check_at=now + timedelta(seconds=30))
+        return locked
+
+
+async def _resolve_platform_api_key(row: StudioCall) -> str | None:
+    config = await AiModelConfig.get_or_none(id=row.model_config_id)
+    if config is not None and config.base_url.rstrip("/") == row.base_url and config.api_key:
+        return config.api_key
+    from fastapi import HTTPException
+    from models.config import StudioPlatformConnection
+    from services.studio_platform import platform_base_url
+    try:
+        connected_base = platform_base_url().rstrip("/")
+    except HTTPException:
+        connected_base = ""
+    if connected_base and row.base_url == connected_base:
+        conn = await StudioPlatformConnection.get_or_none(id=1)
+        key = conn.api_key if conn and conn.api_key else settings.STUDIO_PLATFORM_API_KEY
+        if key:
+            return key
+    siblings = await AiModelConfig.filter(api_protocol="novelvids").order_by("-is_active", "-id")
+    match = next((item for item in siblings if item.base_url.rstrip("/") == row.base_url and item.api_key), None)
+    return match.api_key if match is not None else None
+
+
+async def _reject_expired_orphan_404(row: StudioCall, now: datetime) -> bool:
+    if row.platform_request_id is not None:
+        return False
+    created_at = _as_utc(row.created_at)
+    if created_at is None or now - created_at < ORPHAN_404_GRACE:
+        return False
+    ledger = await ModelUsageRecord.get_or_none(id=row.usage_record_id)
+    if ledger is None or ledger.status != 4:
+        return False
+    async with in_transaction() as db:
+        rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
+        if rejected:
+            await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
+                cost=0, platform_cost=0, local_charge=0, settlement_status="settled",
+            )
+    return True
+
+
 async def reconcile_platform_calls() -> None:
     now = datetime.now(timezone.utc)
-    candidates = await StudioCall.filter(state="pending", next_check_at__lte=now).order_by("next_check_at", "id").limit(50)
+    # 时间判断放在 Python 里统一按 UTC 比较：避免 SQLite 下 Tortoise 按东八区写出的
+    # '+08:00' 文本与 UTC '+00:00' 参数做字典序比较时把新记录延后 8 小时才首次对账。
+    pending_rows = await StudioCall.filter(state="pending")
+    due = sorted(
+        (row for row in pending_rows if row.next_check_at is None or _as_utc(row.next_check_at) <= now),
+        key=lambda r: (_as_utc(r.next_check_at) or datetime.min.replace(tzinfo=timezone.utc), r.id),
+    )[:50]
+    if not due:
+        return
     async with AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-        for row in candidates:
-            if not await StudioCall.filter(id=row.id, state="pending", next_check_at__lte=now).update(next_check_at=now + timedelta(seconds=30)):
+        for candidate in due:
+            row = await _claim_due_call(candidate.id, now)
+            if row is None:
                 continue
-            config = await AiModelConfig.get_or_none(id=row.model_config_id)
-            if config is None or config.base_url.rstrip("/") != row.base_url:
+            api_key = await _resolve_platform_api_key(row)
+            if not api_key:
                 await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status="pending").update(settlement_status="review")
                 continue
             path = f"/requests/{row.platform_request_id}" if row.platform_request_id else f"/requests?request_key={quote(str(row.request_key), safe='')}"
             try:
-                response = await client.get(row.base_url + path, headers={"Authorization": f"Bearer {config.api_key}"})
+                response = await client.get(row.base_url + path, headers={"Authorization": f"Bearer {api_key}"})
+                if response.status_code == 404 and await _reject_expired_orphan_404(row, now):
+                    continue
                 response.raise_for_status()
                 receipt = PlatformReceiptOut.model_validate(response.json())
                 if row.platform_request_id is None:

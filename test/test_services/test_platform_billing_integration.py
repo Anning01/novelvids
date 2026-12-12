@@ -353,3 +353,128 @@ async def test_pixel_receipt_reviews_incomplete_usage_then_settles_frozen_price_
     await ledger.refresh_from_db()
     assert ledger.platform_cost == Decimal(".2") and ledger.local_charge == Decimal(".33")
     assert await BalanceTransaction.filter(usage_record_id=ledger.id).count() == 1
+
+
+@pytest.mark.asyncio
+async def test_reconcile_handles_shanghai_offset_deleted_config_fallback_and_expired_404_orphans(monkeypatch):
+    from models.config import StudioPlatformConnection
+    from services.billing.platform import begin_platform_call, finish_model_call
+
+    monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "studio")
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_BASE_URL", "https://platform.example/v1")
+    await StudioPlatformConnection.update_or_create(id=1, defaults={"api_key": "nv_platform_conn_key"})
+
+    team = await Team.create(name="对账修复团队", balance=Decimal("10.00"))
+    user = await User.create(username="reconcile-owner")
+    await TeamMember.create(team=team, user=user, role="creator")
+
+    # 1. Text call finished via finish_model_call whose next_check_at is stored with +08:00 offset in SQLite
+    cfg_active = await AiModelConfig.create(
+        name="活跃文本", task_type=7, model="nv-58", api_protocol="novelvids",
+        api_key="nv_active_key", base_url="https://platform.example/v1",
+        pricing={"type": "text", "input_price_per_1m": 2, "output_price_per_1m": 4},
+    )
+    task_active = await AiTask.create(task_type=7, status=2, request_params={"team_id": team.id, "user_id": user.id})
+    call_tz = await begin_platform_call(cfg_active, billing_type="text", task_id=task_active.id)
+    req_tz = uuid4()
+    call_tz.platform_request_id = req_tz
+    await call_tz.save(update_fields=["platform_request_id"])
+    await finish_model_call(
+        {"studio_call_id": call_tz.id},
+        completed=True,
+        usage={"input_tokens": 10_000, "output_tokens": 5_000},
+        duration=12.0,
+    )
+
+    # 2. Historical waived call whose synced AiModelConfig row was deleted during catalog resync
+    cfg_deleted = await AiModelConfig.create(
+        name="已下架文本", task_type=7, model="nv-47", api_protocol="novelvids",
+        api_key="nv_old_key", base_url="https://platform.example/v1",
+        pricing={"type": "text", "input_price_per_1m": 1, "output_price_per_1m": 2},
+    )
+    task_deleted = await AiTask.create(task_type=7, status=4, request_params={"team_id": team.id, "user_id": user.id})
+    call_deleted = await begin_platform_call(cfg_deleted, billing_type="text", task_id=task_deleted.id)
+    req_deleted = uuid4()
+    shanghai = timezone(timedelta(hours=8))
+    call_deleted.platform_request_id = req_deleted
+    call_deleted.next_check_at = datetime.now(shanghai) - timedelta(seconds=5)
+    await call_deleted.save(update_fields=["platform_request_id", "next_check_at"])
+    await cfg_deleted.delete()
+
+    # Security boundary: untrusted base_url with deleted config must NOT receive StudioPlatformConnection key
+    cfg_foreign = await AiModelConfig.create(
+        name="外部网关", task_type=7, model="nv-99", api_protocol="novelvids",
+        api_key="nv_foreign_key", base_url="https://untrusted.example/v1", pricing={"type": "text"},
+    )
+    call_foreign = await begin_platform_call(cfg_foreign, billing_type="text", attribution={"team_id": team.id, "user_id": user.id})
+    call_foreign.platform_request_id = uuid4()
+    call_foreign.next_check_at = datetime.now(shanghai) - timedelta(seconds=5)
+    await call_foreign.save(update_fields=["platform_request_id", "next_check_at"])
+    await cfg_foreign.delete()
+
+    # 3. Orphan local-failed call (>10 min old, no platform_request_id, platform returns 404) vs fresh 404 call (<10 min old)
+    call_orphan_old = await begin_platform_call(cfg_active, billing_type="image", attribution={"team_id": team.id, "user_id": user.id})
+    old_time = datetime.now(shanghai) - timedelta(minutes=15)
+    call_orphan_old.created_at = old_time
+    call_orphan_old.next_check_at = datetime.now(shanghai) - timedelta(seconds=5)
+    await call_orphan_old.save(update_fields=["created_at", "next_check_at"])
+    await ModelUsageRecord.filter(id=call_orphan_old.usage_record_id).update(status=4, settlement_status="review")
+
+    call_orphan_fresh = await begin_platform_call(cfg_active, billing_type="image", attribution={"team_id": team.id, "user_id": user.id})
+    call_orphan_fresh.next_check_at = datetime.now(shanghai) - timedelta(seconds=5)
+    await call_orphan_fresh.save(update_fields=["next_check_at"])
+    await ModelUsageRecord.filter(id=call_orphan_fresh.usage_record_id).update(status=4)
+
+    seen_hosts = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_hosts.append((request.url.host, request.headers.get("Authorization")))
+        if request.url.path == f"/v1/requests/{req_tz}":
+            return httpx.Response(200, json={
+                "id": str(req_tz), "model": "nv-58", "status": "completed",
+                "usage": {"input_tokens": 10_000, "output_tokens": 5_000},
+                "settlement": {"status": "settled", "amount": "0.030000", "currency": "CNY"},
+                "pricing": {},
+            })
+        if request.url.path == f"/v1/requests/{req_deleted}":
+            assert request.headers["Authorization"] == "Bearer nv_platform_conn_key"
+            return httpx.Response(200, json={
+                "id": str(req_deleted), "model": "nv-47", "status": "waived",
+                "usage": None,
+                "settlement": {"status": "not_charged", "amount": None, "currency": "CNY"},
+                "pricing": {},
+            })
+        return httpx.Response(404, json={"error": {"message": "请求不存在"}})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(
+        "services.billing.platform.AsyncClient",
+        lambda **kwargs: original(**{k: v for k, v in kwargs.items() if k != "transport"}, transport=httpx.MockTransport(respond)),
+    )
+
+    await reconcile_platform_calls()
+
+    assert all(host != "untrusted.example" for host, _ in seen_hosts)
+
+    await call_tz.refresh_from_db()
+    ledger_tz = await ModelUsageRecord.get(id=call_tz.usage_record_id)
+    assert call_tz.state == "settled" and ledger_tz.settlement_status == "settled"
+    assert ledger_tz.local_charge == Decimal("0.040000")
+
+    await call_deleted.refresh_from_db()
+    ledger_deleted = await ModelUsageRecord.get(id=call_deleted.usage_record_id)
+    assert call_deleted.state == "rejected" and ledger_deleted.settlement_status == "settled"
+    assert ledger_deleted.cost == Decimal("0")
+
+    await call_foreign.refresh_from_db()
+    ledger_foreign = await ModelUsageRecord.get(id=call_foreign.usage_record_id)
+    assert call_foreign.state == "pending" and ledger_foreign.settlement_status == "review"
+
+    await call_orphan_old.refresh_from_db()
+    ledger_orphan_old = await ModelUsageRecord.get(id=call_orphan_old.usage_record_id)
+    assert call_orphan_old.state == "rejected" and ledger_orphan_old.settlement_status == "settled"
+    assert ledger_orphan_old.cost == Decimal("0")
+
+    await call_orphan_fresh.refresh_from_db()
+    ledger_orphan_fresh = await ModelUsageRecord.get(id=call_orphan_fresh.usage_record_id)
+    assert call_orphan_fresh.state == "pending" and ledger_orphan_fresh.settlement_status == "review"
