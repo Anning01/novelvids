@@ -2,6 +2,23 @@
 import re
 
 _RANGE = re.compile(r"^\s*\[?\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*\]?\s*[:：]?\s*", re.I)
+_INLINE_VOICE_RANGE = re.compile(
+    r"^\s*([^：:\n]{1,64}?)\s*[（(]\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~至]\s*(?:(\d+):)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[）)]\s*([：:][\s\S]*)$",
+    re.I,
+)
+
+
+def normalize_voice_timestamp_prefix(line: str) -> str:
+    if not isinstance(line, str) or _RANGE.match(line):
+        return line
+    match = _INLINE_VOICE_RANGE.match(line)
+    if not match:
+        return line
+    start_s = (int(match[2]) * 60 if match[2] else 0) + float(match[3])
+    end_s = (int(match[4]) * 60 if match[4] else 0) + float(match[5])
+    if end_s <= start_s:
+        return line
+    return f"{start_s:g}s-{end_s:g}s: {match[1].strip()}{match[6]}"
 
 
 def end_state_memory(shot, index):
@@ -20,6 +37,7 @@ def _local_tracks(lines, span, language, previous, observed, opening):
     start, end, duration = span['start_seconds'], span['end_seconds'], span['output_seconds']
     local = []
     for line in lines:
+        line = normalize_voice_timestamp_prefix(line)
         match = _RANGE.match(line)
         if not match:
             local.append(line)
@@ -78,6 +96,7 @@ def _display_cue(start, end, text, span):
 
 
 def _display_line(line, span):
+    line = normalize_voice_timestamp_prefix(line)
     match = _RANGE.match(line)
     if not match:
         return line

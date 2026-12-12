@@ -63,14 +63,14 @@ async def query_with_recovery(video: Video, query_status: Callable[[int], Awaita
                 return video
     token = str(uuid4())
     claimed = {**metadata, "recovery_lease_token": token,
-               "recovery_lease_until": (now + timedelta(seconds=360)).isoformat(),
+               "recovery_lease_until": (now + timedelta(seconds=1260)).isoformat(),
                "recovery_deadline_at": deadline(video).isoformat()}
     if not await Video.filter(id=video.id, status=video.status, metadata=metadata).update(
         metadata=claimed, updated_at=now):
         return await Video.get(id=video.id)
     error_type = None
     try:
-        async with asyncio.timeout(min(300, (deadline(video) - now).total_seconds())):
+        async with asyncio.timeout(min(1200, (deadline(video) - now).total_seconds())):
             return await query_status(video.id)
     except BaseException as error:
         error_type = type(error).__name__

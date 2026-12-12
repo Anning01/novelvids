@@ -25,6 +25,7 @@ const root='/resource-library/catalog'
 const json=(method:string,data:unknown)=>({method,body:JSON.stringify(data)})
 export const catalogApi={
   projects:()=>requestAllPages<Novel>(page=>`${root}/projects?page=${page}`),
+  projectAssets:(novelId:number,assetType:number)=>requestAllPages<import('@/types').Asset>((page,size)=>`/asset?novel_id=${novelId}&asset_type=${assetType}&page=${page}&page_size=${size}`),
   projectCharacters:(novelId:number)=>requestAllPages<import('@/types').Asset>((page,size)=>`/asset?novel_id=${novelId}&asset_type=1&page=${page}&page_size=${size}`),
   list: (query: CatalogQuery={})=>{
     const params=new URLSearchParams()

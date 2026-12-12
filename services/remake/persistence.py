@@ -40,6 +40,27 @@ def named_form(name):
     return (match[1].strip(), match[2].strip()) if match else (name, "")
 
 
+def _remake_person_metadata(label: str, base_traits: str) -> dict[str, str]:
+    from services.extraction.persistence import _normalize_age_group, _normalize_gender, _trait_value
+
+    meta: dict[str, str] = {
+        "reference_layout": GROUP_PORTRAIT if label == "群像" else CHARACTER_TURNAROUND,
+    }
+    if label == "群像":
+        return meta
+    gender = (
+        "其他（动物）"
+        if label == "动物"
+        else (_normalize_gender(_trait_value(base_traits, "性别")) or _normalize_gender(_trait_value(base_traits, "Gender")))
+    )
+    age_group = _normalize_age_group(_trait_value(base_traits, "年龄")) or _normalize_age_group(_trait_value(base_traits, "Age"))
+    if gender:
+        meta["gender"] = gender
+    if age_group:
+        meta["age_group"] = age_group
+    return meta
+
+
 class RemakeResultPersistence:
     async def wait_for_seed(self, seed_task_id, source):
         """Other episodes can cut media now and read the first episode's committed identities before extraction."""
@@ -57,13 +78,13 @@ class RemakeResultPersistence:
     async def project_catalog(self, source):
         from prompts.remake_render import _asset_visual_content
         rows = await Asset.filter(novel_id=source.novel_id).order_by("id").values(
-            "id", "canonical_name", "asset_type", "aliases", "description")
+            "id", "canonical_name", "asset_type", "aliases", "description", "base_traits")
         types = {kind.value: group for group, kind in _ASSET_GROUPS}
         variants = {}
         for asset_id, name in await AssetVariant.filter(asset_id__in=[row["id"] for row in rows]).order_by("id").values_list("asset_id", "name"):
             variants.setdefault(asset_id, []).append(name)
         return [{"project_asset_id": row["id"], "forms": variants.get(row["id"], []), "name": row["canonical_name"], "type": types[row["asset_type"]],
-                 "aliases": row["aliases"] or [], "visual_identity": _asset_visual_content(row["description"])[:350]}
+                 "aliases": row["aliases"] or [], "visual_identity": _asset_visual_content(row.get("base_traits") or row["description"])[:350]}
                 for row in rows if row["asset_type"] in types]
 
     async def bind_assets(self, source, assets, catalog, *, use_identity_evidence=False):
@@ -134,8 +155,23 @@ class RemakeResultPersistence:
                     asset = bound[item["id"]]
                     item["project_asset_id"] = asset.id
                     if form := item.get("form_name"):
-                        variant, _ = await AssetVariant.get_or_create(asset=asset, name=form, using_db=connection,
-                            defaults={"description": item["description"], "base_traits": item["description"]})
+                        v_desc = str(item.get("description", "")).strip()
+                        v_traits = str(item.get("base_traits") or v_desc).strip()
+                        v_meta: dict[str, Any] = {}
+                        if asset.asset_type == AssetTypeEnum.person.value:
+                            v_meta.update(_remake_person_metadata(str(item.get("label", "")), v_traits))
+                        if item.get("change_reason"):
+                            v_meta["change_reason"] = str(item["change_reason"]).strip()
+                        variant, _ = await AssetVariant.get_or_create(
+                            asset=asset,
+                            name=form,
+                            using_db=connection,
+                            defaults={
+                                "description": v_desc,
+                                "base_traits": v_traits,
+                                **({"metadata": v_meta} if v_meta else {}),
+                            },
+                        )
                         chapters = sorted(set(variant.chapter_numbers or []) | {source.episode_number})
                         if variant.chapter_numbers != chapters:
                             variant.chapter_numbers = chapters
@@ -180,10 +216,29 @@ class RemakeResultPersistence:
                      if item.get("project_asset_id")}
             variant_ids = {variant for variant in forms.values() if variant is not None}
             if variant_ids:
-                owners = dict(await AssetVariant.filter(id__in=list(variant_ids)).using_db(connection)
-                              .select_for_update().values_list("id", "asset_id"))
+                variant_rows = (
+                    await AssetVariant.filter(id__in=list(variant_ids))
+                    .using_db(connection)
+                    .select_for_update()
+                )
+                owners = {row.id: row.asset_id for row in variant_rows}
                 if any(owners.get(variant) != asset_index[key].id for key, variant in forms.items() if variant is not None):
                     raise RemakePersistenceError("重制引用的资产形态已变化，请核对后再保存")
+                variants_by_id = {row.id: row for row in variant_rows}
+                for item in assets.get("characters", []):
+                    vid = item.get("project_variant_id")
+                    v_row = variants_by_id.get(vid) if vid is not None else None
+                    if v_row is None:
+                        continue
+                    v_meta = dict(v_row.metadata) if isinstance(v_row.metadata, dict) else {}
+                    v_layout = _remake_person_metadata(
+                        str(item.get("label", "")),
+                        str(item.get("base_traits") or item.get("description", "")),
+                    )
+                    missing_v = {k: v for k, v in v_layout.items() if not v_meta.get(k)}
+                    if missing_v:
+                        v_row.metadata = {**v_meta, **missing_v}
+                        await v_row.save(using_db=connection, update_fields=["metadata", "updated_at"])
             scene_count = await self._persist_scenes(
                 connection,
                 source=source,
@@ -221,8 +276,12 @@ class RemakeResultPersistence:
                 if not reference_id or not name:
                     continue
                 description = str(item.get("description", "")).strip()
-                layout = ({'reference_layout':GROUP_PORTRAIT if item.get('label') == '群像' else CHARACTER_TURNAROUND}
-                          if asset_type == AssetTypeEnum.person else {})
+                base_traits = str(item.get("base_traits") or description).strip()
+                layout = (
+                    _remake_person_metadata(str(item.get("label", "")), base_traits)
+                    if asset_type == AssetTypeEnum.person
+                    else {}
+                )
                 identity = item.get("project_asset_id")
                 if identity is not None:
                     existing = await Asset.get_or_none(id=identity, novel_id=source.novel_id,
@@ -240,7 +299,7 @@ class RemakeResultPersistence:
                         canonical_name=name,
                         aliases=[],
                         description=description,
-                        base_traits=description,
+                        base_traits=base_traits,
                         is_global=True,
                         source_chapters=[chapter.number],
                         last_updated_chapter=chapter.number,
@@ -272,7 +331,10 @@ class RemakeResultPersistence:
                         source_ids.sort()
                     owned = (
                         metadata.get("analysis_source") == "remake_decomposition"
-                        and not preserve_existing and identity is None and legacy_source_id == source.id
+                        and not preserve_existing
+                        and identity is None
+                        and not item.get("form_name")
+                        and legacy_source_id == source.id
                     )
                     chapters = list(existing.source_chapters or [])
                     if chapter.number not in chapters:
@@ -281,7 +343,7 @@ class RemakeResultPersistence:
                     existing.source_chapters = chapters
                     if owned:
                         existing.description = description
-                        existing.base_traits = description
+                        existing.base_traits = base_traits
                         existing.last_updated_chapter = chapter.number
                         existing.metadata = {
                             **metadata,
@@ -299,8 +361,10 @@ class RemakeResultPersistence:
                             "updated_at",
                         ]
                     else:
+                        missing_layout = {k: v for k, v in layout.items() if not metadata.get(k)}
                         existing.metadata = {
                             **metadata,
+                            **missing_layout,
                             "remake_source_ids": source_ids,
                         }
                         update_fields = ["source_chapters", "metadata", "updated_at"]
@@ -351,6 +415,12 @@ class RemakeResultPersistence:
                 "confidence": item.get("confidence"),
                 "pipeline": dict(pipeline_metadata),
             }
+            if isinstance(span := item.get("source_interval"), dict) and "start_seconds" in span and "end_seconds" in span:
+                scene_metadata["source_range"] = {
+                    "start": round(float(span["start_seconds"]), 3),
+                    "end": round(float(span["end_seconds"]), 3),
+                }
+            summary_desc = _shot_timeline_summary(sequence, item)
             if insert_only:
                 scene_metadata["partial_prompt_hash"] = hashlib.sha256(item["prompt"].encode()).hexdigest()
             elif saved_hash := scene_metadata.pop("partial_prompt_hash", None):
@@ -370,7 +440,7 @@ class RemakeResultPersistence:
                     using_db=connection,
                     chapter_id=source.chapter_id,
                     sequence=sequence,
-                    description=f"重制镜头 {sequence}",
+                    description=summary_desc,
                     prompt_params=item,
                     prompt=str(item.get("prompt", "")),
                     duration=float(item.get("duration_seconds", 0) or 0),
@@ -378,7 +448,7 @@ class RemakeResultPersistence:
                     metadata=scene_metadata,
                 )
             else:
-                scene.description = f"重制镜头 {sequence}"
+                scene.description = summary_desc
                 scene.prompt_params = item
                 scene.prompt = str(item.get("prompt", ""))
                 scene.duration = float(item.get("duration_seconds", 0) or 0)
@@ -417,6 +487,23 @@ class RemakeResultPersistence:
             ):
                 await scene.delete(using_db=connection)
         return len(sequences)
+
+
+def _shot_timeline_summary(sequence: int, item: dict[str, Any]) -> str:
+    """构建 VIDEO.md L1 风格的紧凑单行镜头摘要，供分镜列表与创作助手检索按需读取。"""
+    parts: list[str] = []
+    span = item.get("source_interval")
+    if isinstance(span, dict) and "start_seconds" in span and "end_seconds" in span:
+        parts.append(f"[{float(span['start_seconds']):.1f}s-{float(span['end_seconds']):.1f}s]")
+    desc = str(item.get("description") or item.get("visual_prose") or "").strip()
+    if desc:
+        parts.append(re.sub(r"\s+", " ", desc)[:90])
+    dialogues = [str(line).strip() for line in (item.get("dialogue") or []) if str(line).strip()]
+    if dialogues:
+        parts.append(re.sub(r"\s+", " ", dialogues[0])[:60])
+    if not desc and not dialogues:
+        return f"重制镜头 {sequence}"
+    return " ".join(parts)
 
 
 def _positive_int(value: Any, fallback: int) -> int:

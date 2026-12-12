@@ -32,14 +32,14 @@ async def confirmed_rejection(config, parent_id, key):
             and receipt.settlement.amount in (None, 0))
 
 
-async def run_admitted(call, config, params, receipt_name):
+async def run_admitted(call, config, params, receipt_name, *, segment: str = "1"):
     try:
-        return await call(None)
+        return await call(None if segment == "1" else segment)
     except Exception as exc:
         if getattr(exc, "error_code", None) != "REMAKE_ANALYSIS_RATE_LIMITED":
             raise
-        key = f"model:remake:{receipt_name}:1"
+        key = f"model:remake:{receipt_name}:{segment}"
         if not await confirmed_rejection(config, params["task_id"], key):
             raise
     # Separate at-most-once operation and platform request key; the old receipt remains rejected.
-    return await call("1-readmit")
+    return await call(f"{segment}-readmit")
