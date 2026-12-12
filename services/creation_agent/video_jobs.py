@@ -56,18 +56,24 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         raise HTTPException(
             400, localized_message("首尾帧模式需要两张关键帧且不能使用参考素材")
         )
-    # 提交即预检：按本次请求的预估成本校验「余额 − 在途」，参数校验之后再做，
-    # 这样用户点下去就能知道余额够不够，不必等任务执行到一半才失败。
-    # 真正的额度占用仍在 begin_platform_call 里落 pending 记录。
-    from services.billing.platform import estimate_platform_cost
+    # 提交即预检：平台托管模型按本次请求的预估成本校验「余额 − 在途」，自配 Key 模型仅做欠费/限额预检。
+    # 真正的额度占用仍在 begin_platform_call 写事务锁内落 pending 记录。
+    from services.billing.platform import estimate_platform_cost, is_platform_model
 
     media = list(req.reference_media or [])
-    await ensure_solvent(team_id, user_id, reserve=estimate_platform_cost(config, "video", {
-        "duration": selection.duration,
-        "resolution": selection.resolution,
-        "input_image_count": len(media),
-        "has_video_reference": any(str(getattr(item, "type", "")) == "video" for item in media),
-    }))
+    image_refs = sum(1 for item in media if str(getattr(item, "type", "")) == "image")
+    keyframe_images = int(bool(getattr(req, "first_frame_url", None))) + int(bool(getattr(req, "last_frame_url", None)))
+    reserve = (
+        estimate_platform_cost(config, "video", {
+            "duration": selection.duration,
+            "resolution": selection.resolution,
+            "input_image_count": image_refs + keyframe_images,
+            "has_video_reference": any(str(getattr(item, "type", "")) == "video" for item in media),
+        })
+        if is_platform_model(config)
+        else None
+    )
+    await ensure_solvent(team_id, user_id, reserve=reserve)
     params = await prepare_media_task(
         {
             "novel_id": scene.chapter.novel_id,

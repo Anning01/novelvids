@@ -89,6 +89,7 @@ async def begin_platform_call(config, *, billing_type, task_id=None, video_id=No
     else:
         owner = task.request_params if task else attribution or {}
     estimated = estimate_platform_cost(config, billing_type, owner)
+    initial_usage = {"estimated_cost": str(estimated)} if estimated > 0 else {}
     async with in_transaction() as db:
         # 幂等重试必须先查已有调用：那条记录已经在途并计入 pending，
         # 再按 reserve 校验一次会把重试自己拦掉。
@@ -96,15 +97,15 @@ async def begin_platform_call(config, *, billing_type, task_id=None, video_id=No
             existing = await StudioCall.get_or_none(request_key=request_key).using_db(db)
             if existing is not None:
                 return existing
-        # 预检与落库放进同一个写事务：SQLite 是单写锁，事务内串行执行，
-        # 并发批量提交才不会同时看到「在途为 0」而全部放行。
+        # 预检与落库放进同一个写事务并在 ensure_solvent 内对 Team 行加锁（SELECT ... FOR UPDATE），
+        # 保证 PostgreSQL 与 SQLite 下并发批量提交严格串行，且 cost 保持为 0 不污染已入账成本看板。
         await ensure_solvent(owner.get("team_id"), owner.get("user_id"), reserve=estimated, db=db)
         record = await ModelUsageRecord.create(using_db=db,
             novel_id=owner.get("novel_id", 0), task_type=task.task_type if task else task_type or (4 if billing_type == "video" else 2),
             billing_type=billing_type, ai_task_id=task.id if task else None, video_id=video_id,
             model_config_id=config.id, model_name=config.name, model=config.model,
             cost_source="platform_key", status=2, settlement_status="pending",
-            cost=estimated,
+            usage=initial_usage,
             team_id=owner.get("team_id"), user_id=owner.get("user_id"))
         return await StudioCall.create(using_db=db, request_key=request_key or uuid4(), usage_record_id=record.id,
             message_id=message_id, model_config_id=config.id, base_url=config.base_url.rstrip("/"),
