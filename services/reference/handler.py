@@ -318,6 +318,8 @@ class AssetReferenceHandler(BaseTaskHandler):
                 aspect_ratio=aspect_ratio,
                 count=generation_count,
                 output_format=output_format,
+                group_id=request_params.get("group_id"),
+                config_id=request_params.get("model_config_id"),
                 quality=quality,
                 prompt_language=prompt_language,
                 style_prompt=style_prompt,

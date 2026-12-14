@@ -25,6 +25,7 @@ from services.balance import ensure_solvent
 from services.billing.platform import active_model_call, finish_model_call
 from services.billing.recorder import billing_recorder, _consume_team_balance
 from services.creation_agent.handler import configured_model
+from services.creation_agent.strict_text import parse_strict_json
 from services.language import generation_language
 from services.model_concurrency import model_slots
 from services.model_resolution import resolve_scope_configs
@@ -102,7 +103,7 @@ async def stream_trial(body, ctx, prepared):
                                 yield event('thinking', delta=public.delta)
                 if stream.finish_reason != 'stop':
                     raise ValueError('incomplete_response')
-                json.loads(output)
+                parse_strict_json(output)
                 completed = True
             finally:
                 active_model_call.reset(token)

@@ -244,6 +244,7 @@ async def consume(
                 if strict:
                     raise ValueError('Billing team is unavailable')
                 return None
+            before_balance = team.balance
             team.balance = _money(team.balance - cost_dec)
             await team.save(update_fields=["balance", "updated_at"])
             await BalanceTransaction.create(
@@ -254,6 +255,20 @@ async def consume(
                 usage_record_id=usage_record_id,
                 note="AI 调用扣费",
             )
+        low_threshold = Decimal("10")
+        if team.balance < low_threshold and before_balance >= low_threshold:
+            try:
+                import asyncio
+                from services.system_settings import notify_balance_low_email
+
+                asyncio.create_task(
+                    notify_balance_low_email(
+                        team_id=team_id,
+                        balance_str=f"{team.balance:.2f}",
+                    )
+                )
+            except Exception:
+                pass
         return team.balance
     except Exception:
         if strict:

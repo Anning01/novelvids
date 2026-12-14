@@ -520,9 +520,8 @@
 :root[data-app-theme='dark'] .app-team-selector select { border-color: var(--app-border); color: var(--app-text-secondary); background: var(--app-surface-muted); }
 :root[data-app-theme='dark'] .app-team-selector select:hover { border-color: var(--app-border-strong); color: var(--app-text); background: var(--app-surface-hover); }
 :root[data-app-theme='dark'] .app-team-selector--super { color: var(--app-text-muted); }
-:root[data-app-theme='dark'] .app-user-block { border-color: var(--app-border); color: var(--app-text-secondary); background: var(--app-surface); }
-:root[data-app-theme='dark'] .app-user-block:hover { border-color: var(--app-border-strong); color: var(--app-text); background: var(--app-surface-hover); }
-:root[data-app-theme='dark'] .app-user-block.is-active { color: var(--app-accent); background: var(--app-accent-soft); }
+:root[data-app-theme='dark'] .app-topbar { border-bottom-color: var(--app-border); background: var(--app-surface); color: var(--app-text); }
+:root[data-app-theme='dark'] .app-user-block { color: var(--app-text); background: transparent; }
 
 @media (prefers-reduced-motion: no-preference) {
   .app-shell,

@@ -2,7 +2,7 @@ import type { SheetHistory } from '@/shared/storyboardSheetHistory'
 import { generationRequest, finishGenerationRequest } from '@/shared/generationRequests'
 
 import { tr } from '@/i18n'
-import type { ModelPricing, ProjectOverview, RegisterInput } from './types'
+import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectOverview, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
@@ -135,7 +135,7 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
   if (generation) finishGenerationRequest(generation.key)
   return payload
 }
-function qs(params: Record<string, unknown>) {
+function qs(params: object) {
   const query = new URLSearchParams()
   Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== null && value !== '') query.set(key, String(value)) })
   const value = query.toString()
@@ -144,15 +144,16 @@ function qs(params: Record<string, unknown>) {
 
 export function uploadWithProgress(
   url: string,
-  body: FormData,
+  body: FormData | Blob,
   headers: Record<string, string>,
   onProgress?: (percent: number) => void,
+  method: 'POST' | 'PUT' = 'POST',
 ): Promise<{ status: number; text: string }> {
   const scope = currentDiagnosticScope()
   const modulePath = url.startsWith(BASE + '/') ? url.slice(BASE.length) : '/external-upload'
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', url)
+    xhr.open(method, url)
     Object.entries(headers).forEach(([name, value]) => xhr.setRequestHeader(name, value))
     xhr.upload.onprogress = event => {
       if (event.lengthComputable && event.total > 0) {
@@ -161,16 +162,32 @@ export function uploadWithProgress(
     }
     xhr.upload.onload = () => onProgress?.(100)
     xhr.onerror = () => {
-      recordRequestFailure(scope, modulePath, 'POST', 0, 0)
+      recordRequestFailure(scope, modulePath, method, 0, 0)
       reject(new Error(tr('视频上传失败，请检查网络后重试')))
     }
     xhr.onabort = () => reject(new Error(tr('视频上传已取消')))
     xhr.onload = () => {
-      if (xhr.status >= 400) recordRequestFailure(scope, modulePath, 'POST', xhr.status, xhr.status)
+      if (xhr.status >= 400) recordRequestFailure(scope, modulePath, method, xhr.status, xhr.status)
       resolve({ status: xhr.status, text: xhr.responseText })
     }
     xhr.send(body)
   })
+}
+
+async function directFetchUpload(policy: UploadPolicy, file: File): Promise<Response> {
+  if (policy.method === 'PUT') {
+    const headers: Record<string, string> = {
+      ...(policy.headers ?? {}),
+    }
+    if (!headers['Content-Type'] && !headers['content-type']) {
+      headers['Content-Type'] = file.type || 'application/octet-stream'
+    }
+    return fetch(policy.upload_url!, { method: 'PUT', headers, body: file })
+  }
+  const form = new FormData()
+  Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, String(value)))
+  form.append('file', file)
+  return fetch(policy.upload_url!, { method: 'POST', body: form })
 }
 
 export async function requestAllPages<T>(urlForPage: (page: number, pageSize: number) => string, pageSize = 100): Promise<PaginationResponse<T>> {
@@ -318,7 +335,10 @@ export const api = {
   qilingStart: (bind: boolean) => request<SingleResponse<import('./types').QilingAttempt>>(`/auth/qiling/${bind ? 'bind/' : ''}start`, { method: 'POST' }),
   qilingPoll: (bind: boolean, attempt: string, signal: AbortSignal) => request<SingleResponse<import('./types').QilingPoll>>(`/auth/qiling/${bind ? 'bind/' : ''}poll`, { method: 'POST', body: JSON.stringify({ attempt }), signal }),
   me: () => request<SingleResponse<AuthMe>>('/auth/me'),
-  updateProfile: (nickname: string) => request<SingleResponse<AuthMe['user']>>('/auth/profile', { method: 'PATCH', body: JSON.stringify({ nickname }) }),
+  updateProfile: (nickname: string, bio?: string) => request<SingleResponse<AuthMe['user']>>('/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(bio === undefined ? { nickname } : { nickname, bio }),
+  }),
   uploadAvatar: (file: File) => {
     const body = new FormData()
     body.append('file', file)
@@ -329,26 +349,26 @@ export const api = {
   teamDeduct: (data: { team_id: number; amount: string; note: string; last_transaction_id: number }) => request<SingleResponse<{ team_id: number; balance: string; last_transaction_id: number }>>('/team/balance/deduct', { method: 'POST', body: JSON.stringify(data) }),
   archiveTeam: (teamId: number) => request<SingleResponse<null>>(`/team/teams/${teamId}`, { method: 'DELETE' }),
   teamTopUp: (data: { team_id: number; amount: number | string; note?: string; last_transaction_id?: number }) => request<SingleResponse<{ team_id: number; balance: number }>>('/team/balance/topup', { method: 'POST', body: JSON.stringify(data) }),
-  createRechargeOrder: (data: { team_id: number; amount: number; note?: string }) => request<SingleResponse<RechargeOrder>>('/team/balance/recharge', { method: 'POST', body: JSON.stringify(data) }),
+  createRechargeOrder: (data: { team_id: number; amount: number; payment_method?: 'wxpay' | 'alipay'; note?: string }) => request<SingleResponse<RechargeOrder>>('/team/balance/recharge', { method: 'POST', body: JSON.stringify(data) }),
   queryRechargeOrder: (outTradeNo: string) => request<SingleResponse<RechargeOrderDetail>>(`/team/balance/recharge/${encodeURIComponent(outTradeNo)}`),
   syncRechargeOrder: (outTradeNo: string) => request<SingleResponse<RechargeOrderDetail>>(`/team/balance/recharge/${encodeURIComponent(outTradeNo)}`),
   mockPayRechargeOrder: (outTradeNo: string) => request<SingleResponse<RechargeOrderDetail>>(`/team/balance/recharge/${encodeURIComponent(outTradeNo)}/mock-pay`, { method: 'POST' }),
-  rechargeOrders: (params: { page?: number; page_size?: number; status?: string; search?: string } = {}) => request<PaginationResponse<RechargeOrderItem>>(`/team/orders${qs(params)}`),
+  rechargeOrders: (params: { page?: number; page_size?: number; status?: string; search?: string; start_date?: string; end_date?: string; sort_by?: string; sort_order?: string } = {}) => request<PaginationResponse<RechargeOrderItem>>(`/team/orders${qs(params)}`),
   refundRechargeOrder: (outTradeNo: string, data?: { reason?: string }) => request<SingleResponse<RechargeOrderItem>>(`/team/orders/${encodeURIComponent(outTradeNo)}/refund`, { method: 'POST', body: JSON.stringify(data ?? {}) }),
   experienceShowcase: () => request<SingleResponse<import('./types').ShowcaseWork[]>>('/experience/showcase'),
-  teamMembers: (page = 1, pageSize = 20, teamId?: number) => request<PaginationResponse<MemberItem>>(`/team/members${qs({ page, page_size: pageSize, team_id: teamId })}`),
+  teamMembers: (page = 1, pageSize = 20, teamId?: number, filters?: { search?: string; role?: string; status?: number; start_date?: string; end_date?: string; sort_by?: string; sort_order?: string }) => request<PaginationResponse<MemberItem>>(`/team/members${qs({ page, page_size: pageSize, team_id: teamId, ...filters })}`),
   createTeamInvite: (role: TeamRole = 'creator', teamId?: number) => request<SingleResponse<InviteItem>>(`/team/invites${qs({ role, team_id: teamId })}`, { method: 'POST' }),
   teamInviteInfo: (token: string) => request<SingleResponse<InviteItem>>(`/team/invites/${token}`),
   joinTeamInvite: (token: string) => request<SingleResponse<InviteItem>>(`/team/invites/${token}/join`, { method: 'POST' }),
   updateTeamMember: (userId: number, data: { role?: TeamRole; status?: number }, teamId?: number) => request<SingleResponse<MemberItem>>(`/team/members/${userId}${qs({ team_id: teamId })}`, { method: 'PATCH', body: JSON.stringify(data) }),
   setTeamMemberLimit: (userId: number, costLimit: number | null, teamId?: number) => request<SingleResponse<MemberItem>>(`/team/members/${userId}/limit${qs({ team_id: teamId })}`, { method: 'PUT', body: JSON.stringify({ cost_limit: costLimit }) }),
   removeTeamMember: (userId: number, teamId?: number) => request<SingleResponse<null>>(`/team/members/${userId}${qs({ team_id: teamId })}`, { method: 'DELETE' }),
-  teams: (page = 1, pageSize = 100) => request<PaginationResponse<TeamItem>>(`/team/teams${qs({ page, page_size: pageSize })}`),
+  teams: (page = 1, pageSize = 100, filters?: { search?: string; status?: number; start_date?: string; end_date?: string; sort_by?: string; sort_order?: string }) => request<PaginationResponse<TeamItem>>(`/team/teams${qs({ page, page_size: pageSize, ...filters })}`),
   createTeam: (data: { name: string; owner_user_id: number; member_limit?: number | null }) => request<SingleResponse<TeamItem>>('/team/teams', { method: 'POST', body: JSON.stringify(data) }),
-  updateTeam: (id: number, data: { name?: string; status?: number; member_limit?: number | null }) => request<SingleResponse<TeamItem>>(`/team/teams/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  updateTeam: (id: number, data: { name?: string; status?: number; member_limit?: number | null; owner_user_id?: number }) => request<SingleResponse<TeamItem>>(`/team/teams/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   userStats: () => request<SingleResponse<UserStats>>('/users/stats'),
-  users: (page = 1, pageSize = 100, search?: string) => request<PaginationResponse<UserItem>>(`/users${qs({ page, page_size: pageSize, search })}`),
-  updateUser: (id: number, data: { status: number }) => request<SingleResponse<UserItem>>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
+  users: (page = 1, pageSize = 100, search?: string, filters?: { status?: number; role?: string; start_date?: string; end_date?: string; sort_by?: string; sort_order?: string }) => request<PaginationResponse<UserItem>>(`/users${qs({ page, page_size: pageSize, search, ...filters })}`),
+  updateUser: (id: number, data: { status?: number; nickname?: string }) => request<SingleResponse<UserItem>>(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteUser: (id: number, archiveTeams: number[] = []) => {
     const query = new URLSearchParams(archiveTeams.map(team => ['archive_team_id', String(team)]))
     return request<SingleResponse<null>>(`/users/${id}${query.size ? '?' + query : ''}`, { method: 'DELETE' })
@@ -457,10 +477,7 @@ export const api = {
     const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', model_config_id: modelConfigId })}`)
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
-      const form = new FormData()
-      Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, String(value)))
-      form.append('file', file)
-      const uploadResponse = await fetch(policy.upload_url!, { method: 'POST', body: form })
+      const uploadResponse = await directFetchUpload(policy, file)
       if (!uploadResponse.ok) throw new Error(tr('直传对象存储失败，请稍后重试'))
       const finalized = await request<SingleResponse<VideoReferenceMedia>>('/video/reference/oss-finalize', {
         method: 'POST',
@@ -507,10 +524,7 @@ export const api = {
     const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', novel_id: novelId })}`)
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
-      const form = new FormData()
-      Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, String(value)))
-      form.append('file', file)
-      const uploadResponse = await fetch(policy.upload_url!, { method: 'POST', body: form })
+      const uploadResponse = await directFetchUpload(policy, file)
       if (!uploadResponse.ok) throw new Error(tr('直传对象存储失败，请稍后重试'))
       return request<SingleResponse<AudioReference>>('/media-library/audio-references/oss-finalize', {
         method: 'POST',
@@ -530,31 +544,96 @@ export const api = {
   digitalHumans: (page = 1, search = '', filters: Record<string, string | number | undefined> = {}) => request<PaginationResponse<DigitalHuman>>(`/media-library/digital-humans${qs({ page, page_size: 24, search, sort: 'id', ...filters })}`),
   workbenchCapabilities: () => request<SingleResponse<WorkbenchCapabilities>>('/workbench/capabilities'),
   workbenchBootstrap: (novelId: number, chapterId: number, signal?: AbortSignal) => request<SingleResponse<WorkbenchBootstrap>>(`/workbench/bootstrap${qs({ novel_id: novelId, chapter_id: chapterId })}`, signal ? { signal } : undefined),
-  configs: () => request<PaginationResponse<AiModelConfig>>('/config?page=1&page_size=100'),
+  configs: () => request<PaginationResponse<AiModelConfig>>('/config?page=1&page_size=1000'),
   studioPlatform: () => request<SingleResponse<{ connected: boolean; key_management_url?: string }>>('/config/studio-platform'),
   studioPlatformAccount: () => request<SingleResponse<{ balance: string; currency: string; recharge_url: string }>>('/config/studio-platform/account'),
-  connectStudioPlatform: (key: string) => request<SingleResponse<{ synced: number; unsupported?: Record<string, string> }>>('/config/studio-platform', { method: 'PUT', body: JSON.stringify({ api_key: key }) }),
+  connectStudioPlatform: (key: string) => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform', { method: 'PUT', body: JSON.stringify({ api_key: key }) }),
+  startStudioPlatformAuth: (returnTo?: string) => request<SingleResponse<{ session_id: string; authorize_url: string; expires_in: number }>>('/config/studio-platform/authorize/start', {
+    method: 'POST',
+    ...(returnTo ? { body: JSON.stringify({ return_to: returnTo }) } : {}),
+  }),
+  pollStudioPlatformAuth: (sessionId: string) => request<SingleResponse<{ status: 'pending' | 'expired' | 'connected'; synced?: number; groups?: number; key_name?: string; unsupported?: Record<string, string> }>>('/config/studio-platform/authorize/poll', { method: 'POST', body: JSON.stringify({ session_id: sessionId }) }),
   platformImageTariff: (id: number) => request<SingleResponse<ModelPricing>>(`/config/studio-platform/image-tariff/${id}`),
-  syncStudioPlatform: () => request<SingleResponse<{ synced: number; unsupported?: Record<string, string> }>>('/config/studio-platform/sync', { method: 'POST' }),
+  syncStudioPlatform: () => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform/sync', { method: 'POST' }),
   imageGenerationModels: () => request<SingleResponse<ImageGenerationModel[]>>('/config/image-generation/models'),
   videoGenerationModels: () => request<SingleResponse<VideoGenerationModel[]>>('/config/video-generation/models'),
   generationCapabilities: () => request<SingleResponse<GenerationCapabilities>>('/config/generation/capabilities'),
   generalConfig: () => request<SingleResponse<GeneralConfig>>('/config/general'),
   updateGeneralConfig: (data: Pick<GeneralConfig, 'prompt_language'>) => request<SingleResponse<GeneralConfig>>('/config/general', { method: 'PUT', body: JSON.stringify(data) }),
+  publicSystemSettings: () => request<SingleResponse<PublicSystemSettings>>('/system-settings/public'),
+  adminSystemSettings: () => request<SingleResponse<Record<string, unknown>>>('/system-settings'),
+  updateAdminSystemSettings: (settings: Record<string, unknown>, clearSecrets: string[] = []) => request<SingleResponse<Record<string, unknown>>>('/system-settings', {
+    method: 'PUT',
+    body: JSON.stringify({ settings, clear_secrets: clearSecrets }),
+  }),
+  revealAdminSystemSecret: (field: string) => request<SingleResponse<{ field: string; value: string }>>('/system-settings/reveal-secret', {
+    method: 'POST',
+    body: JSON.stringify({ field }),
+  }),
+  emailTemplates: () => request<SingleResponse<{ items: EmailTemplateItem[] }>>('/system-settings/email-templates'),
+  saveEmailTemplate: (event: string, data: { subject: string; html: string }) => request<SingleResponse<{ items: EmailTemplateItem[] }>>(`/system-settings/email-templates/${encodeURIComponent(event)}`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  }),
+  restoreEmailTemplate: (event: string) => request<SingleResponse<{ items: EmailTemplateItem[] }>>(`/system-settings/email-templates/${encodeURIComponent(event)}/restore`, {
+    method: 'POST',
+  }),
+  previewEmailTemplate: (data: { event: string; subject: string; html: string }) => request<SingleResponse<{ subject: string; html: string }>>('/system-settings/email-templates/preview', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
+  testSmtpConnection: (smtp: Record<string, unknown>) => request<SingleResponse<{ ok: boolean; message: string }>>('/system-settings/email/test-connection', {
+    method: 'POST',
+    body: JSON.stringify({ smtp }),
+  }),
+  sendTestEmail: (smtp: Record<string, unknown>, recipient: string, event = 'verify_code') => request<SingleResponse<{ ok: boolean; subject: string }>>('/system-settings/email/send-test', {
+    method: 'POST',
+    body: JSON.stringify({ smtp, recipient, event }),
+  }),
+  testStorageConnection: (target: 'local' | 'aliyun_oss' | 's3', config: Record<string, unknown>) => request<SingleResponse<{ ok: boolean; message: string }>>('/system-settings/storage/test', {
+    method: 'POST',
+    body: JSON.stringify({ target, config }),
+  }),
+  releaseStatus: (force = false) => request<SingleResponse<StudioReleaseStatus>>(force ? '/release?force=true' : '/release'),
+  triggerReleaseUpgrade: (version: string) => request<SingleResponse<{ phase: string; version?: string }>>('/release', {
+    method: 'POST',
+    body: JSON.stringify({ version }),
+  }),
+  sendRegistrationEmailCode: (email: string) => request<SingleResponse<{ sent: boolean; expires_in: number }>>('/auth/send-email-code', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  }),
+  sendPasswordResetEmailCode: (email: string) => request<SingleResponse<{ sent: boolean; expires_in: number }>>('/auth/password-reset/send-code', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  }),
+  confirmPasswordReset: (data: { email: string; email_code: string; new_password: string }) => request<SingleResponse<import('./types').LoginResult>>('/auth/password-reset/confirm', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
+  resetPlatformModelPricing: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/reset-platform-pricing`, { method: 'POST' }),
   createConfig: (data: Partial<AiModelConfig>) => request<SingleResponse<AiModelConfig>>('/config', { method: 'POST', body: JSON.stringify(data) }),
   updateConfig: (id: number, data: Partial<AiModelConfig>) => request<SingleResponse<AiModelConfig>>(`/config/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   activateConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/activate`, { method: 'POST' }),
   deactivateConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/deactivate`, { method: 'POST' }),
+  setDefaultConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/set-default`, { method: 'POST' }),
+  toggleConfigGroup: (groupKey: string, isActive: boolean) => request<SingleResponse<{ group_key: string; is_active: boolean; updated: number }>>(`/config/groups/${encodeURIComponent(groupKey)}/toggle`, { method: 'POST', body: JSON.stringify({ is_active: isActive }) }),
   deleteConfig: (id: number) => request<SingleResponse<null>>(`/config/${id}`, { method: 'DELETE' }),
   retryTask: (id: string) => request<SingleResponse<AiTask>>(`/task/${id}/retry`, { method: 'POST' }),
   task: (id: string, signal?: AbortSignal) => request<SingleResponse<AiTask>>(`/task/${id}`, signal ? { signal } : undefined),
   billingStatementParties: () => request<SingleResponse<BillingStatementParties>>('/billing/statements/parties'),
   billingStatements: (params: BillingStatementFilters & { page?: number; page_size?: number } = {}) => request<SingleResponse<BillingStatement>>(`/billing/statements${qs({ ...params })}`),
   exportBillingStatement: (params: BillingStatementFilters) => downloadFile(`${BASE}/billing/statements/export${qs({ ...params })}`, 'billing-statement.csv', authHeaders()),
-  billingSummary: (novelId?: number) => request<SingleResponse<BillingSummary>>(`/billing/summary${qs({ novel_id: novelId })}`),
+  billingSummary: (novelIdOrParams?: number | BillingQueryFilters) => {
+    const query = typeof novelIdOrParams === 'number'
+      ? { novel_id: novelIdOrParams }
+      : (novelIdOrParams ?? {})
+    return request<SingleResponse<BillingSummary>>(`/billing/summary${qs(query)}`)
+  },
   billingProjects: (page = 1, pageSize = 20) => request<PaginationResponse<BillingProject>>(`/billing/projects${qs({ page, page_size: pageSize })}`),
   billingProject: (id: number) => request<SingleResponse<BillingProjectDetail>>(`/billing/projects/${id}`),
-  billingRecords: (params: { novel_id?: number; task_type?: number; billing_type?: string; status?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<BillingRecord>>(`/billing/records${qs(params)}`),
+  billingRecords: (params: BillingQueryFilters & { task_type?: number; billing_type?: string; status?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<BillingRecord>>(`/billing/records${qs(params)}`),
+  exportBillingRecords: (params: BillingQueryFilters = {}) => downloadFile(`${BASE}/billing/records/export${qs({ ...params })}`, 'cost-records.csv', authHeaders()),
   billingRecordDetails: (recordId: number, params: { novel_id?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<BillingRecord>>(`/billing/records/${recordId}/details${qs(params)}`),
   erasureCapabilities: (kind: ErasureKind) => request<SingleResponse<ErasureCapabilities>>(`/video-erasure/capabilities${qs({ kind })}`),
   uploadErasureVideo: (file: File) => {
@@ -571,13 +650,10 @@ export const api = {
   erasureHistoryEpisodes: (novelId: number) => request<SingleResponse<ErasureHistoryEpisode[]>>(`/video-erasure/history/projects/${novelId}/episodes`),
   stageErasureHistoryEpisode: (chapterId: number) => request<SingleResponse<ErasureUploadResult>>('/video-erasure/history/stage', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId }) }),
   async upload(file: File, modelConfigId?: number): Promise<UploadResult> {
-    const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', model_config_id: modelConfigId })}`)
+    const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', size_bytes: file.size, model_config_id: modelConfigId })}`)
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
-      const form = new FormData()
-      Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, String(value)))
-      form.append('file', file)
-      const uploadResponse = await fetch(policy.upload_url!, { method: 'POST', body: form })
+      const uploadResponse = await directFetchUpload(policy, file)
       if (!uploadResponse.ok) throw new Error(tr('直传对象存储失败，请稍后重试'))
       // 直传成功后不再把书稿正文经浏览器中转：只回传 key，由服务端经内网读取解析。
       return {

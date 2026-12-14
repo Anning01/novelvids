@@ -22,6 +22,7 @@ import VideoErasureEditor from '@/features/video-erasure/VideoErasureEditor.vue'
 import { describeErasureParamsSummary } from '@/features/video-erasure/erasureRegions'
 import { api, mediaUrl } from '@/api'
 import { tr } from '@/i18n'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { money } from '@/features/billing/recordDisplay'
 import { notice } from '@/shared/notice'
 import type {
@@ -102,10 +103,13 @@ let loadRevision = 0
 let episodeRevision = 0
 let stageRevision = 0
 
-const modelOptions = computed(() => (capabilities.value?.models ?? []).map(item => ({
-  value: String(item.id),
-  label: `${item.name} · ¥${effectiveRate(item.price_per_second, item.discount)}/${tr('秒')}`,
-})))
+const modelOptions = computed(() => (capabilities.value?.models ?? []).map(item => {
+  const grouped = toGroupedSelectOption(item)
+  return {
+    ...grouped,
+    label: `${item.name} · ¥${effectiveRate(item.price_per_second, item.discount)}/${tr('秒')}`,
+  }
+}))
 
 const selectedModel = computed(() => (
   (capabilities.value?.models ?? []).find(item => String(item.id) === selectedModelId.value) ?? null

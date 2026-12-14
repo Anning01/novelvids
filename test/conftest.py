@@ -159,8 +159,10 @@ async def clear_db():
     from models.remake_upload import RemakeUpload
     from models.creation_agent import AgentSettings
     from services.security.login_throttle import login_throttle
+    from services.security.registration_guard import registration_guard
 
     await login_throttle.reset()
+    await registration_guard.reset()
 
     from models.resource_library import ResourceFolder, VideoResource, ResourcePlacement, ProjectResource
     await ProjectResource.all().delete()

@@ -27,6 +27,8 @@ async def generate_for_sora_consistency(
     style_prompt="",
     frame_count=9,
     frame_duration_ms=200,
+    group_id=None,
+    config_id=None,
 ):
     """Execute a reference-image generation task with optional image references."""
     final_prompt = build_sora_compatible_prompt(
@@ -69,6 +71,8 @@ async def generate_for_sora_consistency(
                 output_format=output_format,
                 quality=quality,
                 extra_body=extra_body,
+                group_id=group_id,
+                config_id=config_id,
                 **({'timeout': None} if execution else {}),
             ))
         except ImageGenerationError as error:

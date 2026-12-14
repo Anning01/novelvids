@@ -691,3 +691,39 @@ it('submits extraction with its own selected model', async () => {
   expect(api.extract).toHaveBeenCalledWith(chapter.id, undefined, 22, undefined)
   wrapper.unmount()
 })
+
+it('hides the empty-state extract CTA on an empty tab once chapter extraction has completed and switches toolbar to re-extract', async () => {
+  vi.mocked(api.latestExtraction).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { id: 'completed-extraction', task_type: 1, status: TaskStatusEnum.COMPLETED, created_at: '' },
+  })
+  vi.mocked(api.assets).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      items: [{
+        id: 31,
+        novel_id: 9,
+        asset_type: AssetTypeEnum.PERSON,
+        canonical_name: '宫平',
+        source_chapters: [1],
+        created_at: '2026-08-06T00:00:00.000Z',
+        updated_at: '2026-08-06T00:00:00.000Z',
+      }],
+      pagination: { total: 1, page: 1, page_size: 100, pages: 1 },
+    },
+  })
+  const wrapper = await mountInCurrentChapterScope()
+  expect(wrapper.findAll('.asset-toolbar button').some(button => button.text() === '重新提取本章资产')).toBe(true)
+  expect(wrapper.findAll('button').some(button => button.text() === '提取本章资产')).toBe(false)
+
+  await wrapper.findAll('.asset-toolbar nav button').find(button => button.text().includes('场景'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.empty-state').text()).toContain('暂无场景')
+  expect(wrapper.find('.empty-state .stage-actions').exists()).toBe(false)
+  expect(wrapper.findAll('.empty-state button').map(button => button.text())).toEqual(['添加场景'])
+  expect(wrapper.findAll('.asset-toolbar button').some(button => button.text() === '重新提取本章资产')).toBe(true)
+  expect(wrapper.findAll('button').some(button => button.text() === '提取本章资产')).toBe(false)
+  wrapper.unmount()
+})

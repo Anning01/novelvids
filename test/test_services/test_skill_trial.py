@@ -195,3 +195,15 @@ async def test_folder_trial_loads_linked_markdown_in_one_strict_request(monkeypa
     wire = json.dumps(requests[0], ensure_ascii=False)
     assert '参考 75 秒' in wire and 'references/method.md' in wire
     assert 'assets/sample.bin' not in wire
+
+
+@pytest.mark.asyncio
+async def test_trial_accepts_outer_markdown_json_fence(monkeypatch):
+    from test.test_services.test_strict_text_tasks import mock_model
+    chosen = await config(text_api='chat_completions', schema_in_prompt=True)
+    fenced = '```json\n' + json.dumps({'book_types': ['修真'], 'story_outline': '苏玄觉醒。', 'key_characters': []}, ensure_ascii=False) + '\n```'
+    mock_model(monkeypatch, {}, raw_text=fenced)
+    request = body(chosen.id)
+    prepared = await skill_trial.prepare_trial(request, AuthContext(is_super_admin=True))
+    events = [event async for event in skill_trial.stream_trial(request, AuthContext(is_super_admin=True), prepared)]
+    assert any('"type": "done"' in event for event in events)

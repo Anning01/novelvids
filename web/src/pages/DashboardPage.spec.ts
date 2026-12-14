@@ -47,6 +47,7 @@ function render() {
 beforeEach(() => {
   document.body.innerHTML = ''
   sessionStorage.clear()
+  localStorage.clear()
   setActivePinia(createPinia())
   useAuthStore().enabled = false
   setLocale('zh')
@@ -548,6 +549,10 @@ it('shows watermark & subtitle removal records inside 我的创作 with polling,
         progress: 100,
         result_media_ref: '/media/video-erasure/results/clean.mp4',
         result_url: '/media/video-erasure/results/clean.mp4',
+        poster_url: '/media/video-erasure/results/posters/clean-preview.webp',
+        poster_thumbnail_url: '/media/video-erasure/results/posters/clean-thumbnail.webp',
+        source_poster_url: '/media/video-erasure/uploads/posters/clip-preview.webp',
+        source_poster_thumbnail_url: '/media/video-erasure/uploads/posters/clip-thumbnail.webp',
         actual_cost: 0.1,
       },
     })
@@ -568,6 +573,16 @@ it('shows watermark & subtitle removal records inside 我的创作 with polling,
     await vi.advanceTimersByTimeAsync(2500)
     await flushPromises()
     expect(wrapper.text()).toContain('实扣 ¥0.1000')
+    // Strictly renders lightweight WebP poster image by default — NO <video> tag mounted until explicit play click!
+    expect(wrapper.find('.erasure-card video').exists()).toBe(false)
+    expect(wrapper.get('.erasure-card img.erasure-card__poster').attributes('src')).toBe('/media/video-erasure/results/posters/clean-thumbnail.webp')
+
+    await wrapper.get('.erasure-card__switch button:nth-child(2)').trigger('click')
+    expect(wrapper.get('.erasure-card img.erasure-card__poster').attributes('src')).toBe('/media/video-erasure/uploads/posters/clip-thumbnail.webp')
+    await wrapper.get('.erasure-card__switch button:nth-child(1)').trigger('click')
+
+    // Click play trigger -> mounts <video> on demand
+    await wrapper.get('.erasure-card__play-trigger').trigger('click')
     expect(wrapper.get('.erasure-card video').attributes('src')).toBe('/media/video-erasure/results/clean.mp4')
 
     await wrapper.get('.erasure-card__switch button:nth-child(2)').trigger('click')
@@ -701,4 +716,108 @@ it.each(['light', 'dark'])('shows compact 4-metric overview ribbon, tab count ba
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme
   }
+})
+
+it('switches between card and table view, strictly respects real project.cover without stealing assets, supports portrait 9:16 vs landscape 16:9 framing & aspect filter, and sanitizes legacy vendor labels', async () => {
+  const portraitWithoutCover = {
+    ...project(1, '竖屏短剧无封面', 'in_progress'),
+    tags: ['都市高武', '系统成长'],
+    aspect_ratio: '9:16',
+  }
+  const landscapeWithCover = {
+    ...project(2, '横屏漫剧真封面', 'ready'),
+    aspect_ratio: '16:9',
+    cover: '/media/covers/real-cover.webp',
+    cover_thumbnail: '/media/covers/real-cover-thumb.webp',
+  }
+  const portraitRemake = {
+    ...project(3, '竖屏翻拍测试', 'in_progress'),
+    workflow_kind: 'remake' as const,
+    aspect_ratio: '9:16',
+    remake: { source_count: 2, analyzed_count: 1, source_duration_seconds: 18.5, source_resolution: '1080×1920' },
+  }
+  const legacyErasure: ErasureTaskItem = {
+    id: 'erase-sanitized',
+    kind: 'remove_watermark',
+    status: TaskStatusEnum.COMPLETED,
+    stage: 'completed',
+    progress: 100,
+    source_filename: 'demo-clean.mp4',
+    source_media_ref: '/media/video-erasure/uploads/demo.mp4',
+    source_url: '/media/video-erasure/uploads/demo.mp4',
+    result_media_ref: '/media/video-erasure/results/demo.mp4',
+    result_url: '/media/video-erasure/results/demo.mp4',
+    source_size_bytes: 2048,
+    source_duration_seconds: 12,
+    source_width: 1080,
+    source_height: 1920,
+    model_config_id: 7,
+    model_name: 'WeNew Legacy Eraser',
+    estimated_cost: 0.12,
+    actual_cost: 0.12,
+    created_at: '2026-10-20 10:00:00',
+    updated_at: '2026-10-20 10:00:00',
+  }
+
+  vi.mocked(api.projectOverview).mockResolvedValue(response([portraitWithoutCover, landscapeWithCover, portraitRemake]))
+  vi.mocked(api.erasureTasks).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [legacyErasure], pagination: { total: 1, page: 1, page_size: 50, pages: 1 } },
+  })
+
+  let wrapper = render()
+  await flushPromises()
+
+  const cards = wrapper.findAll('.project-overview-card')
+  expect(cards).toHaveLength(3)
+  const noCoverCard = cards.find(c => c.get('h2').text() === '竖屏短剧无封面')!
+  const realCoverCard = cards.find(c => c.get('h2').text() === '横屏漫剧真封面')!
+  const remakeCard = cards.find(c => c.get('h2').text() === '竖屏翻拍测试')!
+
+  // Strictly NO <img> when project.cover is unset; full-width editorial cover rendered (no floating black phone box!)
+  expect(noCoverCard.find('img.project-overview-card__stage-img').exists()).toBe(false)
+  expect(noCoverCard.classes()).toContain('is-portrait')
+  expect(noCoverCard.find('.stage-editorial').exists()).toBe(true)
+
+  // Real cover renders full bleed when aspect_ratio is 16:9
+  expect(realCoverCard.classes()).toContain('is-landscape')
+  expect(realCoverCard.get('img.project-overview-card__stage-img').attributes('src')).toContain('real-cover-thumb.webp')
+
+  // Portrait remake without cover renders cohesive editorial cover with 9:16 ratio chip
+  expect(remakeCard.classes()).toContain('is-portrait')
+  expect(remakeCard.find('.stage-editorial').exists()).toBe(true)
+  expect(remakeCard.text()).toContain('9:16')
+
+  // Legacy vendor token is sanitized to vendor-neutral platform label
+  expect(wrapper.text()).not.toContain('WeNew')
+  expect(wrapper.text()).toContain('AI 视频去水印')
+
+  // Filter by exact aspect ratios (9:16 vs 16:9)
+  await wrapper.get('select[aria-label="画幅比例"]').setValue('9:16')
+  expect(wrapper.findAll('.project-overview-card')).toHaveLength(2)
+  expect(wrapper.findAll('.erasure-card')).toHaveLength(1)
+  await wrapper.get('select[aria-label="画幅比例"]').setValue('16:9')
+  expect(wrapper.findAll('.project-overview-card')).toHaveLength(1)
+  expect(wrapper.get('.project-overview-card h2').text()).toBe('横屏漫剧真封面')
+  await wrapper.get('select[aria-label="画幅比例"]').setValue('all')
+
+  // Multi-field search matches tag ('系统成长')
+  await wrapper.get('input[type="search"]').setValue('系统成长')
+  expect(wrapper.findAll('.project-overview-card')).toHaveLength(1)
+  expect(wrapper.get('.project-overview-card h2').text()).toBe('竖屏短剧无封面')
+  await wrapper.get('input[type="search"]').setValue('')
+
+  // Switch to Table View and verify persistence across remount
+  await wrapper.get('button[data-view-mode="table"]').trigger('click')
+  await flushPromises()
+  expect(localStorage.getItem('projects-view-mode')).toBe('table')
+  expect(wrapper.findAll('[data-test="projects-table-row"]')).toHaveLength(4)
+  expect(wrapper.find('.projects-library__grid').exists()).toBe(false)
+
+  wrapper.unmount()
+  wrapper = render()
+  await flushPromises()
+  expect(wrapper.findAll('[data-test="projects-table-row"]')).toHaveLength(4)
+  wrapper.unmount()
 })

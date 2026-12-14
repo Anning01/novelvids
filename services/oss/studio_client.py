@@ -166,12 +166,26 @@ async def file_chunks(path):
 
 def trusted_oss_upload(url, media_ref):
     parts = urlsplit(url)
-    return (
-        parts.scheme == "https" and parts.hostname
-        and re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname)
-        and parts.port in (443, None) and not parts.username and not parts.password and not parts.fragment
-        and parts.path == urlsplit(media_ref).path
-    )
+    ref_path = urlsplit(media_ref).path
+    if parts.username or parts.password or parts.fragment or not parts.hostname:
+        return False
+    if (
+        parts.scheme == "https"
+        and (
+            re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname)
+            or re.fullmatch(r"[a-z0-9.-]+\.r2\.cloudflarestorage\.com", parts.hostname)
+        )
+        and parts.port in (443, None)
+        and (parts.path == ref_path or parts.path.endswith(ref_path))
+    ):
+        return True
+    if (
+        parts.scheme == "http"
+        and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+        and parts.path.endswith(ref_path)
+    ):
+        return True
+    return False
 
 
 def cat_api_base_url(base_url: str) -> str:
@@ -261,7 +275,7 @@ class StudioMediaClient:
 def studio_client(team_id, *, base_url=None, api_key=None):
     if settings.DEPLOYMENT_ROLE != "studio":
         return None
-    if api_key and api_key.startswith("nv_") and base_url:
+    if api_key and api_key.startswith(("nv_", "sk-")) and base_url:
         return StudioMediaClient(base_url, api_key, team_id)
     if not base_url and not api_key and settings.STUDIO_PLATFORM_BASE_URL and settings.STUDIO_PLATFORM_API_KEY:
         return StudioMediaClient(settings.STUDIO_PLATFORM_BASE_URL, settings.STUDIO_PLATFORM_API_KEY, team_id)

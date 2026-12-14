@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { ImageIcon, ListChecks, LoaderCircle, Sparkles, X } from 'lucide-vue-next'
@@ -88,7 +89,7 @@ async function toggleTarget(key: string, event: Event) {
   await nextTick()
   input.checked = selectedTargets.value.some(target => target.key === key)
 }
-const modelOptions = computed(() => models.value.map(item => ({ value: String(item.config_id), label: item.name || item.model || tr('生图模型 {p0}', { p0: item.config_id }) })))
+const modelOptions = computed(() => models.value.map(item => toGroupedSelectOption(item, tr('生图模型 {p0}', { p0: item.config_id }))))
 const selectedModel = computed(() => models.value.find(item => String(item.config_id) === modelId.value) || null)
 const estimatedCost = computed(() => selectedTargets.value.reduce((sum, target) => {
   const asset = props.assets.find(item => item.id === target.assetId)!

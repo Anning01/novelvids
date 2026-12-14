@@ -8,6 +8,7 @@ import { appConfirm } from '@/shared/confirmDialog'
 import { downloadFile, fetchFileBlob } from '@/shared/downloadFile'
 import { tr } from '@/i18n'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { exportApi, type ChapterExport } from './api'
 
 const props = defineProps<{ chapterId?: number; videoId?: number }>()
@@ -176,7 +177,7 @@ onUnmounted(() => { alive = false; generation++; clearPreview(); clearInterval(t
     <div v-if="canWrite && exports.some(row => row.source_sha256 && !row.parent_export_id)" class="export-model">{{ tr('画质增强服务') }}
       <AppSelect
         :model-value="String(modelId)"
-        :options="[{ value: '0', label: tr('请选择增强服务') }, ...models.map(model => ({ value: String(model.id), label: model.name }))]"
+        :options="[{ value: '0', label: tr('请选择增强服务') }, ...models.map(model => toGroupedSelectOption(model))]"
         :ariaLabel="tr('画质增强服务')"
         :disabled="busy || !models.length"
         @update:model-value="modelId = Number($event)"

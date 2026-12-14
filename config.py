@@ -90,6 +90,28 @@ class Settings:
     LOGIN_RATE_LIMIT_MAX_KEYS: int = max(
         100, int(os.getenv("LOGIN_RATE_LIMIT_MAX_KEYS", "10000"))
     )
+    # 注册与验证码防刷限额（单 IP 注册频控 + 发信频控 + 全站 SMTP 每分钟熔断）
+    REGISTER_RATE_LIMIT_IP_ATTEMPTS_10M: int = max(
+        1, int(os.getenv("REGISTER_RATE_LIMIT_IP_ATTEMPTS_10M", "10"))
+    )
+    REGISTER_RATE_LIMIT_IP_HOURLY_ACCOUNTS: int = max(
+        1, int(os.getenv("REGISTER_RATE_LIMIT_IP_HOURLY_ACCOUNTS", "5"))
+    )
+    REGISTER_RATE_LIMIT_IP_DAILY_ACCOUNTS: int = max(
+        1, int(os.getenv("REGISTER_RATE_LIMIT_IP_DAILY_ACCOUNTS", "10"))
+    )
+    REGISTER_EMAIL_RESEND_COOLDOWN_SECONDS: int = max(
+        1, int(os.getenv("REGISTER_EMAIL_RESEND_COOLDOWN_SECONDS", "60"))
+    )
+    REGISTER_EMAIL_IP_SHORT_LIMIT: int = max(
+        1, int(os.getenv("REGISTER_EMAIL_IP_SHORT_LIMIT", "5"))
+    )
+    REGISTER_EMAIL_IP_HOURLY_LIMIT: int = max(
+        1, int(os.getenv("REGISTER_EMAIL_IP_HOURLY_LIMIT", "15"))
+    )
+    REGISTER_EMAIL_GLOBAL_MINUTE_LIMIT: int = max(
+        5, int(os.getenv("REGISTER_EMAIL_GLOBAL_MINUTE_LIMIT", "60"))
+    )
     MEDIA_LIBRARY_SEED_ENABLED: bool = _env_bool(
         "MEDIA_LIBRARY_SEED_ENABLED", True
     )

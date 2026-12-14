@@ -5,6 +5,7 @@ import { api, authHeaders, request } from '@/api'
 import { tr } from '@/i18n'
 import { useAuthStore } from '@/features/auth/authStore'
 import AppButton from '@/components/AppButton.vue'
+import AppSelect from '@/components/AppSelect.vue'
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -39,12 +40,18 @@ async function connect() {
     <section>
       <h1>{{ tr('连接本机 MCP') }}</h1>
       <p>{{ tr('本机创作工具将使用当前登录身份，按所选团队权限读取和同步作品。退出登录后连接失效。') }}</p>
-      <label>{{ tr('目标团队') }}
-        <select v-model="teamId" :disabled="busy || done">
-          <option :value="null" disabled>{{ tr('请选择团队') }}</option>
-          <option v-for="t in teams" :key="t.id" :value="t.id">{{ t.name }}</option>
-        </select>
-      </label>
+      <div class="team-field">
+        <span>{{ tr('目标团队') }}</span>
+        <AppSelect
+          :model-value="teamId == null ? '' : String(teamId)"
+          :options="teams.map(t => ({ value: String(t.id), label: t.name }))"
+          :placeholder="tr('请选择团队')"
+          :aria-label="tr('目标团队')"
+          menu-width="trigger"
+          :disabled="busy || done"
+          @update:model-value="teamId = Number($event)"
+        />
+      </div>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="done" role="status">{{ tr('已连接，可以返回创作工具。') }}</p>
       <AppButton v-else variant="primary" :disabled="!team || busy" :loading="busy" @click="connect">{{ tr('确认连接') }}</AppButton>
@@ -55,5 +62,6 @@ async function connect() {
 .connection { display:grid; place-items:center; min-height:100dvh; background:var(--app-canvas); color:var(--app-text); }
 section { width:min(420px,90vw); padding:24px; box-sizing:border-box; border-radius:14px; background:var(--app-surface); border:1px solid var(--app-border); }
 h1 { font-size:20px; } p { color:var(--app-text-secondary); line-height:1.65; }
-label { display:grid; gap:8px; margin:20px 0; } select { padding:8px; color:var(--app-text); background:var(--app-surface); border:1px solid var(--app-border-strong); border-radius:6px; }
+.team-field { display:grid; gap:8px; margin:20px 0; }
+.team-field > span { font-size:13px; font-weight:600; color:var(--app-text-secondary); }
 </style>

@@ -174,6 +174,6 @@ td small { display: block; margin-top: 5px; }
   .is-compact .statement-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .is-compact .statement-summary article:first-child { grid-column: 1 / -1; }
 }
-:global([data-app-theme='dark']) input { color-scheme: dark; }
+:root[data-app-theme='dark'] input { color-scheme: dark; }
 @media (max-width: 640px) { .statement-summary { grid-template-columns: 1fr; } .statement-filters { width: 100%; } .statement-filters > label, .statement-filters > label:nth-child(-n+2) { flex: 1 1 calc(50% - 12px); min-width: 0; width: auto; } }
 </style>

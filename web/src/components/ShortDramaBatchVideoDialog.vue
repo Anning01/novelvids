@@ -9,6 +9,8 @@ import { Check, Link2, ListChecks, Sparkles, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import AppScrollArea from '@/components/AppScrollArea.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppSwitch from '@/components/AppSwitch.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import type { VideoGenerationModel } from '@/types'
 import type { AutoEnhancement, VideoDefaults } from '@/types'
 import type { EnhancementModel } from '@/features/video-export/api'
@@ -66,7 +68,7 @@ const autoEnhancement = ref<AutoEnhancement | null>(null)
 const rememberDefaults = ref(true)
 const autoInvalid = computed(() => !autoEnhancementAvailable(autoEnhancement.value, props.enhancementModels || [], selectedResolution.value))
 const selectedModel = computed(() => props.models.find(model => String(model.config_id) === selectedModelId.value) || null)
-const modelOptions = computed(() => props.models.map(model => ({ value: String(model.config_id), label: model.name })))
+const modelOptions = computed(() => props.models.map(model => toGroupedSelectOption(model)))
 const resolutionOptions = computed(() => selectedModel.value?.capabilities.resolutions || [])
 const parameterScenes = computed(() => {
   if (props.parametersOnly) return props.scenes
@@ -235,7 +237,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
             <AutoEnhancementPicker class="batch-video-auto-enhancement" v-model="autoEnhancement" :models="enhancementModels || []" :duration="scenes.filter(scene => selectedIds.includes(scene.id)).reduce((sum, scene) => sum + scene.duration, 0)" :source-resolution="selectedResolution" />
           </div>
 
-          <label v-if="parametersOnly" class="batch-video-remember"><input v-model="rememberDefaults" type="checkbox" />{{ tr('保存为本项目后续章节的默认参数') }}</label>
+          <div v-if="parametersOnly" class="batch-video-remember">
+            <AppSwitch v-model="rememberDefaults" size="sm" :label="tr('保存为本项目后续章节的默认参数')" />
+          </div>
 
           <AppScrollArea v-if="!parametersOnly" class="batch-video-dialog__scroller" :aria-label="tr('可选择的分镜列表')">
             <div class="batch-video-dialog__grid">

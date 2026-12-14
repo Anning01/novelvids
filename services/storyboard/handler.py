@@ -139,9 +139,24 @@ class StoryboardTaskHandler(BaseTaskHandler):
             }
 
         except Exception as e:
+            import httpx
             end_time = time.time()
             request_duration = end_time - start_time
-            raise Exception(f"分镜生成失败 (耗时 {request_duration:.2f}s): {str(e)}") from e
+            raw_reason = str(e)
+            lowered = raw_reason.lower()
+            is_stream_drop = (
+                isinstance(e, httpx.TransportError)
+                or type(e).__name__ in {"APIConnectionError", "APITimeoutError"}
+                or any(term in lowered for term in (
+                    "upstream http/2 stream",
+                    "stream failed",
+                    "peer closed connection",
+                    "incomplete chunked read",
+                    "connection error",
+                ))
+            )
+            reason = localized_message("模型流式连接中断，本次未扣费") if is_stream_drop else raw_reason
+            raise Exception(f"分镜生成失败 (耗时 {request_duration:.2f}s): {reason}") from e
 
     async def _save_scenes(
         self,

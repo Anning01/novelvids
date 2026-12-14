@@ -3,6 +3,7 @@ import { computed, ref, toRef, watch } from 'vue'
 import { ArrowRight, Check, ChevronDown, CircleCheck, Download, History, Info, LoaderCircle, Play, Sparkles, Trash2, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import VideoThumbnail from '@/components/VideoThumbnail.vue'
 import { mediaUrl } from '@/api'
 import { tr } from '@/i18n'
@@ -72,7 +73,7 @@ const amount = computed(() => {
   const value = locked.value ? submittedQuote.value : quote.value
   return value ? money(Number(value.amount), value.currency) : '—'
 })
-const modelOptions = computed(() => models.value.map(item => ({ value: String(item.id), label: item.name })))
+const modelOptions = computed(() => models.value.map(item => toGroupedSelectOption(item)))
 function historyLabel(row: ChapterExport) {
   return row.parent_export_id ? tr('{p0} 高清版', { p0: String(row.recipe.resolution || '').toUpperCase() }) : tr('原视频')
 }

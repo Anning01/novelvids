@@ -41,15 +41,19 @@ export const catalogApi={
   apply:(key:string,novel_id:number,asset_id?:number,variant_id?:number,chapter_id?:number,canonical_name?:string)=>request<SingleResponse<{novel_id:number;asset_id?:number}>>(`${root}/${encodeURIComponent(key)}/apply`,json('POST',{novel_id,asset_id,variant_id,chapter_id,canonical_name})),
   async upload(file:File,kind:MediaKind,folderId:number,onProgress?:(n:number)=>void){
     const headers=authHeaders(), jsonHeaders={...headers,'Content-Type':'application/json'}
-    const policy=await request<SingleResponse<{direct:boolean;resource_id?:number;upload_url?:string;fields?:Record<string,string>}>>(`${root}/upload-policy`,{...json('POST',{filename:file.name,kind,folder_id:folderId}),headers:jsonHeaders})
+    const policy=await request<SingleResponse<{direct:boolean;resource_id?:number;method?:'POST'|'PUT';upload_url?:string;headers?:Record<string,string>;fields?:Record<string,string>}>>(`${root}/upload-policy`,{...json('POST',{filename:file.name,kind,folder_id:folderId}),headers:jsonHeaders})
     const form=new FormData()
-    let url=`${API_BASE}${root}/upload`, uploadHeaders=headers
+    let url=`${API_BASE}${root}/upload`, uploadHeaders:Record<string,string>=headers, method:'POST'|'PUT'='POST', body:FormData|Blob=form
     if(policy.data.direct){
-      Object.entries(policy.data.fields||{}).forEach(([key,value])=>form.append(key,value));url=policy.data.upload_url!;uploadHeaders={}
-    }else{form.append('kind',kind);form.append('folder_id',String(folderId))}
-    form.append('file',file)
+      url=policy.data.upload_url!
+      if(policy.data.method==='PUT'){
+        method='PUT';body=file;uploadHeaders=policy.data.headers||{'Content-Type':file.type||'application/octet-stream'}
+      }else{
+        Object.entries(policy.data.fields||{}).forEach(([key,value])=>form.append(key,value));form.append('file',file);uploadHeaders={}
+      }
+    }else{form.append('kind',kind);form.append('folder_id',String(folderId));form.append('file',file)}
     try{
-      const result=await uploadWithProgress(url,form,uploadHeaders,onProgress)
+      const result=await uploadWithProgress(url,body,uploadHeaders,onProgress,method)
       if(result.status<200||result.status>=300)throw new Error(tr('资源上传失败'))
       if(policy.data.direct)return (await request<SingleResponse<CatalogResource>>(`${root}/resources/${policy.data.resource_id}/finalize`,{method:'POST',headers:jsonHeaders})).data
       const payload=JSON.parse(result.text) as SingleResponse<CatalogResource>

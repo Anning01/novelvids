@@ -8,6 +8,7 @@
 from utils.messages import localized_message
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi.responses import PlainTextResponse
 
 from auth.deps import AuthContext, get_auth_context, get_current_user, require_roles, require_super_admin
 from auth.models import Team, TeamMember, User
@@ -25,6 +26,7 @@ from schemas.team import (
     MemberPaginationResponse,
     MemberPatchIn,
     MemberResetPasswordIn,
+    OrderPaginationResponse,
     RechargeCreateIn,
     RechargeOrderAdminOut,
     RechargeOrderDetailOut,
@@ -33,6 +35,7 @@ from schemas.team import (
     TeamBalanceOut,
     TeamCreateIn,
     TeamOut,
+    TeamPaginationResponse,
     TeamPatchIn,
 )
 from utils.page import get_list_params
@@ -128,6 +131,7 @@ async def create_recharge_order(
         user_id=ctx.user.id,
         amount=payload.amount,
         note=payload.note,
+        payment_method=payload.payment_method,
     )
     return ResponseSchema(data=order)
 
@@ -212,15 +216,30 @@ async def wechat_pay_recharge_notify(request: Request):
     return await team_controller.handle_wechat_notify(body, headers=request.headers)
 
 
+@router.post(
+    "/balance/recharge/alipay/notify",
+    summary="支付宝异步结果通知回调",
+    response_class=PlainTextResponse,
+)
+async def alipay_recharge_notify(request: Request):
+    form = await request.form()
+    result = await team_controller.handle_alipay_notify({k: str(v) for k, v in form.items()})
+    return PlainTextResponse(result)
+
+
 @router.get(
     "/orders",
     summary="查询充值订单列表（超管查看全部用户充值，普通用户查看本人充值）",
-    response_model=ResponseSchema[PaginationResponse[RechargeOrderAdminOut]],
+    response_model=ResponseSchema[OrderPaginationResponse],
 )
 async def list_recharge_orders(
     background_tasks: BackgroundTasks,
     status: str | None = Query(None, description="订单状态筛选：pending/paid/expired/closed/failed"),
     search: str | None = Query(None, description="搜索关键词：订单号/微信流水号/团队/用户/备注"),
+    start_date: str | None = Query(None, description="创建开始日期 YYYY-MM-DD"),
+    end_date: str | None = Query(None, description="创建结束日期 YYYY-MM-DD"),
+    sort_by: str | None = Query(None, description="排序字段"),
+    sort_order: str | None = Query(None, description="asc 或 desc"),
     params=Depends(get_list_params),
     ctx: AuthContext = Depends(get_auth_context),
 ):
@@ -236,6 +255,10 @@ async def list_recharge_orders(
         is_super_admin=ctx.is_super_admin,
         status=status,
         search=search,
+        start_date=start_date,
+        end_date=end_date,
+        sort_by=sort_by,
+        sort_order=sort_order,
         page=params.page,
         page_size=params.page_size,
     )
@@ -359,11 +382,27 @@ async def join_invite(
 async def list_members(
     ctx: AuthContext = _ADMIN,
     team_id: int | None = Query(default=None, ge=1),
+    search: str | None = Query(default=None, max_length=100),
+    role: str | None = Query(default=None),
+    status: int | None = Query(default=None),
+    start_date: str | None = Query(default=None, description="加入开始日期 YYYY-MM-DD"),
+    end_date: str | None = Query(default=None, description="加入结束日期 YYYY-MM-DD"),
+    sort_by: str | None = Query(default=None, description="排序字段"),
+    sort_order: str | None = Query(default=None, description="asc 或 desc"),
     params=Depends(get_list_params),
 ):
     return ResponseSchema(
         data=await team_controller.members(
-            _team_id_or_own(ctx, team_id), params.page, params.page_size
+            _team_id_or_own(ctx, team_id),
+            params.page,
+            params.page_size,
+            search=search,
+            role=role,
+            status=status,
+            start_date=start_date,
+            end_date=end_date,
+            sort_by=sort_by,
+            sort_order=sort_order,
         )
     )
 
@@ -438,14 +477,29 @@ async def remove_member(
 @router.get(
     "/teams",
     summary="团队列表（仅超级管理员）",
-    response_model=ResponseSchema[PaginationResponse[TeamOut]],
+    response_model=ResponseSchema[TeamPaginationResponse],
 )
 async def list_teams(
     _: AuthContext = _SUPER,
+    search: str | None = Query(default=None, max_length=100),
+    status: int | None = Query(default=None, description="0 停用 / 1 正常 / 2 已归档 / -1 全部含归档"),
+    start_date: str | None = Query(default=None, description="创建开始日期 YYYY-MM-DD"),
+    end_date: str | None = Query(default=None, description="创建结束日期 YYYY-MM-DD"),
+    sort_by: str | None = Query(default=None, description="排序字段"),
+    sort_order: str | None = Query(default=None, description="asc 或 desc"),
     params=Depends(get_list_params),
 ):
     return ResponseSchema(
-        data=await team_controller.teams(params.page, params.page_size)
+        data=await team_controller.teams(
+            params.page,
+            params.page_size,
+            search=search,
+            status=status,
+            start_date=start_date,
+            end_date=end_date,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
     )
 
 
@@ -488,7 +542,12 @@ async def patch_team(
 ):
     return ResponseSchema(
         data=await team_controller.update_team(
-            team_id, payload.name, payload.status, payload.member_limit
+            team_id,
+            payload.name,
+            payload.status,
+            payload.member_limit,
+            update_member_limit="member_limit" in payload.model_fields_set,
+            owner_user_id=payload.owner_user_id,
         )
     )
 

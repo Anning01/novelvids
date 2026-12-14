@@ -146,9 +146,16 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
         validate_voice_design_pricing(voice_config.pricing)
     except ValueError:
         raise HTTPException(409, msg("请先配置音色设计模型、密钥和价格")) from None
-    text_config = await ai_model_config_controller.get_active_with_legacy_fallback(
-        AiTaskTypeEnum.project_analysis.value, AiTaskTypeEnum.extraction.value, team_id=project.team_id,
-    )
+    try:
+        text_config = await ai_model_config_controller.get_active_with_legacy_fallback(
+            AiTaskTypeEnum.project_analysis.value, AiTaskTypeEnum.extraction.value, team_id=project.team_id,
+        )
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        text_config = await ai_model_config_controller.get_active(
+            AiTaskTypeEnum.creation_agent.value, team_id=project.team_id,
+        )
     language = await general_config_controller.get_prompt_language()
     user_id = ctx.user.id if ctx.user else None
     facts = target.facts(project)

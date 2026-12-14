@@ -35,6 +35,7 @@ import {
   WandSparkles,
 } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AssetCreateDialog from '@/components/AssetCreateDialog.vue'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import ChapterDetailDrawer from '@/components/ChapterDetailDrawer.vue'
@@ -390,15 +391,17 @@ const fallbackVideoModel = computed(() => {
 })
 const videoModelOptions = computed(() => [
   ...(!selectedVideoModel.value ? [{ value: '', label: tr('未选择视频模型') }] : []),
-  ...videoModels.value.map(item => ({ value: String(item.config_id), label: item.name })),
+  ...videoModels.value.map(item => toGroupedSelectOption(item)),
 ])
-const videoModelSelectWidth = computed(() => Math.min(420, Math.max(
-  220,
-  ...videoModelOptions.value.map(option => Math.ceil(Array.from(option.label).reduce(
+const videoModelSelectWidth = computed(() => {
+  const current = videoModelOptions.value.find(option => option.value === selectedVideoModel.value) ?? videoModelOptions.value[0]
+  if (!current) return 210
+  const estimated = Math.ceil(Array.from(current.label).reduce(
     (width, character) => width + (/^[\x00-\x7F]$/.test(character) ? 7.2 : 13),
     42,
-  ))),
-)))
+  ))
+  return Math.min(248, Math.max(180, estimated))
+})
 const selectedVideoModelConfig = computed(() => videoModels.value.find(item => String(item.config_id) === selectedVideoModel.value) || null)
 const selectedVideoModelInput = computed({
   get: () => selectedVideoModel.value,
@@ -2864,7 +2867,7 @@ onBeforeUnmount(() => {
                 />
                 <footer>
                   <div>
-                    <AppSelect v-model="selectedVideoModelInput" class="video-model-select" density="compact" :ariaLabel="tr('视频模型')" :options="videoModelOptions" :menu-width="videoModelSelectWidth" :style="{ width: `${videoModelSelectWidth}px`, minWidth: `${videoModelSelectWidth}px` }" />
+                    <AppSelect v-model="selectedVideoModelInput" class="video-model-select" density="compact" :ariaLabel="tr('视频模型')" :options="videoModelOptions" :style="{ width: `${videoModelSelectWidth}px`, minWidth: `${videoModelSelectWidth}px` }" />
                     <SceneVideoParameterPicker
                       :model="selectedVideoModelConfig"
                       :mode="draftFor(scene).videoGenerationMode"

@@ -25,16 +25,20 @@ export const libraryApi = {
     // Pin both folder and team for the entire upload, including OSS finalization.
     const headers = authHeaders()
     const jsonHeaders = { ...headers, 'Content-Type': 'application/json' }
-    const policy = await request<SingleResponse<{ direct: boolean; resource_id?: number; upload_url?: string; fields?: Record<string, string> }>>(`${root}/upload-policy?source=${source}`, {
+    const policy = await request<SingleResponse<{ direct: boolean; resource_id?: number; method?: 'POST' | 'PUT'; upload_url?: string; headers?: Record<string, string>; fields?: Record<string, string> }>>(`${root}/upload-policy?source=${source}`, {
       ...json('POST', { filename: file.name, folder_id: folderId }), headers: jsonHeaders,
     })
     onProgress?.(0)
     const form = new FormData()
     if (policy.data.direct) {
-      Object.entries(policy.data.fields ?? {}).forEach(([key, value]) => form.append(key, value))
-      form.append('file', file)
+      const isPut = policy.data.method === 'PUT'
+      if (!isPut) {
+        Object.entries(policy.data.fields ?? {}).forEach(([key, value]) => form.append(key, value))
+        form.append('file', file)
+      }
+      const directHeaders = isPut ? (policy.data.headers ?? { 'Content-Type': file.type || 'application/octet-stream' }) : {}
       try {
-        const result = await uploadWithProgress(policy.data.upload_url!, form, {}, onProgress)
+        const result = await uploadWithProgress(policy.data.upload_url!, isPut ? file : form, directHeaders, onProgress, isPut ? 'PUT' : 'POST')
         if (result.status < 200 || result.status >= 300) throw new Error('直传失败，请重试')
         onProgress?.(100)
         const response = await request<SingleResponse<VideoResource>>(`${root}/resources/${policy.data.resource_id}/finalize`, { method: 'POST', headers: jsonHeaders })

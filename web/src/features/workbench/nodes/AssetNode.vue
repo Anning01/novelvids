@@ -45,6 +45,7 @@ import { registerWorkbenchNodeRun } from '../run/nodeRunRegistry'
 import { promptEditorFromData, workbenchPromptEditorKey } from '../prompt/promptEditor'
 import { containedAspectRatioSize, mediaAspectRatioCss } from '../graph/mediaAspectRatio'
 import { useWorkbenchStore } from '../store/workbenchStore'
+import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 
 const props = defineProps<NodeProps>()
 const store = useWorkbenchStore()
@@ -58,7 +59,7 @@ const description = ref('')
 const prompt = ref('')
 const config = ref<AssetWorkbenchConfig>(normalizeAssetConfig(asset.value, projectDefaults.value))
 const imageModels = computed(() => (props.data.imageModelOptions as ImageGenerationModel[] | undefined) || [])
-const imageModelOptions = computed(() => imageModels.value.map(model => ({ value: model.config_id, label: model.name || model.model })))
+const imageModelOptions = computed(() => imageModels.value.map(model => toGroupedWorkbenchOption(model)))
 const selectedImageModel = computed(() => imageModels.value.find(model => model.config_id === config.value.modelConfigId) ?? imageModels.value[0] ?? null)
 const saving = ref(false)
 const changingMainImage = ref(false)

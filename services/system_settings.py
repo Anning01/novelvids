@@ -1,0 +1,1238 @@
+"""系统设置与邮件模板、SMTP 发信、S3/OSS 存储连通性核验服务。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from datetime import datetime, timezone
+from email.header import Header
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr
+import hashlib
+import hmac
+import html
+from pathlib import Path
+import re
+import secrets
+import smtplib
+import ssl
+import time
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from fastapi import HTTPException
+from tortoise import Tortoise
+
+from config import settings
+from models.config import GeneralConfig
+from models.system_setting import SystemSetting
+
+SYSTEM_CONFIG_ROW_KEY = "global_config"
+EMAIL_TEMPLATES_ROW_KEY = "email_templates"
+
+SECRET_FIELDS: tuple[str, ...] = (
+    "wechat_app_secret",
+    "wechat_mp_token",
+    "wechat_mp_aes_key",
+    "linuxdo_client_secret",
+    "github_client_secret",
+    "google_client_secret",
+    "smtp_password",
+    "wxpay_api_v3_key",
+    "wxpay_private_key",
+    "wxpay_public_key",
+    "alipay_private_key",
+    "alipay_public_key",
+    "oss_access_key_secret",
+    "s3_secret_access_key",
+)
+
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}\}")
+_MAX_OTP_ENTRIES = 10000
+_MAX_OTP_FAILURES = 5
+_EMAIL_CODES: OrderedDict[str, tuple[str, float, int]] = OrderedDict()
+_PASSWORD_RESET_CODES: OrderedDict[str, tuple[str, float, int]] = OrderedDict()
+_LOW_BALANCE_NOTIFIED_AT: dict[int, float] = {}
+_TABLE_READY = False
+
+
+def _store_otp_code(store: OrderedDict[str, tuple[str, float, int]], addr: str, code: str, expires_at: float) -> None:
+    now = time.time()
+    for k, entry in list(store.items()):
+        exp = entry[1]
+        if exp <= now:
+            store.pop(k, None)
+    store[addr] = (code, expires_at, 0)
+    store.move_to_end(addr)
+    while len(store) > _MAX_OTP_ENTRIES:
+        store.popitem(last=False)
+
+
+def _verify_otp_code(store: OrderedDict[str, tuple[str, float, int]], email: str, code: str) -> bool:
+    """恒定时间校验验证码：连续输错 5 次立即作废该验证码，防止分布式 6 位数字暴力穷举。"""
+    addr = (email or "").strip().lower()
+    given = (code or "").strip()
+    if not addr or not given:
+        return False
+    now = time.time()
+    for k, entry in list(store.items()):
+        if entry[1] <= now:
+            store.pop(k, None)
+    raw_entry = store.get(addr)
+    if not raw_entry:
+        return False
+    # 兼容测试中直接写入的二元组 (code, exp)
+    if len(raw_entry) == 2:
+        expected, exp = raw_entry[0], raw_entry[1]
+        fails = 0
+    else:
+        expected, exp, fails = raw_entry
+    if now > exp:
+        store.pop(addr, None)
+        return False
+    if not hmac.compare_digest(str(expected), given):
+        next_fails = int(fails) + 1
+        if next_fails >= _MAX_OTP_FAILURES:
+            store.pop(addr, None)
+        else:
+            store[addr] = (expected, exp, next_fails)
+        return False
+    store.pop(addr, None)
+    return True
+
+
+def _email_html_card(accent: str, title: str, inner_html: str) -> str:
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body {{ margin: 0; padding: 24px; background: #f4f4f5; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color: #18181b; }}
+    .container {{ max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 8px 30px rgba(15, 23, 42, 0.08); }}
+    .header {{ background: {accent}; color: #ffffff; padding: 26px 32px; }}
+    .header h1 {{ margin: 0; font-size: 22px; line-height: 1.3; }}
+    .content {{ padding: 30px 32px; font-size: 15px; line-height: 1.75; color: #27272a; }}
+    .code-box {{ margin: 18px 0; padding: 16px 20px; border-radius: 12px; background: #f4f4ff; color: {accent}; font-size: 30px; font-weight: 700; letter-spacing: 8px; text-align: center; }}
+    .button {{ display: inline-block; margin-top: 12px; padding: 11px 20px; border-radius: 9px; background: {accent}; color: #ffffff; text-decoration: none; font-weight: 600; }}
+    .muted {{ color: #71717a; font-size: 13px; }}
+    .footer {{ padding: 16px 32px; background: #fafafa; border-top: 1px solid #f1f1f4; color: #a1a1aa; font-size: 12px; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header"><h1>{title}</h1></div>
+    <div class="content">
+{inner_html}
+    </div>
+    <div class="footer">此邮件由 {{{{site_name}}}} 系统自动发送，请勿直接回复。如有疑问请联系 {{{{contact_info}}}}。</div>
+  </div>
+</body>
+</html>"""
+
+
+OFFICIAL_EMAIL_TEMPLATES: dict[str, dict[str, Any]] = {
+    "verify_code": {
+        "event": "verify_code",
+        "title": "注册 / 登录邮箱验证码",
+        "category": "认证安全",
+        "description": "用户通过邮箱注册账号、绑定邮箱或验证码登录时发送。",
+        "subject": "【{{site_name}}】您的邮箱验证码：{{verification_code}}",
+        "placeholders": ["site_name", "recipient_name", "verification_code", "expires_in_minutes", "contact_info"],
+        "sample": {
+            "recipient_name": "创作者",
+            "verification_code": "682941",
+            "expires_in_minutes": "10",
+        },
+        "html": _email_html_card(
+            "#5b5cf6",
+            "邮箱安全验证",
+            """      <p>{{recipient_name}}，您好：</p>
+      <p>您正在 <strong>{{site_name}}</strong> 进行邮箱身份验证，本次验证码为：</p>
+      <div class="code-box">{{verification_code}}</div>
+      <p>验证码将在 <strong>{{expires_in_minutes}} 分钟</strong>后失效，请勿向他人泄露。</p>
+      <p class="muted">如非您本人操作，请直接忽略此邮件。</p>""",
+        ),
+    },
+    "password_reset": {
+        "event": "password_reset",
+        "title": "密码重置邮件",
+        "category": "认证安全",
+        "description": "用户发起忘记密码时发送重置链接或校验码。",
+        "subject": "【{{site_name}}】重置您的账号密码",
+        "placeholders": ["site_name", "recipient_name", "reset_url", "verification_code", "expires_in_minutes", "contact_info"],
+        "sample": {
+            "recipient_name": "安宁",
+            "reset_url": "http://localhost:3000/#/login?mode=reset&code=839204",
+            "verification_code": "839204",
+            "expires_in_minutes": "15",
+        },
+        "html": _email_html_card(
+            "#7c3aed",
+            "重置账号密码",
+            """      <p>{{recipient_name}}，您好：</p>
+      <p>我们收到了您重置 <strong>{{site_name}}</strong> 登录密码的请求，校验码为 <strong>{{verification_code}}</strong>，您也可以点击下方按钮完成重置：</p>
+      <p><a class="button" href="{{reset_url}}">立即重置密码</a></p>
+      <p class="muted">该链接将在 {{expires_in_minutes}} 分钟后失效；若非本人操作，您的原密码仍然安全。</p>""",
+        ),
+    },
+    "recharge_success": {
+        "event": "recharge_success",
+        "title": "账户充值到账通知",
+        "category": "账单计费",
+        "description": "微信支付或支付宝充值订单支付成功后自动发送。",
+        "subject": "【{{site_name}}】充值到账通知（¥{{amount}}）",
+        "placeholders": ["site_name", "recipient_name", "amount", "balance", "order_no", "paid_at", "contact_info"],
+        "sample": {
+            "recipient_name": "猫影工作室",
+            "amount": "100.00",
+            "balance": "887.02",
+            "order_no": "NV20261213151001",
+            "paid_at": "2026-12-13 15:10:00",
+        },
+        "html": _email_html_card(
+            "#059669",
+            "充值已到账",
+            """      <p>{{recipient_name}}，您好：</p>
+      <p>您在 <strong>{{site_name}}</strong> 的充值订单已完成入账：</p>
+      <ul>
+        <li>充值金额：<strong>¥{{amount}}</strong></li>
+        <li>当前团队可用余额：<strong>¥{{balance}}</strong></li>
+        <li>订单编号：<code>{{order_no}}</code></li>
+        <li>到账时间：{{paid_at}}</li>
+      </ul>""",
+        ),
+    },
+    "balance_low": {
+        "event": "balance_low",
+        "title": "团队余额不足预警",
+        "category": "账单计费",
+        "description": "团队余额低于预设阈值时提醒管理员及时充值，避免批量生成中断。",
+        "subject": "【{{site_name}}】团队可用余额不足提醒（剩余 ¥{{balance}}）",
+        "placeholders": ["site_name", "recipient_name", "team_name", "balance", "recharge_url", "contact_info"],
+        "sample": {
+            "recipient_name": "团队管理员",
+            "team_name": "主创团队",
+            "balance": "9.50",
+            "recharge_url": "http://localhost:3000/#/orders",
+        },
+        "html": _email_html_card(
+            "#d97706",
+            "团队余额预警",
+            """      <p>{{recipient_name}}，您好：</p>
+      <p>您的团队「<strong>{{team_name}}</strong>」当前可用余额为 <strong>¥{{balance}}</strong>，为避免批量分镜生图与异步视频任务中断，建议及时充值。</p>
+      <p><a class="button" href="{{recharge_url}}">前往工作台充值</a></p>""",
+        ),
+    },
+}
+
+
+def default_login_agreements() -> list[dict[str, str]]:
+    return [
+        {
+            "id": "terms",
+            "title": "用户服务协议",
+            "content_md": (
+                "# 用户服务协议\n\n"
+                "欢迎使用猫影短剧创作工作台。使用本平台提供的剧本拆解、角色设定、AI 生图、异步视频、画质增强与语音合成服务前，请仔细阅读本协议。\n\n"
+                "1. **合规创作**：用户不得利用平台生成违法违规、侵害他人肖像权/著作权或违反公序良俗的内容。\n"
+                "2. **计费与结算**：各项 AI 能力按页面公示的单价（按 Token、按张、按秒或按条）实时扣减团队余额；已提交上游并成功产出的任务不支持无理由退费。\n"
+                "3. **知识产权与资产安全**：您上传的原著剧本与生成的项目成片归您及所属团队所有，平台仅在提供服务所必需的范围内存储与处理。"
+            ),
+        },
+        {
+            "id": "privacy",
+            "title": "隐私政策",
+            "content_md": (
+                "# 隐私政策\n\n"
+                "我们高度重视您的个人信息与创作资产安全：\n\n"
+                "1. **收集范围**：仅收集账号注册所需的用户名、邮箱/第三方授权标识、订单流水及必要的创作任务日志。\n"
+                "2. **素材与存储**：上传的参考图片、参考视频与生成成片存储在受控存储桶中，临时参考素材按生命周期自动清理。\n"
+                "3. **数据隔离**：多团队 SaaS 模式下，各团队项目资产、账单与自定义模型配置严格隔离。"
+            ),
+        },
+        {
+            "id": "usage-policy",
+            "title": "AI 生成内容使用规范",
+            "content_md": (
+                "# AI 生成内容使用规范\n\n"
+                "1. 禁止上传未经本人授权的真人人脸、声音用于数字人或音色克隆。\n"
+                "2. 对外发布 AI 辅助生成的短剧与视频作品时，请遵守国家关于人工智能生成合成内容标识的相关规定。"
+            ),
+        },
+    ]
+
+
+def _read_key_or_path(inline_val: str, path_val: str) -> str:
+    cleaned = (inline_val or "").strip()
+    if cleaned:
+        return cleaned
+    cleaned_path = (path_val or "").strip()
+    if cleaned_path:
+        try:
+            key_path = Path(cleaned_path)
+            if key_path.is_file():
+                return key_path.read_text(encoding="utf-8").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def default_system_settings() -> dict[str, Any]:
+    return {
+        # 1. 通用与品牌设置
+        "site_name": settings.APP_NAME or "猫影短剧",
+        "site_short_name": "猫影",
+        "site_subtitle": "NOVEL STUDIO",
+        "page_title": "猫影短剧 | AI 短剧创作工作台",
+        "site_url": "http://localhost:3000",
+        "api_endpoint": "http://localhost:9000",
+        "site_logo": "",
+        "prompt_language": "zh",
+        "contact_info": "客服 QQ：864399407",
+        "doc_url": "",
+        "icp_beian": "",
+
+        # 2. 登录条款与隐私协议
+        "login_agreement_enabled": False,
+        "login_agreement_mode": "checkbox",  # "checkbox" | "modal"
+        "login_agreement_updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "login_agreements": default_login_agreements(),
+
+        # 3. 注册与第三方登录配置
+        "registration_enabled": bool(settings.PASSWORD_SIGNUP_ENABLED),
+        "email_verify_enabled": False,
+        "password_reset_enabled": False,
+        "email_suffix_whitelist": [],
+        "default_team_balance": 0.0,
+
+        # 微信登录（服务号扫码 / 开放平台扫码）
+        "wechat_login_enabled": False,
+        "wechat_login_mode": "mp",  # "mp" (公众号扫码关注) | "open" (开放平台PC网站扫码)
+        "wechat_app_id": "",
+        "wechat_app_secret": "",
+        "wechat_mp_token": "",
+        "wechat_mp_aes_key": "",
+        "wechat_redirect_url": "",
+
+        # 第三方 OAuth 登录 (LinuxDo / GitHub / Google)
+        "linuxdo_oauth_enabled": False,
+        "linuxdo_client_id": "",
+        "linuxdo_client_secret": "",
+        "linuxdo_redirect_url": "",
+
+        "github_oauth_enabled": False,
+        "github_client_id": "",
+        "github_client_secret": "",
+        "github_redirect_url": "",
+
+        "google_oauth_enabled": False,
+        "google_client_id": "",
+        "google_client_secret": "",
+        "google_redirect_url": "",
+
+        # 4. 邮件服务配置 (SMTP)
+        "smtp_host": "",
+        "smtp_port": 465,
+        "smtp_encryption": "ssl",  # "ssl" | "starttls" | "none"
+        "smtp_username": "",
+        "smtp_password": "",
+        "smtp_from_name": "猫影短剧",
+        "smtp_from_email": "",
+
+        # 5. 支付配置 (微信支付 + 支付宝支付)
+        "payment_enabled": bool(getattr(settings, "WECHAT_PAY_MCH_ID", "") or getattr(settings, "WECHAT_PAY_MOCK", False)),
+        "payment_min_amount": 1.0,
+        "payment_max_amount": 50000.0,
+        "payment_quick_amounts": [10, 50, 100, 300, 500, 1000],
+        "payment_order_timeout_minutes": 15,
+
+        "wxpay_enabled": bool(getattr(settings, "WECHAT_PAY_MCH_ID", "") or getattr(settings, "WECHAT_PAY_MOCK", False)),
+        "wxpay_mode": "native",  # "native" | "jsapi"
+        "wxpay_app_id": getattr(settings, "WECHAT_PAY_APP_ID", "") or "",
+        "wxpay_mch_id": getattr(settings, "WECHAT_PAY_MCH_ID", "") or "",
+        "wxpay_api_v3_key": getattr(settings, "WECHAT_PAY_API_V3_KEY", "") or "",
+        "wxpay_serial_no": getattr(settings, "WECHAT_PAY_SERIAL_NO", "") or "",
+        "wxpay_private_key": _read_key_or_path(
+            getattr(settings, "WECHAT_PAY_PRIVATE_KEY", ""),
+            getattr(settings, "WECHAT_PAY_PRIVATE_KEY_PATH", ""),
+        ),
+        "wxpay_public_key": _read_key_or_path(
+            getattr(settings, "WECHAT_PAY_PUBLIC_KEY", ""),
+            getattr(settings, "WECHAT_PAY_PUBLIC_KEY_PATH", ""),
+        ),
+        "wxpay_public_key_id": getattr(settings, "WECHAT_PAY_PUBLIC_KEY_ID", "") or "",
+        "wxpay_notify_url": getattr(settings, "WECHAT_PAY_NOTIFY_URL", "") or "",
+
+        "alipay_enabled": False,
+        "alipay_mode": "precreate",  # "precreate" (当面付扫码) | "page" (电脑网站收银台)
+        "alipay_app_id": "",
+        "alipay_private_key": "",
+        "alipay_public_key": "",
+        "alipay_gateway": "https://openapi.alipay.com/gateway.do",
+        "alipay_notify_url": "",
+        "alipay_return_url": "",
+
+        # 6. 对象存储配置 (本地 / 阿里云 OSS / S3 & Cloudflare R2 / 混合存储)
+        "storage_driver": "aliyun_oss" if (getattr(settings, "OSS_PROVIDER", "") == "aliyun" and getattr(settings, "OSS_BUCKET", "")) else "local",
+        "oss_endpoint": getattr(settings, "OSS_ENDPOINT", "") or "https://oss-cn-guangzhou.aliyuncs.com",
+        "oss_bucket": getattr(settings, "OSS_BUCKET", "") or "",
+        "oss_region": "cn-guangzhou",
+        "oss_access_key_id": getattr(settings, "OSS_ACCESS_KEY_ID", "") or "",
+        "oss_access_key_secret": getattr(settings, "OSS_ACCESS_KEY_SECRET", "") or "",
+        "oss_public_base_url": getattr(settings, "OSS_PUBLIC_BASE_URL", "") or getattr(settings, "OSS_DOMAIN", "") or "",
+        "oss_prefix": "media/",
+        "oss_temp_expire_days": 2,
+
+        "s3_endpoint": "",
+        "s3_region": "auto",
+        "s3_bucket": "",
+        "s3_access_key_id": "",
+        "s3_secret_access_key": "",
+        "s3_public_base_url": "",
+        "s3_prefix": "outputs/",
+        "s3_force_path_style": False,
+        "hybrid_large_threshold_mb": 10,
+
+        # 7. 版本与更新配置
+        "release_banner_enabled": True,
+    }
+
+
+async def ensure_system_settings_table() -> None:
+    global _TABLE_READY
+    if _TABLE_READY:
+        return
+    try:
+        conn = Tortoise.get_connection("default")
+    except Exception:
+        return
+    await conn.execute_script(
+        """
+        CREATE TABLE IF NOT EXISTS system_settings (
+            key VARCHAR(128) NOT NULL PRIMARY KEY,
+            value JSON NOT NULL,
+            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        """
+    )
+    _TABLE_READY = True
+
+
+async def load_raw_system_settings() -> dict[str, Any]:
+    await ensure_system_settings_table()
+    base = default_system_settings()
+    try:
+        row = await SystemSetting.get_or_none(key=SYSTEM_CONFIG_ROW_KEY)
+        general = await GeneralConfig.get_or_none(id=1)
+    except Exception:
+        return base
+    if row and isinstance(row.value, dict):
+        for k, v in row.value.items():
+            if k in base and v is not None:
+                base[k] = v
+    if general and general.prompt_language in ("zh", "en"):
+        base["prompt_language"] = general.prompt_language
+    return base
+
+
+async def get_admin_system_settings() -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    out: dict[str, Any] = {}
+    for k, v in raw.items():
+        if k in SECRET_FIELDS:
+            out[k] = ""
+            out[f"{k}_configured"] = bool(str(v or "").strip())
+        else:
+            out[k] = v
+    return out
+
+
+async def reveal_system_secret(field: str) -> dict[str, str]:
+    key = (field or "").strip()
+    if key not in SECRET_FIELDS:
+        raise HTTPException(400, "不支持查看该字段")
+    raw = await load_raw_system_settings()
+    return {
+        "field": key,
+        "value": str(raw.get(key) or ""),
+    }
+
+
+async def get_public_system_settings() -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    agreements = raw.get("login_agreements")
+    if not isinstance(agreements, list) or not agreements:
+        agreements = default_login_agreements()
+    public_agreements = [
+        {"id": str(item.get("id") or "terms"), "title": str(item.get("title") or "服务协议")}
+        for item in agreements
+        if isinstance(item, dict) and str(item.get("title") or "").strip()
+    ]
+    enabled_payment_methods: list[str] = []
+    if raw.get("payment_enabled"):
+        if raw.get("wxpay_enabled"):
+            enabled_payment_methods.append("wxpay")
+        if raw.get("alipay_enabled"):
+            enabled_payment_methods.append("alipay")
+
+    return {
+        "site_name": str(raw.get("site_name") or "猫影短剧"),
+        "site_short_name": str(raw.get("site_short_name") or "猫影"),
+        "site_subtitle": str(raw.get("site_subtitle") or "NOVEL STUDIO"),
+        "page_title": str(raw.get("page_title") or "猫影短剧 | AI 短剧创作工作台"),
+        "site_url": str(raw.get("site_url") or ""),
+        "api_endpoint": str(raw.get("api_endpoint") or ""),
+        "site_logo": str(raw.get("site_logo") or ""),
+        "prompt_language": str(raw.get("prompt_language") or "zh"),
+        "contact_info": str(raw.get("contact_info") or ""),
+        "doc_url": str(raw.get("doc_url") or ""),
+        "icp_beian": str(raw.get("icp_beian") or ""),
+        "login_agreement_enabled": bool(raw.get("login_agreement_enabled")),
+        "login_agreement_mode": str(raw.get("login_agreement_mode") or "checkbox"),
+        "login_agreement_updated_at": str(raw.get("login_agreement_updated_at") or ""),
+        "login_agreements": public_agreements,
+        "registration_enabled": bool(raw.get("registration_enabled")),
+        "email_verify_enabled": bool(raw.get("email_verify_enabled")),
+        "password_reset_enabled": bool(raw.get("password_reset_enabled")),
+        "oauth_providers": {
+            "wechat": bool(raw.get("wechat_login_enabled")),
+            "wechat_mode": str(raw.get("wechat_login_mode") or "mp"),
+            "linuxdo": bool(raw.get("linuxdo_oauth_enabled") and raw.get("linuxdo_client_id")),
+            "github": bool(raw.get("github_oauth_enabled") and raw.get("github_client_id")),
+            "google": bool(raw.get("google_oauth_enabled") and raw.get("google_client_id")),
+        },
+        "payment_enabled": bool(raw.get("payment_enabled")),
+        "payment_methods": enabled_payment_methods,
+        "payment_min_amount": float(raw.get("payment_min_amount") or 1.0),
+        "payment_max_amount": float(raw.get("payment_max_amount") or 50000.0),
+        "payment_quick_amounts": raw.get("payment_quick_amounts") or [10, 50, 100, 300, 500, 1000],
+        "release_banner_enabled": bool(raw.get("release_banner_enabled", True)),
+    }
+
+
+def _validate_settings_payload(merged: dict[str, Any]) -> None:
+    logo = str(merged.get("site_logo") or "")
+    if len(logo) > 700_000:
+        raise HTTPException(400, "站点 Logo 体积不能超过 500KB")
+    s3_pub = str(merged.get("s3_public_base_url") or "").strip().lower()
+    if merged.get("storage_driver") in ("s3", "hybrid") and ".r2.dev" in s3_pub:
+        raise HTTPException(400, "R2 默认 *.r2.dev 测试域名在国内无法直连，请绑定自定义 CDN 子域名")
+    port = int(merged.get("smtp_port") or 465)
+    if port < 1 or port > 65535:
+        raise HTTPException(400, "SMTP 端口必须在 1 ~ 65535 之间")
+    min_amt = float(merged.get("payment_min_amount") or 1)
+    max_amt = float(merged.get("payment_max_amount") or 50000)
+    if min_amt <= 0 or max_amt < min_amt:
+        raise HTTPException(400, "单笔最高充值金额必须大于或等于最低充值金额")
+
+
+async def update_system_settings(patch: dict[str, Any], clear_secrets: list[str] | None = None) -> dict[str, Any]:
+    await ensure_system_settings_table()
+    current = await load_raw_system_settings()
+    defaults = default_system_settings()
+    clear_set = set(clear_secrets or [])
+
+    for key, val in patch.items():
+        if key not in defaults:
+            continue
+        if key in SECRET_FIELDS:
+            if key in clear_set:
+                current[key] = ""
+            elif isinstance(val, str) and val.strip():
+                current[key] = val.strip()
+            # Empty string leaves existing secret intact
+            continue
+        if key == "login_agreements" and isinstance(val, list):
+            cleaned_docs = []
+            for doc in val:
+                if not isinstance(doc, dict):
+                    continue
+                slug = re.sub(r"[^a-z0-9_-]+", "-", str(doc.get("id") or "").strip().lower()).strip("-") or "terms"
+                title = str(doc.get("title") or "").strip()[:80]
+                content_md = str(doc.get("content_md") or "").strip()[:60000]
+                if title:
+                    cleaned_docs.append({"id": slug, "title": title, "content_md": content_md})
+            if cleaned_docs:
+                current[key] = cleaned_docs
+            continue
+        if key == "email_suffix_whitelist" and isinstance(val, list):
+            current[key] = [str(item).strip().lower() for item in val if str(item).strip()]
+            continue
+        if key == "payment_quick_amounts" and isinstance(val, list):
+            amounts = sorted({round(float(x), 2) for x in val if isinstance(x, (int, float)) and float(x) > 0})
+            if amounts:
+                current[key] = amounts
+            continue
+        current[key] = val
+
+    for sec_key in clear_set:
+        if sec_key in SECRET_FIELDS:
+            current[sec_key] = ""
+
+    _validate_settings_payload(current)
+
+    await SystemSetting.update_or_create(
+        key=SYSTEM_CONFIG_ROW_KEY,
+        defaults={"value": current},
+    )
+
+    lang = str(current.get("prompt_language") or "zh")
+    if lang in ("zh", "en"):
+        general, _ = await GeneralConfig.get_or_create(id=1, defaults={"prompt_language": lang})
+        if general.prompt_language != lang:
+            general.prompt_language = lang
+            await general.save(update_fields=["prompt_language", "updated_at"])
+
+    _apply_runtime_settings(current)
+    return await get_admin_system_settings()
+
+
+def _apply_runtime_settings(raw: dict[str, Any]) -> None:
+    """将运行期设置同步至内存 settings、支付单例与对象存储代理，使保存与重启均即时生效。"""
+    settings.PASSWORD_SIGNUP_ENABLED = bool(raw.get("registration_enabled"))
+    if raw.get("site_name"):
+        settings.APP_NAME = str(raw["site_name"])
+    if raw.get("wxpay_mch_id"):
+        settings.WECHAT_PAY_APP_ID = str(raw.get("wxpay_app_id") or settings.WECHAT_PAY_APP_ID)
+        settings.WECHAT_PAY_MCH_ID = str(raw.get("wxpay_mch_id") or settings.WECHAT_PAY_MCH_ID)
+        if raw.get("wxpay_api_v3_key"):
+            settings.WECHAT_PAY_API_V3_KEY = str(raw["wxpay_api_v3_key"])
+        if raw.get("wxpay_serial_no"):
+            settings.WECHAT_PAY_SERIAL_NO = str(raw["wxpay_serial_no"])
+        if raw.get("wxpay_private_key"):
+            settings.WECHAT_PAY_PRIVATE_KEY = str(raw["wxpay_private_key"])
+        if raw.get("wxpay_public_key"):
+            settings.WECHAT_PAY_PUBLIC_KEY = str(raw["wxpay_public_key"])
+        if raw.get("wxpay_public_key_id"):
+            settings.WECHAT_PAY_PUBLIC_KEY_ID = str(raw["wxpay_public_key_id"])
+        if raw.get("wxpay_notify_url"):
+            settings.WECHAT_PAY_NOTIFY_URL = str(raw["wxpay_notify_url"])
+
+    try:
+        from services.wechat_pay import wechat_pay_service
+
+        if hasattr(wechat_pay_service, "configure_from_raw"):
+            wechat_pay_service.configure_from_raw(raw)
+    except Exception:
+        pass
+
+    try:
+        from services.alipay import alipay_pay_service
+
+        alipay_pay_service.configure_from_raw(raw)
+    except Exception:
+        pass
+
+    try:
+        from services.oss.base import configure_oss_from_raw
+
+        configure_oss_from_raw(raw)
+    except Exception:
+        pass
+
+
+async def sync_runtime_system_settings() -> dict[str, Any]:
+    """在应用启动（lifespan）时从数据库加载已保存的系统设置并应用到运行期单例。"""
+    raw = await load_raw_system_settings()
+    _apply_runtime_settings(raw)
+    return raw
+
+
+# ==================== Legal Document Rendering ====================
+
+def _markdown_to_simple_html(md: str) -> str:
+    lines = md.splitlines()
+    blocks: list[str] = []
+    in_list = False
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            if in_list:
+                blocks.append("</ul>")
+                in_list = False
+            continue
+        escaped = html.escape(line)
+        escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
+        escaped = re.sub(r"`(.+?)`", r"<code>\1</code>", escaped)
+        if escaped.startswith("### "):
+            if in_list:
+                blocks.append("</ul>")
+                in_list = False
+            blocks.append(f"<h3>{escaped[4:]}</h3>")
+        elif escaped.startswith("## "):
+            if in_list:
+                blocks.append("</ul>")
+                in_list = False
+            blocks.append(f"<h2>{escaped[3:]}</h2>")
+        elif escaped.startswith("# "):
+            if in_list:
+                blocks.append("</ul>")
+                in_list = False
+            blocks.append(f"<h1>{escaped[2:]}</h1>")
+        elif re.match(r"^(?:[-*]|\d+\.)\s+", escaped):
+            if not in_list:
+                blocks.append("<ul>")
+                in_list = True
+            item_text = re.sub(r"^(?:[-*]|\d+\.)\s+", "", escaped)
+            blocks.append(f"<li>{item_text}</li>")
+        else:
+            if in_list:
+                blocks.append("</ul>")
+                in_list = False
+            blocks.append(f"<p>{escaped}</p>")
+    if in_list:
+        blocks.append("</ul>")
+    return "\n".join(blocks)
+
+
+async def render_custom_legal_html(doc_id: str) -> str | None:
+    await ensure_system_settings_table()
+    row = await SystemSetting.get_or_none(key=SYSTEM_CONFIG_ROW_KEY)
+    if not row or not isinstance(row.value, dict) or not row.value.get("login_agreement_enabled"):
+        return None
+    raw = await load_raw_system_settings()
+    docs = raw.get("login_agreements")
+    if not isinstance(docs, list):
+        return None
+    matched = next((item for item in docs if isinstance(item, dict) and item.get("id") == doc_id), None)
+    if not matched:
+        return None
+    site_name = html.escape(str(raw.get("site_name") or "猫影短剧"))
+    title = html.escape(str(matched.get("title") or "服务协议"))
+    updated = html.escape(str(raw.get("login_agreement_updated_at") or ""))
+    contact = html.escape(str(raw.get("contact_info") or ""))
+    body_html = _markdown_to_simple_html(str(matched.get("content_md") or ""))
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title} - {site_name}</title>
+  <style>
+    body {{ margin: 0; padding: 36px 20px; background: #f7f8fb; color: #1f2430; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; line-height: 1.75; }}
+    main {{ max-width: 760px; margin: 0 auto; background: #fff; border: 1px solid #e6e8f0; border-radius: 16px; padding: 32px 36px; box-shadow: 0 10px 30px rgba(31,36,48,0.05); }}
+    h1 {{ margin-top: 0; font-size: 24px; }}
+    h2 {{ margin-top: 24px; font-size: 18px; }}
+    .meta {{ color: #7b8191; font-size: 13px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #eceef4; }}
+    code {{ padding: 2px 6px; border-radius: 5px; background: #f2f4f8; }}
+  </style>
+</head>
+<body>
+  <main>
+    <div class="meta">{site_name} · 更新日期：{updated} {('· ' + contact) if contact else ''}</div>
+    {body_html}
+  </main>
+</body>
+</html>"""
+
+
+# ==================== Email Templates & SMTP ====================
+
+async def list_email_templates() -> dict[str, Any]:
+    await ensure_system_settings_table()
+    row = await SystemSetting.get_or_none(key=EMAIL_TEMPLATES_ROW_KEY)
+    saved = row.value if (row and isinstance(row.value, dict)) else {}
+    raw_sys = await load_raw_system_settings()
+    items = []
+    for event, official in OFFICIAL_EMAIL_TEMPLATES.items():
+        custom = saved.get(event) if isinstance(saved.get(event), dict) else None
+        subject = str(custom.get("subject") if custom and custom.get("subject") else official["subject"])
+        html_tpl = str(custom.get("html") if custom and custom.get("html") else official["html"])
+        items.append({
+            "event": event,
+            "title": official["title"],
+            "category": official["category"],
+            "description": official["description"],
+            "placeholders": official["placeholders"],
+            "subject": subject,
+            "html": html_tpl,
+            "is_custom": bool(custom),
+            "updated_at": str(custom.get("updated_at") or "") if custom else "",
+            "preview": render_email_template_content(
+                event=event,
+                subject=subject,
+                html_body=html_tpl,
+                site_name=str(raw_sys.get("site_name") or "猫影短剧"),
+                contact_info=str(raw_sys.get("contact_info") or "官方客服"),
+            ),
+        })
+    return {"items": items}
+
+
+def render_email_template_content(
+    *,
+    event: str,
+    subject: str,
+    html_body: str,
+    variables: dict[str, Any] | None = None,
+    site_name: str = "猫影短剧",
+    contact_info: str = "官方客服",
+) -> dict[str, str]:
+    official = OFFICIAL_EMAIL_TEMPLATES.get(event)
+    if not official:
+        raise HTTPException(404, f"未知的邮件模板类型：{event}")
+    allowed = set(official["placeholders"])
+    context: dict[str, str] = {
+        "site_name": site_name,
+        "contact_info": contact_info,
+        **{k: str(v) for k, v in official["sample"].items()},
+    }
+    if variables:
+        for k, v in variables.items():
+            context[k] = str(v)
+
+    def _replace_subject(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return context.get(name, match.group(0)) if name in allowed else match.group(0)
+
+    def _replace_html(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in allowed:
+            return html.escape(match.group(0))
+        val = context.get(name, "")
+        if name.endswith("_url"):
+            if not (val.startswith("http://") or val.startswith("https://") or val.startswith("/")):
+                return "#"
+            return html.escape(val, quote=True)
+        return html.escape(val)
+
+    return {
+        "subject": _PLACEHOLDER_RE.sub(_replace_subject, subject).strip(),
+        "html": _PLACEHOLDER_RE.sub(_replace_html, html_body),
+    }
+
+
+async def save_email_template(event: str, subject: str, html_body: str) -> dict[str, Any]:
+    if event not in OFFICIAL_EMAIL_TEMPLATES:
+        raise HTTPException(404, "未找到对应的邮件事件")
+    clean_subject = subject.strip()
+    clean_html = html_body.strip()
+    if not clean_subject or len(clean_subject) > 200:
+        raise HTTPException(400, "邮件主题不能为空且不超过 200 个字符")
+    if not clean_html or len(clean_html.encode("utf-8")) > 40_000:
+        raise HTTPException(400, "HTML 模板内容不能为空且不超过 40KB")
+    await ensure_system_settings_table()
+    row = await SystemSetting.get_or_none(key=EMAIL_TEMPLATES_ROW_KEY)
+    saved = dict(row.value) if (row and isinstance(row.value, dict)) else {}
+    saved[event] = {
+        "subject": clean_subject,
+        "html": clean_html,
+        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    await SystemSetting.update_or_create(key=EMAIL_TEMPLATES_ROW_KEY, defaults={"value": saved})
+    return await list_email_templates()
+
+
+async def restore_email_template(event: str) -> dict[str, Any]:
+    if event not in OFFICIAL_EMAIL_TEMPLATES:
+        raise HTTPException(404, "未找到对应的邮件事件")
+    await ensure_system_settings_table()
+    row = await SystemSetting.get_or_none(key=EMAIL_TEMPLATES_ROW_KEY)
+    if row and isinstance(row.value, dict) and event in row.value:
+        saved = dict(row.value)
+        saved.pop(event, None)
+        await SystemSetting.update_or_create(key=EMAIL_TEMPLATES_ROW_KEY, defaults={"value": saved})
+    return await list_email_templates()
+
+
+async def test_smtp_connection(override: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    if override:
+        for k in ("smtp_host", "smtp_port", "smtp_encryption", "smtp_username", "smtp_from_name", "smtp_from_email"):
+            if override.get(k) is not None and str(override.get(k)).strip() != "":
+                raw[k] = override[k]
+        if override.get("smtp_password"):
+            raw["smtp_password"] = str(override["smtp_password"]).strip()
+    try:
+        await asyncio.to_thread(_smtp_connect_and_send, raw)
+    except Exception as exc:
+        raise HTTPException(400, f"SMTP 连接测试失败：{exc}") from None
+    return {"ok": True, "message": "SMTP 服务器连接与认证成功"}
+
+
+def _smtp_connect_and_send(
+    cfg: dict[str, Any],
+    recipient: str | None = None,
+    subject: str = "",
+    html_body: str = "",
+) -> None:
+    host = str(cfg.get("smtp_host") or "").strip()
+    port = int(cfg.get("smtp_port") or 465)
+    encryption = str(cfg.get("smtp_encryption") or "ssl").lower()
+    username = str(cfg.get("smtp_username") or "").strip()
+    password = str(cfg.get("smtp_password") or "").strip()
+    from_email = str(cfg.get("smtp_from_email") or username).strip()
+    from_name = str(cfg.get("smtp_from_name") or cfg.get("site_name") or "猫影短剧").strip()
+
+    if not host:
+        raise ValueError("请先填写 SMTP 服务器主机地址")
+    if recipient and not from_email:
+        raise ValueError("请填写发件人邮箱地址")
+
+    ctx = ssl.create_default_context()
+    if encryption == "ssl":
+        client: smtplib.SMTP = smtplib.SMTP_SSL(host=host, port=port, timeout=10, context=ctx)
+    else:
+        client = smtplib.SMTP(host=host, port=port, timeout=10)
+
+    try:
+        client.ehlo()
+        if encryption == "starttls":
+            client.starttls(context=ctx)
+            client.ehlo()
+        if username and password:
+            client.login(username, password)
+        if recipient:
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = Header(subject, "utf-8")
+            msg["From"] = formataddr((str(Header(from_name, "utf-8")), from_email))
+            msg["To"] = recipient
+            msg.attach(MIMEText(html_body, "html", "utf-8"))
+            client.sendmail(from_email, [recipient], msg.as_string())
+    finally:
+        try:
+            client.quit()
+        except Exception:
+            pass
+
+
+async def send_templated_email(
+    *,
+    event: str,
+    recipient: str,
+    variables: dict[str, Any] | None = None,
+    smtp_override: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    if smtp_override:
+        for k in ("smtp_host", "smtp_port", "smtp_encryption", "smtp_username", "smtp_from_name", "smtp_from_email"):
+            if smtp_override.get(k) is not None and str(smtp_override.get(k)).strip() != "":
+                raw[k] = smtp_override[k]
+        if smtp_override.get("smtp_password"):
+            raw["smtp_password"] = str(smtp_override["smtp_password"]).strip()
+
+    await ensure_system_settings_table()
+    row = await SystemSetting.get_or_none(key=EMAIL_TEMPLATES_ROW_KEY)
+    saved = row.value if (row and isinstance(row.value, dict)) else {}
+    official = OFFICIAL_EMAIL_TEMPLATES[event]
+    custom = saved.get(event) if isinstance(saved.get(event), dict) else None
+    subject_tpl = str(custom.get("subject") if custom and custom.get("subject") else official["subject"])
+    html_tpl = str(custom.get("html") if custom and custom.get("html") else official["html"])
+    rendered = render_email_template_content(
+        event=event,
+        subject=subject_tpl,
+        html_body=html_tpl,
+        variables=variables,
+        site_name=str(raw.get("site_name") or "猫影短剧"),
+        contact_info=str(raw.get("contact_info") or "官方客服"),
+    )
+    try:
+        await asyncio.to_thread(
+            _smtp_connect_and_send,
+            raw,
+            recipient.strip(),
+            rendered["subject"],
+            rendered["html"],
+        )
+    except Exception as exc:
+        raise HTTPException(400, f"邮件发送失败：{exc}") from None
+    return {"ok": True, "subject": rendered["subject"]}
+
+
+async def send_registration_email_code(email: str) -> dict[str, Any]:
+    from services.security.registration_guard import (
+        canonicalize_email_identity,
+        validate_registration_email_safety,
+    )
+
+    raw = await load_raw_system_settings()
+    if not raw.get("registration_enabled"):
+        raise HTTPException(403, "当前暂未开放公开注册")
+    whitelist = raw.get("email_suffix_whitelist") or []
+    addr = validate_registration_email_safety(
+        email, whitelist if isinstance(whitelist, list) else None
+    )
+
+    # 已注册邮箱不再重复下发注册验证码，避免攻击者利用注册接口轰炸老用户邮箱
+    if settings.AUTH_ENABLED:
+        from tortoise.expressions import Q
+        from auth.models import User
+
+        canonical = canonicalize_email_identity(addr)
+        existing = await User.filter(
+            Q(email=addr) | Q(username=addr) | Q(email=canonical) | Q(username=canonical)
+        ).exists()
+        if existing:
+            raise HTTPException(400, "该邮箱已注册，请直接登录")
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    _store_otp_code(_EMAIL_CODES, addr, code, time.time() + 600.0)
+    await send_templated_email(
+        event="verify_code",
+        recipient=addr,
+        variables={
+            "recipient_name": addr.split("@", 1)[0],
+            "verification_code": code,
+            "expires_in_minutes": "10",
+        },
+    )
+    return {"sent": True, "expires_in": 600}
+
+
+def verify_registration_email_code(email: str, code: str) -> bool:
+    return _verify_otp_code(_EMAIL_CODES, email, code)
+
+
+async def send_password_reset_email_code(email: str) -> dict[str, Any]:
+    from tortoise.expressions import Q
+    from auth.models import User
+    from utils.enums import UserStatusEnum
+
+    raw = await load_raw_system_settings()
+    if not raw.get("password_reset_enabled"):
+        raise HTTPException(403, "当前未开启邮箱找回密码功能")
+    addr = (email or "").strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", addr):
+        raise HTTPException(400, "请输入有效的绑定邮箱地址")
+    user = await User.filter(Q(email=addr) | Q(username=addr)).first()
+    if user is None:
+        raise HTTPException(404, "未找到绑定该邮箱的账号")
+    if user.status != UserStatusEnum.active.value:
+        raise HTTPException(403, "该账号已被停用，请联系管理员")
+
+    code = f"{secrets.randbelow(900000) + 100000}"
+    _store_otp_code(_PASSWORD_RESET_CODES, addr, code, time.time() + 900.0)
+    site_base = str(raw.get("site_url") or "http://localhost:3000").strip().rstrip("/")
+    reset_url = f"{site_base}/#/login?mode=reset&email={quote(addr)}&code={code}"
+    await send_templated_email(
+        event="password_reset",
+        recipient=addr,
+        variables={
+            "recipient_name": user.nickname or user.username,
+            "reset_url": reset_url,
+            "verification_code": code,
+            "expires_in_minutes": "15",
+        },
+    )
+    return {"sent": True, "expires_in": 900}
+
+
+def verify_password_reset_email_code(email: str, code: str) -> bool:
+    return _verify_otp_code(_PASSWORD_RESET_CODES, email, code)
+
+
+async def notify_recharge_success_email(
+    *,
+    user_id: int | None,
+    team_id: int,
+    amount_str: str,
+    balance_str: str,
+    order_no: str,
+    paid_at_str: str,
+) -> None:
+    """充值到账后异步发送通知邮件（旁路非阻塞，SMTP 未配置或用户未绑邮箱时静默跳过）。"""
+    try:
+        raw = await load_raw_system_settings()
+        if not str(raw.get("smtp_host") or "").strip():
+            return
+        from auth.models import Team, User
+
+        recipient_user: User | None = None
+        if user_id:
+            recipient_user = await User.get_or_none(id=user_id)
+        if (not recipient_user or not recipient_user.email) and team_id:
+            team = await Team.get_or_none(id=team_id)
+            if team and team.owner_user_id:
+                recipient_user = await User.get_or_none(id=team.owner_user_id)
+        if not recipient_user or not (recipient_user.email or "").strip():
+            return
+        await send_templated_email(
+            event="recharge_success",
+            recipient=recipient_user.email.strip(),
+            variables={
+                "recipient_name": recipient_user.nickname or recipient_user.username,
+                "amount": amount_str,
+                "balance": balance_str,
+                "order_no": order_no,
+                "paid_at": paid_at_str,
+            },
+        )
+    except Exception:
+        pass
+
+
+async def notify_balance_low_email(
+    *,
+    team_id: int,
+    balance_str: str,
+) -> None:
+    """团队可用余额跌破预警阈值（¥10）时向团队负责人发送预警邮件（24 小时防打扰）。"""
+    try:
+        now = time.time()
+        last_sent = _LOW_BALANCE_NOTIFIED_AT.get(team_id, 0.0)
+        if now - last_sent < 86400.0:
+            return
+        raw = await load_raw_system_settings()
+        if not str(raw.get("smtp_host") or "").strip():
+            return
+        from auth.models import Team, TeamMember, User
+
+        team = await Team.get_or_none(id=team_id)
+        if team is None:
+            return
+        recipient_user: User | None = None
+        if team.owner_user_id:
+            recipient_user = await User.get_or_none(id=team.owner_user_id)
+        if not recipient_user or not (recipient_user.email or "").strip():
+            admin_member = await TeamMember.filter(team_id=team_id, role="admin", status=1).select_related("user").first()
+            if admin_member and admin_member.user:
+                recipient_user = admin_member.user
+        if not recipient_user or not (recipient_user.email or "").strip():
+            return
+        _LOW_BALANCE_NOTIFIED_AT[team_id] = now
+        site_base = str(raw.get("site_url") or "http://localhost:3000").strip().rstrip("/")
+        await send_templated_email(
+            event="balance_low",
+            recipient=recipient_user.email.strip(),
+            variables={
+                "recipient_name": recipient_user.nickname or recipient_user.username,
+                "team_name": team.name,
+                "balance": balance_str,
+                "recharge_url": f"{site_base}/#/orders",
+            },
+        )
+    except Exception:
+        pass
+
+
+# ==================== Storage Connectivity Test (Aliyun OSS & S3 / R2) ====================
+
+def _sign_s3_v4_list_request(
+    *,
+    endpoint: str,
+    region: str,
+    bucket: str,
+    access_key: str,
+    secret_key: str,
+    force_path_style: bool,
+) -> tuple[str, dict[str, str]]:
+    parsed = urlsplit(endpoint.strip().rstrip("/"))
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("请输入包含 http:// 或 https:// 的有效存储 Endpoint")
+    now = datetime.now(timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    eff_region = (region or "auto").strip() or "auto"
+
+    if force_path_style:
+        host = parsed.netloc
+        canonical_uri = f"/{quote(bucket, safe='')}"
+        url = f"{parsed.scheme}://{host}{canonical_uri}?list-type=2&max-keys=1"
+    else:
+        host = f"{bucket}.{parsed.netloc}"
+        canonical_uri = "/"
+        url = f"{parsed.scheme}://{host}/?list-type=2&max-keys=1"
+
+    canonical_querystring = "list-type=2&max-keys=1"
+    payload_hash = hashlib.sha256(b"").hexdigest()
+    canonical_headers = f"host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+    signed_headers = "host;x-amz-content-sha256;x-amz-date"
+    canonical_request = f"GET\n{canonical_uri}\n{canonical_querystring}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+
+    algorithm = "AWS4-HMAC-SHA256"
+    credential_scope = f"{date_stamp}/{eff_region}/s3/aws4_request"
+    string_to_sign = f"{algorithm}\n{amz_date}\n{credential_scope}\n{hashlib.sha256(canonical_request.encode()).hexdigest()}"
+
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    k_date = _sign(("AWS4" + secret_key).encode("utf-8"), date_stamp)
+    k_region = _sign(k_date, eff_region)
+    k_service = _sign(k_region, "s3")
+    k_signing = _sign(k_service, "aws4_request")
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    authorization = (
+        f"{algorithm} Credential={access_key}/{credential_scope}, "
+        f"SignedHeaders={signed_headers}, Signature={signature}"
+    )
+    headers = {
+        "x-amz-date": amz_date,
+        "x-amz-content-sha256": payload_hash,
+        "Authorization": authorization,
+    }
+    return url, headers
+
+
+async def test_storage_connectivity(target: str, override: dict[str, Any] | None = None) -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    if override:
+        for k, v in override.items():
+            if k in SECRET_FIELDS:
+                if isinstance(v, str) and v.strip():
+                    raw[k] = v.strip()
+            elif v is not None:
+                raw[k] = v
+
+    if target == "aliyun_oss":
+        import base64
+        from email.utils import formatdate
+
+        endpoint = str(raw.get("oss_endpoint") or "").strip().rstrip("/")
+        bucket = str(raw.get("oss_bucket") or "").strip()
+        ak = str(raw.get("oss_access_key_id") or "").strip()
+        sk = str(raw.get("oss_access_key_secret") or "").strip()
+        if not endpoint or not bucket or not ak or not sk:
+            raise HTTPException(400, "请先完整填写阿里云 OSS 的 Endpoint、Bucket、AccessKey ID 与 Secret")
+        if not endpoint.startswith(("http://", "https://")):
+            endpoint = "https://" + endpoint
+        parts = urlsplit(endpoint)
+        date_gmt = formatdate(usegmt=True)
+        string_to_sign = f"GET\n\n\n{date_gmt}\n/{bucket}/"
+        sig = base64.b64encode(hmac.new(sk.encode("utf-8"), string_to_sign.encode("utf-8"), hashlib.sha1).digest()).decode()
+        url = f"{parts.scheme}://{bucket}.{parts.netloc}/?max-keys=1"
+        try:
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                resp = await client.get(url, headers={"Date": date_gmt, "Authorization": f"OSS {ak}:{sig}"})
+            if resp.status_code >= 400:
+                raise HTTPException(400, f"阿里云 OSS 响应异常（HTTP {resp.status_code}），请核对 Bucket 区域与密钥权限")
+        except HTTPException:
+            raise
+        except httpx.HTTPError as exc:
+            raise HTTPException(400, f"无法连接阿里云 OSS：{exc}") from None
+        return {"ok": True, "message": f"阿里云 OSS 存储桶「{bucket}」连接与签名核验成功"}
+
+    if target == "s3":
+        endpoint = str(raw.get("s3_endpoint") or "").strip()
+        region = str(raw.get("s3_region") or "auto").strip()
+        bucket = str(raw.get("s3_bucket") or "").strip()
+        ak = str(raw.get("s3_access_key_id") or "").strip()
+        sk = str(raw.get("s3_secret_access_key") or "").strip()
+        pub = str(raw.get("s3_public_base_url") or "").strip()
+        if ".r2.dev" in pub.lower():
+            raise HTTPException(400, "检测到公开域名包含 *.r2.dev，国内网络无法直连，请绑定自定义 CDN 域名")
+        if not endpoint or not bucket or not ak or not sk:
+            raise HTTPException(400, "请先完整填写 S3 / R2 的 Endpoint、Bucket、AccessKey ID 与 Secret")
+        try:
+            url, headers = _sign_s3_v4_list_request(
+                endpoint=endpoint,
+                region=region,
+                bucket=bucket,
+                access_key=ak,
+                secret_key=sk,
+                force_path_style=bool(raw.get("s3_force_path_style")),
+            )
+            async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
+                resp = await client.get(url, headers=headers)
+            if resp.status_code >= 400:
+                raise HTTPException(400, f"S3 / R2 存储桶响应异常（HTTP {resp.status_code}），请检查 Endpoint 与密钥权限")
+        except HTTPException:
+            raise
+        except (ValueError, httpx.HTTPError) as exc:
+            raise HTTPException(400, f"S3 / R2 连接测试失败：{exc}") from None
+        return {"ok": True, "message": f"S3 兼容存储桶「{bucket}」连接与 SigV4 鉴权成功"}
+
+    return {"ok": True, "message": "本地磁盘存储已就绪"}

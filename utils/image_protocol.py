@@ -36,7 +36,7 @@ def is_cat_media_api(api_protocol: str | None, api_key: str | None, base_url: st
     """A native protocol uses CAT media only at the configured CAT API root."""
     if api_protocol == ImageApiProtocol.novelvids:
         return True
-    if not (api_key or "").startswith("nv_"):
+    if not (api_key or "").startswith(("nv_", "sk-")):
         return False
     from config import settings
     return bool(base_url and settings.STUDIO_PLATFORM_BASE_URL and

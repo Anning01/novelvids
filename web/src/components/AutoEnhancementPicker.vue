@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Sparkles } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { tr } from '@/i18n'
 import { money } from '@/features/billing/recordDisplay'
 import { enhancementEstimate, resolutionShortSide } from '@/shared/autoEnhancement'
@@ -34,7 +35,7 @@ function toggle() {
 <template>
   <section class="auto-enhancement-picker">
     <button type="button" class="auto-enhancement-toggle" role="switch" :aria-checked="Boolean(modelValue)" :aria-label="tr('生成后自动高清化')" :disabled="disabled || !models.length || (!modelValue && !targets.length)" @click="toggle"><Sparkles :size="17" aria-hidden="true" /><span><strong>{{ tr('生成后自动高清化') }}</strong><small>{{ tr('视频成功后自动增强，完成后替换当前版本') }}</small></span><i :class="{ 'is-on': modelValue }" /></button>
-    <div v-if="modelValue" class="auto-enhancement-options"><AppSelect v-model="modelId" :options="models.map(item => ({ value: String(item.id), label: item.name }))" :ariaLabel="tr('自动高清化服务')" :disabled="disabled" :menu-class="menuClass" :menu-z-index="menuZIndex" /><AppSelect v-model="resolution" :options="targetOptions" :ariaLabel="tr('自动高清化目标')" :disabled="disabled" :menu-class="menuClass" :menu-z-index="menuZIndex" /><p>{{ estimate ? tr('增强预计 {p0}–{p1}，按实际时长和帧率结算', { p0: money(estimate.min), p1: money(estimate.max) }) : tr('增强费用按实际时长、帧率与所选服务价格结算') }}</p><p v-if="!targets.some(item => item.value === modelValue?.resolution)" role="alert">{{ tr('请选择高于生成分辨率且已启用的高清化目标') }}</p></div>
+    <div v-if="modelValue" class="auto-enhancement-options"><AppSelect v-model="modelId" :options="models.map(item => toGroupedSelectOption(item))" :ariaLabel="tr('自动高清化服务')" :disabled="disabled" :menu-class="menuClass" :menu-z-index="menuZIndex" /><AppSelect v-model="resolution" :options="targetOptions" :ariaLabel="tr('自动高清化目标')" :disabled="disabled" :menu-class="menuClass" :menu-z-index="menuZIndex" /><p>{{ estimate ? tr('增强预计 {p0}–{p1}，按实际时长和帧率结算', { p0: money(estimate.min), p1: money(estimate.max) }) : tr('增强费用按实际时长、帧率与所选服务价格结算') }}</p><p v-if="!targets.some(item => item.value === modelValue?.resolution)" role="alert">{{ tr('请选择高于生成分辨率且已启用的高清化目标') }}</p></div>
     <small v-else-if="!models.length">{{ tr('暂无可用增强服务，请先完成配置') }}</small>
   </section>
 </template>

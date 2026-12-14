@@ -105,6 +105,9 @@ def test_asset_wire_contract_accepts_base_and_variant_shapes_in_both_languages()
 
     for language, specs in synthetic_asset_contract().items():
         schema = asset_contract(specs)
+        assert 'scenes' in schema['properties']['persons']['description']
+        assert '空场景' in schema['properties']['scenes']['description']
+        assert '道具' in schema['properties']['items']['description']
         for field, array in schema['properties'].items():
             branches = array['items']['anyOf']
             assert {('variant' in branch['properties']) for branch in branches} == {False, True}
@@ -112,8 +115,12 @@ def test_asset_wire_contract_accepts_base_and_variant_shapes_in_both_languages()
                 assert branch['required'] == list(branch['properties'])
                 if field == 'persons':
                     assert 'label' in branch['required']
+                    if branch['properties']['label']['enum'] == ['群像']:
+                        assert '场景' in branch['properties']['label']['description']
         method = builtin_method('assets')
-        assert '可省略 variant 或填 null' in str(method['references']) + method['instructions']
+        method_text = str(method['references']) + method['instructions']
+        assert '可省略 variant 或填 null' in method_text
+        assert 'persons' in method_text and 'scenes' in method_text and 'items' in method_text
 
 
 @pytest.mark.parametrize(('language', 'empty_scene'), [('zh', '空场景'), ('en', 'unoccupied')])

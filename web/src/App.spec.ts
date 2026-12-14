@@ -80,11 +80,12 @@ describe('App 侧边栏团队选择器与用户入口', () => {
     wrapper.unmount()
   })
 
-  it('vanilla（未开启登录）时不显示团队选择器，保留外观按钮', () => {
+  it('vanilla（未开启登录）时不显示团队选择器，在顶部栏保留语言与外观按钮', () => {
     const wrapper = mountApp(setupStore({ enabled: false, ready: true }))
     expect(wrapper.find('.app-team-selector').exists()).toBe(false)
     expect(wrapper.find('.app-user-block').exists()).toBe(false)
-    expect(wrapper.find('.app-theme-toggle.is-sidebar').exists()).toBe(true)
+    expect(wrapper.find('.app-sidebar .app-theme-toggle').exists()).toBe(false)
+    expect(wrapper.find('.app-topbar .app-theme-toggle.is-topbar').exists()).toBe(true)
   })
 
   it('多团队成员的登录用户在 Logo 下方显示团队选择器', async () => {
@@ -144,21 +145,26 @@ describe('App 侧边栏团队选择器与用户入口', () => {
     delete document.documentElement.dataset.appTheme
   })
 
-  it('登录态下用户入口指向用户中心，外观按钮保留在侧边栏', () => {
+  it('登录态下用户入口、余额与语言外观统一移至顶部栏并支持展开下拉菜单，释放侧边栏高度', async () => {
     const wrapper = mountApp(setupStore({
       enabled: true,
       token: 't',
       user: { id: 1, username: 'u', nickname: '小爱', avatar_url: '', is_super_admin: false },
-      memberships: [{ team_id: 1, team_name: '甲队', role: 'admin' }],
+      memberships: [{ team_id: 1, team_name: '甲队', role: 'admin', team_balance: '88.00' }],
       activeTeamId: 1,
     }))
-    // 用户入口链接指向用户中心
-    const userLink = wrapper.find('.app-user-block')
+    expect(wrapper.find('.app-sidebar .app-user-block').exists()).toBe(false)
+    expect(wrapper.find('.app-sidebar .app-sidebar-preferences').exists()).toBe(false)
+    const userLink = wrapper.find('.app-topbar .app-user-block')
     expect(userLink.exists()).toBe(true)
     expect(userLink.attributes('href')).toContain('/profile')
     expect(userLink.text()).toContain('小爱')
-    // 外观按钮仍在侧边栏（登出已收纳进用户中心，不再拥挤）
-    expect(wrapper.find('.app-theme-toggle.is-sidebar').exists()).toBe(true)
+    expect(wrapper.find('.app-topbar .app-theme-toggle.is-topbar').exists()).toBe(true)
+
+    await wrapper.get('[data-test="topbar-user-menu-toggle"]').trigger('click')
+    expect(wrapper.get('.app-topbar__dropdown').text()).toContain('个人中心')
+    expect(wrapper.get('.app-topbar__dropdown').text()).toContain('退出登录')
+    wrapper.unmount()
   })
 })
 
@@ -239,5 +245,29 @@ it('在创作导航中将 AI 去水印与 AI 去字幕放在重制工坊下方',
     ['AI 去水印', '/create/watermark-removal'],
     ['AI 去字幕', '/create/subtitle-removal'],
   ])
+  wrapper.unmount()
+})
+
+it.each(['admin', 'creator', 'viewer'] as const)('系统设置移至「管理」分组且对非超管角色（%s）完全隐藏', async role => {
+  const pinia = setupStore({
+    enabled: true,
+    ready: true,
+    token: 't',
+    deploymentRole: 'studio',
+    user: { id: 10, username: 'team_user', nickname: '普通成员', avatar_url: '', is_super_admin: false },
+    memberships: [{ team_id: 1, team_name: '测试团队', role }],
+    activeTeamId: 1,
+  })
+  const wrapper = mountApp(pinia)
+  expect(wrapper.find('[aria-labelledby="personal-nav-title"] a[href$="/settings"]').exists()).toBe(false)
+  expect(wrapper.find('[aria-labelledby="admin-nav-title"] a[href$="/settings"]').exists()).toBe(false)
+
+  // 升为超管并在管理团队中时，系统设置仅出现在「管理」分组，不出现在「我的」分组
+  const store = useAuthStore(pinia)
+  store.user!.is_super_admin = true
+  store.memberships = [{ team_id: 1, team_name: '测试团队', role: 'admin' }]
+  await wrapper.vm.$nextTick()
+  expect(wrapper.find('[aria-labelledby="personal-nav-title"] a[href$="/settings"]').exists()).toBe(false)
+  expect(wrapper.find('[aria-labelledby="admin-nav-title"] a[href$="/settings"]').exists()).toBe(true)
   wrapper.unmount()
 })

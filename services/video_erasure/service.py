@@ -1,7 +1,9 @@
 """Upload validation, media persistence, and task lifecycle helpers for AI video erasure."""
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import math
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -26,12 +28,16 @@ from schemas.video_erasure import (
 )
 from services.balance import ensure_solvent
 from services.billing.pricing import compute_erasure_cost, validate_erasure_pricing
+from services.cover_derivatives import local_media_path
 from services.deleted_media import enqueue_media
 from services.media_processing import run_media_async
 from services.model_resolution import resolve_scope_configs
-from services.oss import oss, resolve_media_url
+from services.oss import normalize_media_url, oss, resolve_media_url
+from services.video.poster import video_poster_reference, video_poster_service
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 from utils.messages import localized_message
+
+logger = logging.getLogger(__name__)
 
 
 ALLOWED_ERASURE_EXTENSIONS = (".mp4", ".m4v", ".mov", ".webm", ".mkv")
@@ -192,6 +198,53 @@ async def _copy_file(src: Path, dest: Path) -> None:
     await asyncio.to_thread(shutil.copyfile, src, dest)
 
 
+async def try_extract_erasure_poster(video_path: Path, media_ref: str, tag: str | int = "erasure") -> None:
+    """Best-effort WebP poster + thumbnail generation so list views never preload .mp4 streams."""
+    try:
+        await video_poster_service.extract_file_and_store(video_path, media_ref, tag)
+    except Exception as exc:
+        logger.debug("Skipped erasure poster extraction for %s: %s", media_ref, exc)
+
+
+def resolve_erasure_poster_pair(media_ref: str | None) -> tuple[str | None, str | None]:
+    if not media_ref:
+        return None, None
+    stored = normalize_media_url(media_ref) or media_ref
+    prev_ref = video_poster_reference(stored, "preview")
+    thumb_ref = video_poster_reference(stored, "thumbnail")
+    if not prev_ref or not thumb_ref:
+        return None, None
+    if not oss.enabled and thumb_ref.startswith("/media/"):
+        media_root = Path(settings.MEDIA_PATH)
+        thumb_path = local_media_path(media_root, thumb_ref)
+        if thumb_path is None or not thumb_path.is_file():
+            return None, None
+        prev_path = local_media_path(media_root, prev_ref)
+        prev_url = resolve_media_url(prev_ref) if (prev_path and prev_path.is_file()) else resolve_media_url(thumb_ref)
+        return prev_url, resolve_media_url(thumb_ref)
+    return resolve_media_url(prev_ref), resolve_media_url(thumb_ref)
+
+
+async def ensure_local_erasure_posters(row: VideoErasureTask) -> None:
+    """Lazily backfill missing local WebP posters once for historical erasure tasks."""
+    if oss.enabled:
+        return
+    media_root = Path(settings.MEDIA_PATH)
+    for ref in (row.result_media_ref, row.source_media_ref):
+        if not ref or not ref.startswith("/media/"):
+            continue
+        stored = normalize_media_url(ref) or ref
+        thumb_ref = video_poster_reference(stored, "thumbnail")
+        if not thumb_ref:
+            continue
+        thumb_path = local_media_path(media_root, thumb_ref)
+        if thumb_path is not None and thumb_path.is_file():
+            continue
+        video_path = local_media_path(media_root, ref)
+        if video_path is not None and video_path.is_file():
+            await try_extract_erasure_poster(video_path, ref, str(row.id))
+
+
 async def upload_source_video(file: UploadFile, ctx: AuthContext) -> ErasureUploadOut:
     filename = Path(file.filename or "video.mp4").name
     suffix = Path(filename).suffix.lower()
@@ -215,8 +268,10 @@ async def upload_source_video(file: UploadFile, ctx: AuthContext) -> ErasureUplo
         duration, width, height = await probe_video_file(tmp_path)
         key = f"{'uploads/' if oss.enabled else ''}video-erasure/sources/{ctx.team_id or 0}/{uuid4().hex}{suffix}"
         ref = await store_media_file(tmp_path, key, file.content_type or "video/mp4")
+        await try_extract_erasure_poster(tmp_path, ref, "upload")
     finally:
         tmp_path.unlink(missing_ok=True)
+    poster_url, poster_thumbnail_url = resolve_erasure_poster_pair(ref)
     return ErasureUploadOut(
         source_media_ref=ref,
         source_url=resolve_media_url(ref) or ref,
@@ -225,6 +280,8 @@ async def upload_source_video(file: UploadFile, ctx: AuthContext) -> ErasureUplo
         duration_seconds=duration,
         width=width,
         height=height,
+        poster_url=poster_url,
+        poster_thumbnail_url=poster_thumbnail_url,
     )
 
 
@@ -256,6 +313,12 @@ async def get_capabilities(kind: ErasureKind, ctx: AuthContext) -> ErasureCapabi
                 discount=float(pricing.get("discount", 1) or 1),
                 discount_description=pricing.get("discount_description"),
                 concurrency=cfg.concurrency,
+                group_id=cfg.group_id,
+                group_key=cfg.group_key,
+                group_name=cfg.group_name,
+                group_multiplier=cfg.group_multiplier,
+                group_description=cfg.group_description,
+                is_default=bool(cfg.is_default),
             )
         )
     return ErasureCapabilitiesOut(
@@ -354,6 +417,7 @@ async def get_erasure_task(task_id: UUID, ctx: AuthContext) -> VideoErasureTask:
             raise HTTPException(403, localized_message("无权访问该任务"))
         if ctx.team_id is None and not ctx.is_super_admin and row.user_id != ctx.user.id:
             raise HTTPException(403, localized_message("无权访问该任务"))
+    await ensure_local_erasure_posters(row)
     return row
 
 
@@ -371,6 +435,8 @@ async def list_erasure_tasks(
         query = query.filter(kind=kind)
     total = await query.count()
     rows = await query.order_by("-created_at", "-id").offset((page - 1) * page_size).limit(page_size)
+    if rows:
+        await asyncio.gather(*(ensure_local_erasure_posters(r) for r in rows))
     return {
         "items": [describe_erasure_task(row) for row in rows],
         "pagination": {
@@ -386,14 +452,40 @@ async def delete_erasure_task(task_id: UUID, ctx: AuthContext) -> None:
     row = await get_erasure_task(task_id, ctx)
     if row.status in {TaskStatusEnum.pending.value, TaskStatusEnum.queued.value, TaskStatusEnum.running.value}:
         raise HTTPException(409, localized_message("进行中的任务不可删除"))
-    refs = [ref for ref in (row.source_media_ref, row.result_media_ref) if ref]
+    refs: list[str] = []
+    for media_ref in (row.source_media_ref, row.result_media_ref):
+        if not media_ref:
+            continue
+        refs.append(media_ref)
+        stored = normalize_media_url(media_ref) or media_ref
+        for kind in ("thumbnail", "preview"):
+            poster_ref = video_poster_reference(stored, kind)
+            if poster_ref:
+                refs.append(poster_ref)
     if refs:
         await enqueue_media(refs, row.team_id)
     await row.delete()
 
 
+_LEGACY_VENDOR_NAME_PATTERNS = ("wenew", "http://", "https://")
+
+
+def _public_erasure_model_name(raw_name: str | None, kind: str) -> str | None:
+    if not raw_name:
+        return None
+    cleaned = raw_name.strip()
+    if not cleaned:
+        return None
+    lower = cleaned.lower()
+    if any(token in lower for token in _LEGACY_VENDOR_NAME_PATTERNS):
+        return "AI 视频去水印" if kind == "remove_watermark" else "AI 视频去字幕"
+    return cleaned
+
+
 def describe_erasure_task(row: VideoErasureTask) -> ErasureTaskOut:
     pricing = row.pricing_snapshot or {}
+    src_poster_url, src_poster_thumb = resolve_erasure_poster_pair(row.source_media_ref)
+    res_poster_url, res_poster_thumb = resolve_erasure_poster_pair(row.result_media_ref)
     return ErasureTaskOut(
         id=str(row.id),
         kind=row.kind,
@@ -410,8 +502,12 @@ def describe_erasure_task(row: VideoErasureTask) -> ErasureTaskOut:
         result_media_ref=row.result_media_ref,
         result_url=(resolve_media_url(row.result_media_ref) or row.result_media_ref) if row.result_media_ref else None,
         result_size_bytes=row.result_size_bytes,
+        poster_url=res_poster_url or src_poster_url,
+        poster_thumbnail_url=res_poster_thumb or src_poster_thumb,
+        source_poster_url=src_poster_url,
+        source_poster_thumbnail_url=src_poster_thumb,
         model_config_id=row.model_config_id,
-        model_name=row.model_name,
+        model_name=_public_erasure_model_name(row.model_name, row.kind),
         estimated_cost=float(row.estimated_cost or 0),
         actual_cost=float(row.actual_cost) if row.actual_cost is not None else None,
         price_per_second=float(pricing["price_per_second"]) if "price_per_second" in pricing else None,

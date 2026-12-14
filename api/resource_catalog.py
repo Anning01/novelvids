@@ -70,7 +70,7 @@ async def upload_policy(payload:CatalogUpload,team:int|None=Depends(library_team
         policy=oss.sign_form_upload(row.storage_ref,mimetypes.guess_type(payload.filename)[0] or 'application/octet-stream',library_media_storage.max_bytes)
     except Exception:
         await library.cancel_upload(team,row.id);raise
-    return ResponseSchema(data={'direct':True,'resource_id':row.id,'upload_url':policy['url'],'fields':policy['fields']})
+    return ResponseSchema(data={'direct':True,'resource_id':row.id,'method':policy.get('method','POST'),'upload_url':policy['url'],'headers':policy.get('headers',{}),'fields':policy['fields']})
 
 
 @router.post('/upload')

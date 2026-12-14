@@ -853,7 +853,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
         if not isinstance(workbench, dict):
             workbench = {}
         selection = validate_selection(
-            config.image_model_type,
+            config,
             frame_count=effective_metadata.get("frame_count"),
             frame_duration_ms=effective_metadata.get("frame_duration_ms"),
             clarity=(
@@ -887,6 +887,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
             "asset_id": asset.id,
             "novel_id": asset.novel_id,
             "model_config_id": config.id,
+            "group_id": config.group_id,
             "base_url": config.base_url,
             "api_key": config.api_key,
             "model": config.model,

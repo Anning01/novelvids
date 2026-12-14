@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronRight, Languages, LoaderCircle } from 'lucide-vue-next'
+import { ChevronDown, ChevronRight, Languages, LoaderCircle } from 'lucide-vue-next'
 import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
 import { applySavedLocale, beginLocaleChange, locale, localeSaving as saving, tr, type AppLocale } from '@/i18n'
@@ -9,7 +9,10 @@ import AppButton from './AppButton.vue'
 import AppThemeToggle from './AppThemeToggle.vue'
 import PreferenceMenu from './PreferenceMenu.vue'
 
-withDefaults(defineProps<{ showTheme?: boolean }>(), { showTheme: true })
+const props = withDefaults(defineProps<{ showTheme?: boolean; layout?: 'sidebar' | 'topbar' }>(), {
+  showTheme: true,
+  layout: 'sidebar',
+})
 const auth = useAuthStore()
 const loading = ref(false)
 const loaded = ref(false)
@@ -73,17 +76,18 @@ async function selectLanguage(nextValue: string) {
 </script>
 
 <template>
-  <div class="app-sidebar-preferences">
-    <PreferenceMenu class="sidebar-language" :model-value="selected" :options="options" :label="tr('语言')"
+  <div class="app-sidebar-preferences" :class="{ 'is-topbar': props.layout === 'topbar' }">
+    <PreferenceMenu class="sidebar-language" :placement="props.layout === 'topbar' ? 'topbar' : 'sidebar'" :model-value="selected" :options="options" :label="tr('语言')"
       :loading="loading" :disabled="!auth.canAccessSettings || !loaded" :busy="saving"
       @open="openLanguage" @close="cancelLoad" @update:model-value="selectLanguage">
       <template #trigger="{ toggle, open }">
         <button type="button" class="sidebar-language__trigger" :class="{ 'is-open': open }"
           :aria-label="`${tr('语言')}：${activeLabel}`" aria-haspopup="menu" :aria-expanded="open" :aria-busy="saving" :aria-disabled="saving" @click="toggle">
-          <Languages :size="18" aria-hidden="true" />
-          <span class="sidebar-language__label">{{ tr('语言') }}</span>
+          <Languages :size="props.layout === 'topbar' ? 15 : 18" aria-hidden="true" />
+          <span v-if="props.layout !== 'topbar'" class="sidebar-language__label">{{ tr('语言') }}</span>
           <span class="sidebar-language__value">{{ activeLabel }}</span>
           <LoaderCircle v-if="saving" class="sidebar-language__spinner" :size="14" aria-hidden="true" />
+          <ChevronDown v-else-if="props.layout === 'topbar'" class="sidebar-language__topbar-chevron" :size="13" aria-hidden="true" />
           <ChevronRight v-else class="sidebar-language__chevron" :size="14" aria-hidden="true" />
         </button>
       </template>
@@ -91,7 +95,7 @@ async function selectLanguage(nextValue: string) {
       <p v-if="error" class="sidebar-language__error" role="alert">{{ error }}</p>
       <AppButton v-if="auth.canAccessSettings && !loading && !loaded" block variant="secondary" @click="load">{{ tr('重试') }}</AppButton>
     </PreferenceMenu>
-    <AppThemeToggle v-if="showTheme" placement="sidebar" />
+    <AppThemeToggle v-if="showTheme" :placement="props.layout === 'topbar' ? 'topbar' : 'sidebar'" />
   </div>
 </template>
 
@@ -114,6 +118,50 @@ async function selectLanguage(nextValue: string) {
 .app-sidebar-preferences :deep(.app-theme-toggle.is-sidebar .app-theme-toggle__trigger) { gap: 9px; padding: 0 11px; border-radius: 9px; background: transparent; box-shadow: none; }
 .app-sidebar-preferences :deep(.app-theme-toggle.is-sidebar .app-theme-toggle__trigger:hover) { background: var(--app-surface-hover); }
 .app-sidebar-preferences :deep(.app-theme-toggle__label small) { font-size: 11px; }
+
+/* Sub2API-style Topbar Mode */
+.app-sidebar-preferences.is-topbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.app-sidebar-preferences.is-topbar .sidebar-language__trigger {
+  width: auto;
+  min-height: 34px;
+  height: 34px;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.app-sidebar-preferences.is-topbar .sidebar-language__trigger:focus:not(:focus-visible) {
+  outline: none;
+}
+.app-sidebar-preferences.is-topbar .sidebar-language__value {
+  margin-left: 0;
+  font-size: 12.5px;
+}
+.sidebar-language__topbar-chevron {
+  opacity: .65;
+  transition: transform .16s ease;
+}
+.sidebar-language__trigger.is-open .sidebar-language__topbar-chevron {
+  transform: rotate(180deg);
+}
+@media (max-width: 640px) {
+  .app-sidebar-preferences.is-topbar .sidebar-language__value,
+  .app-sidebar-preferences.is-topbar .sidebar-language__topbar-chevron {
+    display: none;
+  }
+  .app-sidebar-preferences.is-topbar .sidebar-language__trigger {
+    padding: 0 8px;
+  }
+}
 @media (max-width: 720px) {
   .app-sidebar-preferences { margin-right: 8px; margin-left: 8px; }
   .sidebar-language__trigger { justify-content: center; padding: 0; }

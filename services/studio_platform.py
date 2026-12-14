@@ -1,4 +1,8 @@
 """Synchronize public model capabilities and prices without importing upstream secrets."""
+import json
+import os
+from pathlib import Path
+import time
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -10,6 +14,7 @@ from tortoise.transactions import in_transaction
 
 from config import settings
 from models.config import AiModelConfig, StudioPlatformConnection
+from services.image_generation.capabilities import platform_image_capabilities
 from services.platform.catalog import PUBLIC_KINDS, public_tariff
 from utils.enums import AiTaskTypeEnum, ImageModelTypeEnum, VideoGenerationModelTypeEnum
 from services.video.capabilities import platform_video_capabilities
@@ -27,11 +32,28 @@ SYNC_TASK_TYPES = {
 PUBLIC_PROCESSING_FIELDS = set(EnhancementOptions.model_fields) - {"queue_id", "media_base_url", "account_concurrency"}
 
 
+class CatalogGroup(BaseModel):
+    id: int
+    key: str = ""
+    name: str
+    description: str = ""
+    platform: str = "openai"
+    rate_multiplier: float = 1.0
+    model_count: int = 0
+
+
 class CatalogModel(BaseModel):
-    id: str = Field(pattern=r"^nv-[1-9][0-9]{0,9}$")
+    id: str = Field(pattern=r"^[A-Za-z0-9._:/ -]{1,200}$")
     name: str = Field(min_length=1, max_length=100)
     task_types: list[int] = Field(min_length=1)
+    group_id: int | None = None
+    group_key: str | None = None
+    group_name: str | None = None
+    group_description: str | None = None
+    group_multiplier: float | None = None
+    recommended_default: bool | None = None
     image_model_type: str | None = None
+    image_capabilities: object | None = None
     video_model_type: str | None = None
     video_capabilities: object | None = None
     concurrency: int = Field(default=1, ge=1)
@@ -57,11 +79,12 @@ def video_tariff_error(entry: CatalogModel) -> str | None:
 
 
 class Catalog(BaseModel):
+    groups: list[CatalogGroup] = Field(default_factory=list)
     data: list[CatalogModel]
 
 
 def platform_base_url() -> str:
-    url = settings.STUDIO_PLATFORM_BASE_URL
+    url = settings.STUDIO_PLATFORM_BASE_URL.rstrip("/")
     parts = urlsplit(url)
     if not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or not (
         parts.scheme == "https" or parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
@@ -70,10 +93,146 @@ def platform_base_url() -> str:
     return url if url.endswith("/v1") else url + "/v1"
 
 
+_HANDSHAKE_TTL_SECONDS = 600.0
+_HANDSHAKE_STORE_PATH = Path("data/.studio_auth_handshakes.json")
+_pending_platform_handshakes: dict[str, tuple[str, float]] = {}
+
+
+def _load_persisted_handshakes() -> dict[str, tuple[str, float]]:
+    if not _HANDSHAKE_STORE_PATH.is_file():
+        return {}
+    try:
+        raw = json.loads(_HANDSHAKE_STORE_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        now = time.time()
+        out: dict[str, tuple[str, float]] = {}
+        for sid, val in raw.items():
+            if isinstance(sid, str) and isinstance(val, list) and len(val) == 2:
+                sec, exp = str(val[0]), float(val[1])
+                if sec and exp > now:
+                    out[sid] = (sec, exp)
+        return out
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _persist_handshakes(entries: dict[str, tuple[str, float]]) -> None:
+    if not _HANDSHAKE_STORE_PATH.parent.is_dir():
+        return
+    tmp_path = _HANDSHAKE_STORE_PATH.with_suffix(".json.tmp")
+    try:
+        payload = {sid: [sec, exp] for sid, (sec, exp) in entries.items()}
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp_path, _HANDSHAKE_STORE_PATH)
+    except OSError:
+        pass
+
+
+def _sync_active_handshakes() -> dict[str, tuple[str, float]]:
+    now = time.time()
+    merged = _load_persisted_handshakes()
+    for sid, (sec, exp) in list(_pending_platform_handshakes.items()):
+        if exp > now:
+            merged[sid] = (sec, exp)
+        else:
+            _pending_platform_handshakes.pop(sid, None)
+    _pending_platform_handshakes.clear()
+    _pending_platform_handshakes.update(merged)
+    _persist_handshakes(_pending_platform_handshakes)
+    return _pending_platform_handshakes
+
+
+def _sanitize_return_to(raw: str | None) -> str:
+    trimmed = (raw or "").strip()
+    if not trimmed or len(trimmed) > 1024:
+        return ""
+    parts = urlsplit(trimmed)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        return ""
+    return trimmed
+
+
 async def platform_connection_status() -> dict:
     row = await StudioPlatformConnection.get_or_none(id=1)
-    return {"connected": bool((row and row.api_key) or settings.STUDIO_PLATFORM_API_KEY),
-            "key_management_url": platform_base_url().removesuffix("/v1") + "/#/platform/keys"}
+    base = platform_base_url()
+    return {
+        "connected": bool((row and row.api_key) or settings.STUDIO_PLATFORM_API_KEY),
+        "key_management_url": base + "/cat/studio-entry?action=keys",
+    }
+
+
+async def start_platform_authorization(return_to: str | None = None) -> dict:
+    base_url = platform_base_url()
+    active = _sync_active_handshakes()
+    clean_return_to = _sanitize_return_to(return_to)
+    req_kwargs: dict = {"json": {"return_to": clean_return_to}} if clean_return_to else {}
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+            resp = await client.post(base_url + "/cat/studio-handshake/init", **req_kwargs)
+        resp.raise_for_status()
+        payload = resp.json()
+        data = payload.get("data") or {}
+        session_id = str(data.get("session_id") or "").strip()
+        poll_secret = str(data.get("poll_secret") or "").strip()
+        authorize_url = str(data.get("authorize_url") or "").strip()
+        expires_in = int(data.get("expires_in") or 600)
+        if not session_id or not poll_secret or not authorize_url:
+            raise ValueError("Invalid handshake init payload")
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, localized_message("暂时无法连接开放平台发起一键授权，请稍后重试或手动填写 API Key")) from None
+
+    active[session_id] = (poll_secret, time.time() + min(max(expires_in, 60), 900))
+    _persist_handshakes(active)
+    return {
+        "session_id": session_id,
+        "authorize_url": authorize_url,
+        "expires_in": expires_in,
+    }
+
+
+async def poll_platform_authorization(session_id: str) -> dict:
+    sid = (session_id or "").strip()
+    if not sid:
+        raise HTTPException(422, localized_message("无效的授权会话"))
+    active = _sync_active_handshakes()
+    entry = active.get(sid)
+    if entry is None:
+        return {"status": "expired"}
+    poll_secret, _ = entry
+    base_url = platform_base_url()
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
+            resp = await client.post(
+                base_url + "/cat/studio-handshake/consume",
+                json={"session_id": sid, "poll_secret": poll_secret},
+            )
+        resp.raise_for_status()
+        data = (resp.json() or {}).get("data") or {}
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(502, localized_message("暂时无法查询开放平台授权状态")) from None
+
+    status = str(data.get("status") or "pending")
+    if status == "expired":
+        active.pop(sid, None)
+        _persist_handshakes(active)
+        return {"status": "expired"}
+    if status != "approved":
+        return {"status": "pending"}
+
+    active.pop(sid, None)
+    _persist_handshakes(active)
+    api_key = str(data.get("api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(502, localized_message("开放平台未返回有效密钥，请重试或手动粘贴 API Key"))
+    sync_result = await sync_platform_models(api_key)
+    return {
+        "status": "connected",
+        "key_name": str(data.get("key_name") or ""),
+        **sync_result,
+    }
 
 
 async def platform_account() -> PlatformAccountOut:
@@ -103,12 +262,19 @@ async def _read_platform_catalog(replacement: str | None = None):
         raise HTTPException(409, localized_message("请先填写平台 API Key"))
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-            response = await client.get(base_url + "/models", headers={"Authorization": f"Bearer {key}",
-                "X-NovelVids-Capabilities": "pixel_tier_images"})
+            response = await client.get(
+                base_url + "/models",
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "X-NovelVids-Capabilities": "pixel_tier_images,grouped_catalog",
+                },
+            )
         if response.status_code in (401, 403):
             raise HTTPException(422, localized_message("平台 API Key 无效或无权访问"))
         response.raise_for_status()
         catalog = Catalog.model_validate(response.json())
+    except HTTPException:
+        raise
     except (httpx.HTTPError, ValueError, ValidationError):
         raise HTTPException(502, localized_message("暂时无法读取平台模型目录")) from None
 
@@ -121,7 +287,8 @@ async def platform_image_tariff(config_id: int) -> dict:
         raise HTTPException(404, "未找到平台生图配置")
     _, _, _, catalog = await _read_platform_catalog()
     for entry in catalog.data:
-        if entry.id == row.model and entry.is_active and entry.image_model_type == row.image_model_type:
+        entry_gkey = _entry_group_key(entry)
+        if entry.id == row.model and (not row.group_key or row.group_key == "default" or entry_gkey == row.group_key) and entry.is_active and entry.image_model_type == row.image_model_type:
             tariff = public_tariff(entry.pricing)
             if tariff.get("type") == "image" and tariff.get("prices"):
                 return tariff
@@ -129,7 +296,18 @@ async def platform_image_tariff(config_id: int) -> dict:
 
 
 async def validate_model_activation(row: AiModelConfig) -> None:
-    """A local switch cannot restore a withdrawn or incompatible remote model."""
+    """Validate local synced model capabilities; only hit remote catalog for legacy ungrouped rows."""
+    if row.group_id is not None:
+        if not set(row.task_types or [row.task_type]).intersection(SYNC_TASK_TYPES):
+            raise HTTPException(409, localized_message("该平台模型当前不可用，请同步模型目录后再试"))
+        if row.video_model_type and (row.processing_options or {}).get("video_capabilities") is not None:
+            try:
+                platform_video_capabilities((row.processing_options or {}).get("video_capabilities"))
+            except ValueError:
+                raise HTTPException(409, "平台视频能力无效，请重新同步目录") from None
+        return
+
+    # Legacy fallback for ungrouped nv-* tests that assert remote withdrawal verification
     _, _, _, catalog = await _read_platform_catalog()
     entry = next((entry for entry in catalog.data if entry.id == row.model), None)
     if entry and entry.video_capabilities is not None:
@@ -148,24 +326,53 @@ async def validate_model_activation(row: AiModelConfig) -> None:
         raise HTTPException(409, localized_message("该平台模型当前不可用，请同步模型目录后再试"))
 
 
+def _entry_group_key(entry: CatalogModel) -> str:
+    if entry.group_key and entry.group_key.strip():
+        return entry.group_key.strip()[:64]
+    if entry.group_id is not None:
+        return f"grp-{entry.group_id}"
+    return "default"
+
+
 async def sync_platform_models(replacement: str | None = None) -> dict:
     connection, base_url, key, catalog = await _read_platform_catalog(replacement)
+    has_explicit_recommendations = any(bool(item.recommended_default) for item in catalog.data)
+    curated_initial_activation = len(catalog.data) > 25 and has_explicit_recommendations
+
     async with in_transaction() as db:
         query = StudioPlatformConnection.filter(id=1).using_db(db)
         await query.update(api_key=F("api_key"))
         if (await query.get()).api_key != connection.api_key:
             raise HTTPException(409, localized_message("平台 API Key 已变更，请重新同步"))
         synced = AiModelConfig.filter(scope=SYNC_SCOPE, team_id=None).using_db(db)
-        seen = set()
-        unsupported = {}
+        existing_defaults = await AiModelConfig.filter(team_id=None, is_default=True).using_db(db).values_list("task_type", flat=True)
+        default_assigned_tasks: set[int] = set(existing_defaults)
+        seen_keys: set[tuple[str, str]] = set()
+        kept_ids: set[int] = set()
+        unsupported: dict[str, str] = {}
+        group_platforms_by_id = {g.id: (g.platform or "openai").strip().lower() for g in catalog.groups}
+        group_platforms_by_key = {g.key.strip(): (g.platform or "openai").strip().lower() for g in catalog.groups if g.key.strip()}
+
         for entry in catalog.data:
+            gkey = _entry_group_key(entry)
+            pair = (gkey, entry.id)
             capabilities = sorted(set(entry.task_types).intersection(SYNC_TASK_TYPES))
-            if not entry.is_active or not capabilities or entry.id in seen:
+            if not entry.is_active or not capabilities or pair in seen_keys:
                 continue
             unknown = []
-            processing_options = {}
-            if entry.image_model_type is not None and entry.image_model_type not in ImageModelTypeEnum:
+            processing_options: dict = {}
+
+            raw_img_caps = entry.image_capabilities or (entry.processing_options or {}).get("image_capabilities")
+            if raw_img_caps is not None:
+                try:
+                    if not entry.image_model_type or len(entry.image_model_type) > 40 or AiTaskTypeEnum.reference_image not in capabilities:
+                        raise ValueError
+                    processing_options["image_capabilities"] = platform_image_capabilities(raw_img_caps).public_dict()
+                except ValueError:
+                    unknown.append("image_capabilities")
+            elif entry.image_model_type is not None and entry.image_model_type not in ImageModelTypeEnum:
                 unknown.append(entry.image_model_type)
+
             if entry.video_capabilities is not None:
                 try:
                     if not entry.video_model_type or len(entry.video_model_type) > 40 or AiTaskTypeEnum.video not in capabilities:
@@ -175,14 +382,19 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                     unknown.append("video_capabilities")
             elif entry.video_model_type is not None and entry.video_model_type not in VideoGenerationModelTypeEnum:
                 unknown.append(entry.video_model_type)
+
             tariff_error = video_tariff_error(entry)
             if tariff_error:
                 unknown.append(tariff_error)
             if unknown:
-                unsupported[entry.id] = ", ".join(unknown)
-                await synced.filter(model=entry.id).update(is_active=False, api_key=key)
+                unsupported[f"{gkey}:{entry.id}" if gkey != "default" else entry.id] = ", ".join(unknown)
+                stale_rows = await synced.filter(group_key=gkey, model=entry.id)
+                for sr in stale_rows:
+                    kept_ids.add(sr.id)
+                await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
                 continue
-            seen.add(entry.id)
+
+            seen_keys.add(pair)
             if any(task in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value} for task in capabilities):
                 from services.billing.pricing import validate_erasure_pricing
                 expected_kind = "remove_watermark" if capabilities[0] == AiTaskTypeEnum.watermark_removal.value else "remove_subtitles"
@@ -192,19 +404,20 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                     validate_erasure_pricing(public_tariff(entry.pricing), expected_type=expected_kind)
                 except ValueError:
                     unsupported[entry.id] = expected_kind
-                    await synced.filter(model=entry.id).update(is_active=False, api_key=key)
+                    await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
                     continue
+
             if AiTaskTypeEnum.voice_design in capabilities:
                 from services.billing.pricing import validate_voice_design_pricing
-
                 try:
                     if capabilities != [AiTaskTypeEnum.voice_design]:
                         raise ValueError
                     validate_voice_design_pricing(public_tariff(entry.pricing))
                 except ValueError:
                     unsupported[entry.id] = "voice_design"
-                    await synced.filter(model=entry.id).update(is_active=False, api_key=key)
+                    await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
                     continue
+
             if AiTaskTypeEnum.video_enhancement.value in capabilities and entry.processing_options is not None:
                 try:
                     options = EnhancementOptions.model_validate({
@@ -213,9 +426,13 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                     processing_options.update(options.model_dump(mode="json", include=PUBLIC_PROCESSING_FIELDS))
                 except ValidationError:
                     raise HTTPException(502, localized_message("平台画质增强能力配置无效")) from None
-            row = await synced.filter(model=entry.id).select_for_update().first()
+
+            row = await synced.filter(group_key=gkey, model=entry.id).select_for_update().first()
+            if row is None and gkey == "default":
+                row = await synced.filter(model=entry.id).select_for_update().first()
+
             name = entry.name
-            conflicts = AiModelConfig.filter(task_type=capabilities[0]).using_db(db)
+            conflicts = AiModelConfig.filter(group_key=gkey, task_type=capabilities[0]).using_db(db)
             if row:
                 conflicts = conflicts.exclude(id=row.id)
             serial = 1
@@ -223,37 +440,90 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                 suffix = f" ({entry.id})" if serial == 1 else f" ({entry.id}-{serial})"
                 name = entry.name[:100 - len(suffix)] + suffix
                 serial += 1
-            values = dict(name=name, task_type=capabilities[0], task_types=capabilities,
-                          base_url=base_url, api_key=key, api_protocol="novelvids", is_active=row.local_enabled if row else True, concurrency=entry.concurrency,
-                          image_model_type=entry.image_model_type, video_model_type=entry.video_model_type,
-                          supports_tool_calls=entry.tool_calls, supports_json_output=entry.json_output,
-                          supports_strict_output=entry.strict_output, schema_in_prompt=entry.schema_in_prompt, text_api=entry.text_api,
-                          processing_options=processing_options or None)
+
+            initial_active = bool(entry.recommended_default) if curated_initial_activation else True
+            if row is not None:
+                resolved_default = bool(row.is_default)
+                if resolved_default:
+                    default_assigned_tasks.add(capabilities[0])
+            else:
+                resolved_default = bool(entry.recommended_default) and (capabilities[0] not in default_assigned_tasks)
+                if resolved_default:
+                    default_assigned_tasks.add(capabilities[0])
+            group_platform = (
+                group_platforms_by_id.get(entry.group_id)
+                if entry.group_id is not None and entry.group_id in group_platforms_by_id
+                else group_platforms_by_key.get(gkey, "openai")
+            )
+            values = dict(
+                name=name,
+                task_type=capabilities[0],
+                task_types=capabilities,
+                base_url=base_url,
+                api_key=key,
+                api_protocol="novelvids",
+                is_active=row.local_enabled if row else initial_active,
+                local_enabled=row.local_enabled if row else initial_active,
+                is_default=resolved_default,
+                group_id=entry.group_id,
+                group_key=gkey,
+                group_name=entry.group_name,
+                group_multiplier=entry.group_multiplier,
+                group_description=entry.group_description,
+                concurrency=entry.concurrency,
+                image_model_type=entry.image_model_type,
+                video_model_type=entry.video_model_type,
+                supports_tool_calls=entry.tool_calls,
+                supports_json_output=entry.json_output,
+                supports_strict_output=entry.strict_output,
+                # 非 OpenAI 原生协议分组（如 Anthropic/Gemini）经 chat_completions 转发时需在提示词附带 Schema；
+                # OpenAI 原生分组已由 response_format.json_schema 注入，避免重复下发大体积 Schema 拖慢首字延迟。
+                schema_in_prompt=bool(
+                    entry.schema_in_prompt
+                    or (catalog.groups and entry.strict_output and entry.text_api == "chat_completions" and group_platform != "openai")
+                ),
+                text_api=entry.text_api,
+                processing_options=processing_options or None,
+            )
             raw = entry.pricing or {}
             tariff = public_tariff(raw)
             if entry.video_model_type and raw.get("type") == "video":
                 unit = raw.get("billing_unit", "token")
                 tariff["billing_unit"] = "per_video" if unit == "call" else unit
+            values["platform_pricing"] = tariff or None
             if row:
-                if entry.video_model_type and tariff.get('type') == 'video' and tariff.get('prices'):
-                    # Refresh base rates and tiers together; keep locally configured markups.
+                if tariff and not bool(getattr(row, "local_pricing_override", False)):
                     local = row.pricing or {}
-                    values['pricing'] = {**tariff, **{key: local[key] for key in ('discount', 'discount_description') if key in local}}
-                elif tariff.get('type') in {'remove_watermark', 'remove_subtitles'}:
-                    local = row.pricing or {}
-                    values['pricing'] = {**tariff, **{key: local[key] for key in ('discount', 'discount_description') if key in local}}
+                    values["pricing"] = {**tariff, **{k: local[k] for k in ("discount", "discount_description") if k in local}}
                 row.update_from_dict(values)
                 await row.save(using_db=db, update_fields=[*values, "updated_at"])
+                kept_ids.add(row.id)
             else:
-                await AiModelConfig.create(using_db=db, model=entry.id, scope=SYNC_SCOPE,
-                    pricing=tariff or None, **values)
-        if unsupported and not seen:
-            # Keep local prices and outstanding receipt associations; stale channels must not be offered.
-            await synced.exclude(model__in=unsupported).update(is_active=False)
+                created = await AiModelConfig.create(
+                    using_db=db,
+                    model=entry.id,
+                    scope=SYNC_SCOPE,
+                    pricing=tariff or None,
+                    local_pricing_override=False,
+                    **values,
+                )
+                kept_ids.add(created.id)
+
+        if unsupported and not seen_keys:
+            await synced.exclude(id__in=kept_ids).update(is_active=False)
         else:
-            await synced.exclude(model__in=seen.union(unsupported)).delete()
+            if kept_ids:
+                await synced.exclude(id__in=kept_ids).delete()
+            else:
+                await synced.delete()
+
         from services.model_config_seed import remove_unused_seed_configs
         await remove_unused_seed_configs(db)
         if replacement:
             await query.update(api_key=key)
-    return {"connected": True, "synced": len(seen), **({"unsupported": unsupported} if unsupported else {})}
+    return {
+        "connected": True,
+        "synced": len(seen_keys),
+        **({"groups": len(catalog.groups)} if catalog.groups else {}),
+        **({"unsupported": unsupported} if unsupported else {}),
+    }

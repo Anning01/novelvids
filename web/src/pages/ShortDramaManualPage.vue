@@ -95,6 +95,7 @@ const assetDrawerMode = ref<'ai' | 'library' | 'upload'>('ai')
 const showBatchDialog = ref(false)
 const batchGenerating = ref(false)
 const submittingExtraction = ref(false)
+const extractionCompleted = ref(false)
 const extractionTask = ref<AiTask | null>(null)
 const extractionSubmissionError = ref('')
 const dismissedExtractionId = ref('')
@@ -175,6 +176,21 @@ const extractionTaskActive = computed(() => {
   return status === TaskStatusEnum.PENDING || status === TaskStatusEnum.PROCESSING || status === TaskStatusEnum.QUEUED
 })
 const extractionBusy = computed(() => submittingExtraction.value || extractionTaskActive.value)
+const chapterHasAssets = computed(() => {
+  const chapter = selectedChapter.value
+  if (!chapter) return assets.value.length > 0
+  return assetScope.value === 'chapter'
+    ? assets.value.length > 0
+    : assets.value.some(item => item.source_chapters?.includes(chapter.number))
+})
+const chapterExtracted = computed(() => extractionCompleted.value)
+const showToolbarExtraction = computed(() => (
+  project.value.creationMode === 'agent' && (chapterExtracted.value || Boolean(visibleAssets.value.length) || loading.value)
+))
+function hasExtractedChapter(task: AiTask | null | undefined, hasAssets: boolean) {
+  if (!task) return false
+  return task.status === TaskStatusEnum.COMPLETED || hasAssets
+}
 const extractionTaskFailed = computed(() => extractionTask.value?.status === TaskStatusEnum.FAILED
   || extractionTask.value?.status === TaskStatusEnum.CANCELLED)
 const extractionStatusVisible = computed(() => {
@@ -254,6 +270,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
     }
     selectedChapter.value = chapterResponse?.data ?? null
     assets.value = assetResponse.data.items
+    extractionCompleted.value = hasExtractedChapter(extractionResponse?.data, chapterHasAssets.value)
     extractionTask.value = extractionResponse?.data?.status === TaskStatusEnum.COMPLETED
       ? null
       : extractionResponse?.data ?? null
@@ -273,6 +290,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
 async function selectChapter(chapter: Chapter) {
   if (chapter.id === selectedChapter.value?.id) return
   extractionPollVersion++
+  extractionCompleted.value = false
   extractionTask.value = null
   extractionSubmissionError.value = ''
   await router.replace({ query: { ...route.query, chapter: String(chapter.id) } })
@@ -310,10 +328,11 @@ async function refreshWorkspaceState() {
     if (!pageAlive || revision !== workspaceRefreshVersion || pollRevision !== extractionPollVersion
       || projectIdAtStart !== projectId.value || chapterId !== selectedChapter.value?.id || scope !== assetScope.value) return
     extractionPollVersion++
-    extractionTask.value = latest?.data?.status === TaskStatusEnum.COMPLETED ? null : latest?.data ?? null
-    extractionSubmissionError.value = ''
     // Keep an open editor's draft; refresh the saved cards and current task only.
     assets.value = currentAssets.data.items
+    extractionCompleted.value = hasExtractedChapter(latest?.data, chapterHasAssets.value)
+    extractionTask.value = latest?.data?.status === TaskStatusEnum.COMPLETED ? null : latest?.data ?? null
+    extractionSubmissionError.value = ''
     void resumeActiveGenerations()
     if (extractionTaskActive.value && extractionTask.value) void monitorExtractionTask(extractionTask.value.id)
   } catch (error) {
@@ -378,6 +397,7 @@ async function monitorExtractionTask(taskId: string, notifyWhenComplete = false)
     }
     if (!pageAlive || pollVersion !== extractionPollVersion) return
     if (task.status === TaskStatusEnum.COMPLETED) {
+      extractionCompleted.value = true
       extractionTask.value = null
       await refreshAssets()
       if (notifyWhenComplete) notice.success(tr('第 {p0} 章资产提取完成', { p0: selectedChapter.value?.number || '-' }))
@@ -816,23 +836,23 @@ onBeforeUnmount(() => {
               <AppButton type="button" variant="ghost" size="xs" :active="assetScope === 'chapter'" :aria-pressed="assetScope === 'chapter'" @click="setAssetScope('chapter')">{{ tr('当前章节') }}</AppButton>
             </div>
           </div>
-          <TaskSkillPicker v-if="project.creationMode === 'agent' && (visibleAssets.length || loading)" v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
-          <StageModelSelect v-if="project.creationMode === 'agent' && (visibleAssets.length || loading)" v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
+          <TaskSkillPicker v-if="showToolbarExtraction" v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
+          <StageModelSelect v-if="showToolbarExtraction" v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
           <AppButton
-            v-if="(visibleAssets.length || loading) && project.creationMode === 'agent'"
+            v-if="showToolbarExtraction"
             type="button"
             variant="secondary"
             size="sm"
             :loading="extractionBusy"
             :disabled="!selectedChapter || !stageModelId || extractionBusy"
-            :aria-label="tr('提取本章资产')"
-            :title="selectedChapter ? tr('提取第 {p0} 章资产', { p0: selectedChapter.number }) : tr('请先在剧本阶段选择章节')"
+            :aria-label="chapterExtracted ? tr('重新提取本章资产') : tr('提取本章资产')"
+            :title="selectedChapter ? tr(chapterExtracted ? '重新提取第 {p0} 章资产' : '提取第 {p0} 章资产', { p0: selectedChapter.number }) : tr('请先在剧本阶段选择章节')"
             @click="extractSelectedChapterAssets"
           >
             <Boxes v-if="!extractionBusy" :size="15" />
-            {{ extractionBusy ? tr('正在提取本章') : tr('提取本章资产') }}
+            {{ extractionBusy ? tr('正在提取本章') : chapterExtracted ? tr('重新提取本章资产') : tr('提取本章资产') }}
           </AppButton>
-          <i v-if="project.creationMode === 'agent'" />
+          <i v-if="showToolbarExtraction" />
           <span>{{ activeTabConfig.label }}{{ tr('总计') }} <strong>{{ visibleAssets.length }}</strong></span>
           <i />
           <span><Check :size="13" />{{ tr('已完成') }} {{ completedCount }}</span>
@@ -869,8 +889,8 @@ onBeforeUnmount(() => {
       <div v-else-if="!visibleAssets.length" class="workspace-state empty-state">
         <span class="empty-icon"><component :is="activeTabConfig.icon" :size="32" /></span>
         <strong>{{ tr('暂无') }}{{ activeTabConfig.label }}</strong>
-        <p>{{ assetScope === 'chapter' ? tr('可从项目加入已有{p0}。', { p0: activeTabConfig.label }) : project.creationMode === 'agent' ? tr('从本章正文提取角色、场景与道具，再和助手一起完善画面。') : tr('添加第一个{p0}，开始搭建你的短剧世界。', { p0: activeTabConfig.label }) }}</p>
-        <div v-if="project.creationMode === 'agent'" class="stage-actions">
+        <p>{{ assetScope === 'chapter' ? tr('可从项目加入已有{p0}。', { p0: activeTabConfig.label }) : project.creationMode === 'agent' && !chapterExtracted ? tr('从本章正文提取角色、场景与道具，再和助手一起完善画面。') : tr('添加第一个{p0}，开始搭建你的短剧世界。', { p0: activeTabConfig.label }) }}</p>
+        <div v-if="project.creationMode === 'agent' && !chapterExtracted" class="stage-actions">
           <TaskSkillPicker v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
           <StageModelSelect v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
           <AppButton type="button" variant="primary" size="sm" :loading="extractionBusy" :disabled="!selectedChapter || !stageModelId || extractionBusy" @click="extractSelectedChapterAssets"><Boxes :size="15" />{{ tr('提取本章资产') }}</AppButton>

@@ -122,3 +122,29 @@ it('requires explicit confirmation of named teams before deleting their owner', 
   expect(remove).toHaveBeenCalledWith(7, [8])
   wrapper.unmount()
 })
+
+it('edits user nickname through modal dialog', async () => {
+  vi.spyOn(api, 'userStats').mockResolvedValue({ data: { user_count: 1, user_total_cost: 0, team_count: 0, team_balance_total: 0 } } as never)
+  vi.spyOn(api, 'users').mockResolvedValue({
+    data: {
+      items: [{ id: 5, username: 'creator5', nickname: '旧昵称', is_super_admin: false, status: 1, created_at: '2026-09-01 12:00:00', total_cost: 0, team_count: 0 }],
+      pagination: { total: 1, page: 1, page_size: 20, pages: 1 },
+    },
+  } as never)
+  const patchSpy = vi.spyOn(api, 'updateUser').mockResolvedValue({ data: {} } as never)
+
+  const wrapper = mountPage()
+  await flushPromises()
+
+  const editBtn = wrapper.findAll('button').find(b => b.text() === '编辑')
+  expect(editBtn).toBeDefined()
+  await editBtn!.trigger('click')
+  await flushPromises()
+
+  await wrapper.get('.dialog-card input[type="text"]').setValue('新导演昵称')
+  await wrapper.get('.dialog-card').trigger('submit')
+  await flushPromises()
+
+  expect(patchSpy).toHaveBeenCalledWith(5, { nickname: '新导演昵称' })
+  wrapper.unmount()
+})

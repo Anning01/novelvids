@@ -121,6 +121,72 @@ class LocalProvider(OSSProvider):
     name = "local"
 
 
+class DynamicOSSProxy(OSSProvider):
+    """热切换对象存储代理：使全项目通过 `from services.oss import oss` 持有的引用在系统设置变更后即时生效。"""
+
+    def __init__(self, initial: OSSProvider) -> None:
+        self._delegate: OSSProvider = initial
+        self.studio_direct_enabled: bool = False
+
+    def set_delegate(self, provider: OSSProvider, *, studio_direct: bool = False) -> None:
+        self._delegate = provider
+        self.studio_direct_enabled = bool(studio_direct and provider.enabled)
+
+    @property
+    def delegate(self) -> OSSProvider:
+        return self._delegate
+
+    @property
+    def name(self) -> str:  # type: ignore[override]
+        return self._delegate.name
+
+    @property
+    def enabled(self) -> bool:
+        return self._delegate.enabled
+
+    def sign_form_upload(self, key: str, content_type: str, max_size: int, **kwargs) -> dict:
+        if kwargs:
+            try:
+                return self._delegate.sign_form_upload(key, content_type, max_size, **kwargs)  # type: ignore[call-arg]
+            except TypeError:
+                pass
+        return self._delegate.sign_form_upload(key, content_type, max_size)
+
+    def public_url(self, key: str) -> str:
+        return self._delegate.public_url(key)
+
+    async def get_bytes(self, key: str) -> bytes:
+        return await self._delegate.get_bytes(key)
+
+    async def put_bytes(
+        self,
+        key: str,
+        data: bytes,
+        content_type: str,
+        *,
+        cache_control: str | None = None,
+    ) -> None:
+        await self._delegate.put_bytes(key, data, content_type, cache_control=cache_control)
+
+    async def download_to_file(self, key: str, destination: Path) -> None:
+        await self._delegate.download_to_file(key, destination)
+
+    def open_download(self, key: str, *, byte_range: str | None = None) -> AbstractAsyncContextManager[httpx.Response]:
+        return self._delegate.open_download(key, byte_range=byte_range)
+
+    async def put_file(self, key: str, source: Path, content_type: str) -> None:
+        await self._delegate.put_file(key, source, content_type)
+
+    async def delete(self, key: str) -> None:
+        await self._delegate.delete(key)
+
+    def resolve_url(self, raw: str | None) -> str | None:
+        return self._delegate.resolve_url(raw)
+
+    def normalize_media_ref(self, raw: str | None) -> str | None:
+        return self._delegate.normalize_media_ref(raw)
+
+
 def _build_provider() -> OSSProvider:
     if settings.DEPLOYMENT_ROLE != "studio" and settings.OSS_PROVIDER == "aliyun":
         from services.oss.aliyun import AliyunProvider
@@ -136,7 +202,79 @@ def _build_provider() -> OSSProvider:
     return LocalProvider()
 
 
-oss: OSSProvider = _build_provider()
+def build_provider_from_system_settings(raw: dict) -> OSSProvider:
+    driver = str(raw.get("storage_driver") or "local").strip().lower()
+    if driver == "aliyun_oss":
+        from services.oss.aliyun import AliyunProvider
+
+        provider = AliyunProvider(
+            bucket=str(raw.get("oss_bucket") or ""),
+            endpoint=str(raw.get("oss_endpoint") or ""),
+            internal_endpoint=str(raw.get("oss_endpoint") or ""),
+            public_base=str(raw.get("oss_public_base_url") or ""),
+            access_key_id=str(raw.get("oss_access_key_id") or ""),
+            access_key_secret=str(raw.get("oss_access_key_secret") or ""),
+        )
+        return provider if provider.enabled else LocalProvider()
+
+    if driver == "s3":
+        from services.oss.s3 import S3Provider
+
+        provider = S3Provider(
+            endpoint=str(raw.get("s3_endpoint") or ""),
+            bucket=str(raw.get("s3_bucket") or ""),
+            access_key_id=str(raw.get("s3_access_key_id") or ""),
+            secret_access_key=str(raw.get("s3_secret_access_key") or ""),
+            region=str(raw.get("s3_region") or "auto"),
+            public_base=str(raw.get("s3_public_base_url") or ""),
+            prefix=str(raw.get("s3_prefix") or ""),
+            force_path_style=bool(raw.get("s3_force_path_style")),
+        )
+        return provider if provider.enabled else LocalProvider()
+
+    if driver == "hybrid":
+        from services.oss.aliyun import AliyunProvider
+        from services.oss.hybrid import HybridProvider
+        from services.oss.s3 import S3Provider
+
+        s3_prov = S3Provider(
+            endpoint=str(raw.get("s3_endpoint") or ""),
+            bucket=str(raw.get("s3_bucket") or ""),
+            access_key_id=str(raw.get("s3_access_key_id") or ""),
+            secret_access_key=str(raw.get("s3_secret_access_key") or ""),
+            region=str(raw.get("s3_region") or "auto"),
+            public_base=str(raw.get("s3_public_base_url") or ""),
+            prefix=str(raw.get("s3_prefix") or ""),
+            force_path_style=bool(raw.get("s3_force_path_style")),
+        )
+        ali_prov = AliyunProvider(
+            bucket=str(raw.get("oss_bucket") or ""),
+            endpoint=str(raw.get("oss_endpoint") or ""),
+            internal_endpoint=str(raw.get("oss_endpoint") or ""),
+            public_base=str(raw.get("oss_public_base_url") or ""),
+            access_key_id=str(raw.get("oss_access_key_id") or ""),
+            access_key_secret=str(raw.get("oss_access_key_secret") or ""),
+        )
+        hybrid = HybridProvider(
+            primary=s3_prov,
+            temp_oss=ali_prov,
+            large_threshold_mb=float(raw.get("hybrid_large_threshold_mb") or 10),
+            temp_expire_days=int(raw.get("oss_temp_expire_days") or 2),
+        )
+        return hybrid if hybrid.enabled else LocalProvider()
+
+    return LocalProvider()
+
+
+oss: DynamicOSSProxy = DynamicOSSProxy(_build_provider())
+
+
+def configure_oss_from_raw(raw: dict) -> OSSProvider:
+    """根据系统设置动态切换对象存储驱动（local / aliyun_oss / s3 / hybrid）。"""
+    driver = str(raw.get("storage_driver") or "local").strip().lower()
+    provider = build_provider_from_system_settings(raw)
+    oss.set_delegate(provider, studio_direct=(driver in {"aliyun_oss", "s3", "hybrid"} and provider.enabled))
+    return provider
 
 
 def resolve_media_url(raw: str | None) -> str | None:

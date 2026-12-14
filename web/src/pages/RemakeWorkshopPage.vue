@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -499,7 +500,7 @@ onBeforeUnmount(() => {
           :menu-label="tr('视频拆解模型')"
           menu-width="trigger"
           :disabled="creating || !capabilities.analysis_models.length"
-          :options="capabilities.analysis_models.length ? capabilities.analysis_models.map(model => ({value: String(model.id), label: model.name})) : [{value: '', label: tr('暂无可用的视频拆解模型')}]"
+          :options="capabilities.analysis_models.length ? capabilities.analysis_models.map(model => toGroupedSelectOption(model)) : [{value: '', label: tr('暂无可用的视频拆解模型')}]"
           @update:model-value="analysisModelId = $event ? Number($event) : null"
         >
           <template #leading><Sparkles :size="15" /></template>
@@ -512,7 +513,7 @@ onBeforeUnmount(() => {
         </AppSelect>
         <AppSelect v-model="styleKey" class="style-select" :ariaLabel="tr('视觉风格')" :menu-label="tr('风格')" :menu-width="230" :max-menu-height="404" align="end" :options="visualStyleOptions">
           <template #leading="{ option }">
-            <img v-if="option.image" class="select-thumbnail" :src="option.image" alt="" />
+            <img v-if="option?.image" class="select-thumbnail" :src="option.image" alt="" />
             <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
           </template>
           <template #option-leading="{ option }">

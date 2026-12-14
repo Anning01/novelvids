@@ -1,9 +1,10 @@
 """鉴权 API 的请求/响应模型。"""
 
+import re
 from datetime import datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from config import settings
 
@@ -22,7 +23,7 @@ def _serialize_money(value: Decimal | None) -> float:
 
 
 class LoginIn(BaseModel):
-    username: str = Field(min_length=1, max_length=100, description="用户名")
+    username: str = Field(min_length=1, max_length=160, description="登录邮箱或用户名")
     password: str = Field(min_length=1, max_length=200, description="密码")
 
 
@@ -34,27 +35,51 @@ class ChangePasswordIn(BaseModel):
 
 
 class RegisterIn(BaseModel):
-    """注册普通账号；提供邀请令牌时同时加入被邀请的团队。"""
+    """注册普通账号（支持仅传 email + password 自动生成默认用户名与昵称；兼容旧版 username 参数）。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    username: str = Field(min_length=1, max_length=100, description="用户名")
+    username: str | None = Field(None, max_length=100, description="可选用户名（留空时由邮箱自动生成）")
     password: str = Field(min_length=8, max_length=200, description="密码（至少 8 位）")
-    nickname: str = Field("", max_length=100, description="昵称")
+    nickname: str = Field("", max_length=100, description="可选昵称（留空时默认取邮箱前缀）")
     invite_token: str | None = Field(None, min_length=1, max_length=64, description="可选邀请令牌")
+    email: str | None = Field(None, max_length=160, description="注册邮箱")
+    email_code: str | None = Field(None, max_length=16, description="邮箱验证码")
+    website: str = Field("", max_length=200, description="反机器人蜜罐字段（正常用户恒为空）")
 
-    @field_validator('username')
+    @field_validator("username")
     @classmethod
-    def normalize_username(cls, value: str) -> str:
+    def normalize_username(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         value = value.strip()
         if not value:
-            raise ValueError('用户名不能为空')
+            raise ValueError("用户名不能为空")
         return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", cleaned):
+            raise ValueError("请输入有效的邮箱地址")
+        return cleaned
+
+    @model_validator(mode="after")
+    def require_email_or_username(self) -> "RegisterIn":
+        if not self.email and not self.username:
+            raise ValueError("请输入注册邮箱")
+        return self
 
 
 class ProfileUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     nickname: str = Field(min_length=1, max_length=100)
+    bio: str | None = Field(None, max_length=200)
 
 
 class UserOut(BaseModel):
@@ -63,6 +88,8 @@ class UserOut(BaseModel):
     id: int
     username: str
     nickname: str = ""
+    bio: str = ""
+    email: str | None = None
     avatar_url: str = ""
     is_super_admin: bool = False
     created_at: datetime | str | None = ""

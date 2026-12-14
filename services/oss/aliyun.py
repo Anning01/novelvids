@@ -20,6 +20,15 @@ from services.oss.base import OSSProvider
 _MAX_DIRECT_UPLOAD = 5 * 1024 * 1024 * 1024  # 直传策略默认上限 5GB
 
 
+def _strip_endpoint_scheme(ep: str) -> str:
+    cleaned = (ep or "").strip().rstrip("/")
+    if cleaned.startswith("https://"):
+        cleaned = cleaned[len("https://") :]
+    elif cleaned.startswith("http://"):
+        cleaned = cleaned[len("http://") :]
+    return cleaned.rstrip("/")
+
+
 class AliyunProvider(OSSProvider):
     name = "aliyun"
 
@@ -33,12 +42,15 @@ class AliyunProvider(OSSProvider):
         access_key_id: str,
         access_key_secret: str,
     ):
-        self.bucket = bucket
-        self.endpoint = endpoint
-        self.internal_endpoint = internal_endpoint or endpoint
-        self.public_base = (public_base or "").rstrip("/")
-        self.access_key_id = access_key_id
-        self.access_key_secret = access_key_secret
+        self.bucket = (bucket or "").strip()
+        self.endpoint = _strip_endpoint_scheme(endpoint)
+        self.internal_endpoint = _strip_endpoint_scheme(internal_endpoint) or self.endpoint
+        raw_pub = (public_base or "").strip().rstrip("/")
+        if raw_pub and not raw_pub.startswith(("http://", "https://")):
+            raw_pub = "https://" + raw_pub
+        self.public_base = raw_pub
+        self.access_key_id = (access_key_id or "").strip()
+        self.access_key_secret = (access_key_secret or "").strip()
 
     @property
     def enabled(self) -> bool:
@@ -64,19 +76,19 @@ class AliyunProvider(OSSProvider):
         """
         if not raw:
             return raw
-        if raw.startswith(("uploads/", "remake/")):
+        if raw.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
             return self.public_url(raw)
         return raw
 
     def _normalize_aliyun_url(self, raw: str) -> str:
         """把指向本桶的完整 URL 降级为对象 key（去掉 query 与域名前缀）。"""
-        if raw.startswith(("uploads/", "remake/")):
+        if raw.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
             return raw
         if raw.startswith("http://") or raw.startswith("https://"):
             for base in self._public_bases():
                 if raw.startswith(base + "/"):
                     key, _ = _split_query(raw[len(base) + 1 :])
-                    if key.startswith(("uploads/", "remake/")):
+                    if key.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
                         return key
         return raw
 

@@ -40,7 +40,15 @@ const router = createRouter({
     { path: '/novel/:novelId/chapter/:chapterId/step/:stepId', component: () => import('./pages/WorkflowPage.vue') },
     { path: '/resource-library', component: () => import('./pages/ResourceLibraryPage.vue') },
     { path: '/assets', component: () => import('./pages/VideosPage.vue'), beforeEnter: to => to.query.scope === 'public' ? { path: '/resource-library', query: { kind: to.query.category === 'audio' ? 'voice' : 'character' } } : true },
-    { path: '/settings', component: () => import('./pages/ConfigPage.vue'), meta: { roles: ['admin'], superOnly: true } },
+    { path: '/models', component: () => import('./pages/ConfigPage.vue'), meta: { roles: ['admin'] } },
+    {
+      path: '/settings',
+      component: () => import('./pages/SystemSettingsPage.vue'),
+      meta: { roles: ['admin'], superOnly: true },
+      beforeEnter: to => (to.query.cat_auth_session || to.query.cat_auth_cancelled)
+        ? { path: '/models', query: to.query }
+        : true,
+    },
     { path: '/billing', component: () => import('./pages/BillingPage.vue'), meta: { roles: ['admin', 'creator'] } },
     { path: '/skills', component: () => import('./pages/SkillsPage.vue'), meta: { roles: ['admin', 'creator'] } },
     { path: '/members', name: 'members', component: () => import('./pages/MembersPage.vue'), meta: { roles: ['admin'] } },
@@ -48,7 +56,7 @@ const router = createRouter({
     { path: '/users', name: 'users', component: () => import('./pages/UsersPage.vue'), meta: { roles: ['admin'], superOnly: true } },
     { path: '/orders', name: 'orders', component: () => import('./pages/OrdersPage.vue') },
     { path: '/videos', redirect: '/assets' },
-    { path: '/config', redirect: '/settings' },
+    { path: '/config', redirect: '/models' },
   ],
 })
 
@@ -56,7 +64,7 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (!auth.ready) await auth.bootstrap()
   if (auth.deploymentRole === 'platform') {
-    if (!to.meta.platformOnly && !['/login','/register','/profile','/billing','/orders','/teams','/members','/users','/settings'].includes(to.path) && to.name !== 'invite') {
+    if (!to.meta.platformOnly && !['/login','/register','/profile','/billing','/orders','/teams','/members','/users','/models','/settings'].includes(to.path) && to.name !== 'invite') {
       return auth.canAccessBilling ? '/platform/usage' : '/platform/models'
     }
     if (['/platform/usage','/platform/keys'].includes(to.path) && auth.isLoggedIn && !auth.canAccessBilling) return '/platform/models'

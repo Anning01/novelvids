@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import textwrap
 import time
 import uuid
 from decimal import Decimal
@@ -34,6 +35,16 @@ def _sanitize_wechat_text(text: str) -> str:
     return "".join(ch for ch in text if ord(ch) <= 0xFFFF).strip()
 
 
+def _normalize_pem_bytes(raw_pem: str, kind: str) -> bytes:
+    cleaned = (raw_pem or "").strip()
+    if "-----BEGIN " in cleaned:
+        return cleaned.encode("utf-8")
+    compact = "".join(cleaned.split())
+    wrapped = "\n".join(textwrap.wrap(compact, 64))
+    header = "PRIVATE KEY" if kind == "private" else "PUBLIC KEY"
+    return f"-----BEGIN {header}-----\n{wrapped}\n-----END {header}-----".encode("utf-8")
+
+
 class WeChatPayError(RuntimeError):
     """微信支付异常。"""
 
@@ -58,10 +69,35 @@ class WeChatPayService:
         self._private_key = self._load_private_key()
         self._public_key = self._load_public_key()
 
+    def configure_from_raw(self, raw: dict[str, Any]) -> None:
+        """从系统设置动态热重载微信支付商户参数与公私钥（无需重启进程）。"""
+        if str(raw.get("wxpay_app_id") or "").strip():
+            self.app_id = str(raw["wxpay_app_id"]).strip()
+        if str(raw.get("wxpay_mch_id") or "").strip():
+            self.mch_id = str(raw["wxpay_mch_id"]).strip()
+        if str(raw.get("wxpay_api_v3_key") or "").strip():
+            self.api_v3_key = str(raw["wxpay_api_v3_key"]).strip()
+        if str(raw.get("wxpay_serial_no") or "").strip():
+            self.serial_no = str(raw["wxpay_serial_no"]).strip()
+        if str(raw.get("wxpay_private_key") or "").strip():
+            self.private_key_pem = str(raw["wxpay_private_key"]).strip()
+        if str(raw.get("wxpay_public_key") or "").strip():
+            self.public_key_pem = str(raw["wxpay_public_key"]).strip()
+        if "wxpay_public_key_id" in raw and raw.get("wxpay_public_key_id") is not None:
+            val = str(raw.get("wxpay_public_key_id") or "").strip()
+            if val or not settings.WECHAT_PAY_PUBLIC_KEY_ID:
+                self.public_key_id = val
+        if str(raw.get("wxpay_notify_url") or "").strip():
+            self.notify_url = str(raw["wxpay_notify_url"]).strip()
+        elif str(raw.get("api_endpoint") or "").strip() and not settings.WECHAT_PAY_NOTIFY_URL:
+            self.notify_url = f"{str(raw['api_endpoint']).strip().rstrip('/')}/api/payment/wechat/notify"
+        self._private_key = self._load_private_key()
+        self._public_key = self._load_public_key()
+
     def _load_public_key(self) -> Any:
         pem_bytes: bytes | None = None
         if self.public_key_pem:
-            pem_bytes = self.public_key_pem.encode("utf-8")
+            pem_bytes = _normalize_pem_bytes(self.public_key_pem, "public")
         elif self.public_key_path:
             path = Path(self.public_key_path)
             if path.is_file():
@@ -79,7 +115,7 @@ class WeChatPayService:
     def _load_private_key(self) -> Any:
         pem_bytes: bytes | None = None
         if self.private_key_pem:
-            pem_bytes = self.private_key_pem.encode("utf-8")
+            pem_bytes = _normalize_pem_bytes(self.private_key_pem, "private")
         elif self.private_key_path:
             path = Path(self.private_key_path)
             if path.is_file():

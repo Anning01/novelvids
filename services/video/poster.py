@@ -64,10 +64,10 @@ def video_poster_reference(
     elif raw.startswith(("./media/", "media/")):
         prefix = "/media/"
         raw = raw.split("media/", 1)[1]
-    elif not raw.startswith(("uploads/", "remake/")):
+    elif not raw.startswith(("uploads/", "remake/", "video-erasure/")):
         return None
     path = PurePosixPath(raw)
-    if not path.name or path.suffix.lower() not in {".mp4", ".mov", ".webm"}:
+    if not path.name or path.suffix.lower() not in {".mp4", ".mov", ".webm", ".m4v", ".mkv"}:
         return None
     poster = path.parent / "posters" / f"{path.stem}-{kind}.webp"
     return f"{prefix}{poster.as_posix()}"
@@ -77,7 +77,7 @@ class VideoPosterService:
     async def extract_and_store(
         self,
         video_reference: str,
-        video_id: int,
+        video_id: int | str,
     ) -> dict[str, str]:
         stored = normalize_media_url(video_reference) or video_reference
         with TemporaryDirectory(prefix=f"novelvids-poster-{video_id}-") as directory:
@@ -97,7 +97,7 @@ class VideoPosterService:
         self,
         video_path: Path,
         video_reference: str,
-        video_id: int,
+        video_id: int | str,
     ) -> dict[str, str]:
         stored = normalize_media_url(video_reference) or video_reference
         references = {
@@ -113,7 +113,7 @@ class VideoPosterService:
             frame_bytes = await asyncio.to_thread(frame_path.read_bytes)
             derivatives = await asyncio.to_thread(render_cover_derivatives, frame_bytes)
 
-        if oss.enabled and stored.startswith(("uploads/", "remake/")):
+        if oss.enabled and stored.startswith(("uploads/", "remake/", "video-erasure/")):
             for kind, data in derivatives.items():
                 key = video_poster_reference(stored, kind)
                 if key:

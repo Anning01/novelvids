@@ -38,6 +38,8 @@ class ErasureUploadOut(BaseModel):
     duration_seconds: float
     width: int
     height: int
+    poster_url: Optional[str] = None
+    poster_thumbnail_url: Optional[str] = None
 
 
 class ErasureTaskCreateIn(BaseModel):
@@ -63,6 +65,12 @@ class ErasureModelOptionOut(BaseModel):
     discount: float
     discount_description: Optional[str] = None
     concurrency: int
+    group_id: Optional[int] = None
+    group_key: Optional[str] = None
+    group_name: Optional[str] = None
+    group_multiplier: Optional[float] = None
+    group_description: Optional[str] = None
+    is_default: bool = False
 
 
 class ErasureCapabilitiesOut(BaseModel):
@@ -90,6 +98,10 @@ class ErasureTaskOut(BaseModel):
     result_media_ref: Optional[str] = None
     result_url: Optional[str] = None
     result_size_bytes: Optional[int] = None
+    poster_url: Optional[str] = None
+    poster_thumbnail_url: Optional[str] = None
+    source_poster_url: Optional[str] = None
+    source_poster_thumbnail_url: Optional[str] = None
     model_config_id: Optional[int] = None
     model_name: Optional[str] = None
     estimated_cost: float

@@ -77,7 +77,13 @@ export interface ProjectProduction {
   state: 'not_started' | 'in_progress' | 'ready'
 }
 export interface ProjectOverviewItem extends Novel {
-  remake?: { source_count: number; analyzed_count: number } | null
+  remake?: {
+    source_count: number
+    analyzed_count: number
+    source_duration_seconds?: number
+    source_resolution?: string | null
+    source_filename?: string | null
+  } | null
   production: ProjectProduction
   clip?: { kind?: 'image' | 'gif' | 'video' | null; resolution?: string | null; preview?: string | null; thumbnail?: string | null } | null
 }
@@ -162,9 +168,9 @@ export interface AiTask {
   updated_at?: string
 }
 export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure'
-export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare'
+export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare' | 'nano_banana_pro' | 'grok_imagine_image' | (string & {})
 export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]> }
-export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; capabilities: ImageGenerationCapabilities }
+export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; capabilities: ImageGenerationCapabilities }
 export type VideoGenerationModelType = 'seedance_2' | 'seedance_2_fast' | 'seedance_2_mini' | 'seedance_2_5' | 'seedance_2_5_flash' | 'minimax_h3' | 'minimax_h3_autodl' | 'guangying_100' | 'wan_3'
 export interface VideoGenerationOptions {
   auto_enhancement?: AutoEnhancement | null
@@ -237,7 +243,7 @@ export interface VideoGenerationCapabilities {
   default_output_format: string
   default_generate_audio: boolean
 }
-export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; capabilities: VideoGenerationCapabilities }
+export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; capabilities: VideoGenerationCapabilities }
 export interface ModelPricing {
   type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles'
   currency: string
@@ -254,6 +260,7 @@ export interface ModelPricing {
   tiers?: Array<{ short_side_max: number; fps_max: number; price: number }>
   discount?: number
   discount_description?: string
+  local_pricing_override?: boolean
 }
 export interface GenerationCapabilities {
   text_pricing?: Record<string, ModelPricing>
@@ -265,11 +272,27 @@ export interface GenerationCapabilities {
   video_protocols?: Partial<Record<VideoGenerationModelType, Array<{ value: ImageApiProtocol; label: string; resolutions: string[] }>>>
   video_pricing?: Partial<Record<VideoGenerationModelType, ModelPricing>>
 }
-export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
+export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; is_default?: boolean; local_enabled?: boolean; local_pricing_override?: boolean; platform_pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
 export interface GeneralConfig { id: number; prompt_language: 'zh' | 'en'; created_at: string; updated_at: string }
 export interface AudioReference { id: number; nickname: string; gender: string; audio_url: string; avatar_url: string; asset_id: string; source?: 'system' | 'upload'; duration?: number | null; team_id?: number | null; is_active: boolean; created_at: string; updated_at: string }
 export interface DigitalHuman { id: number; country: string; age: number; gender: string; occupation: string; asset_id: string; image_url: string; is_active: boolean; created_at: string; updated_at: string }
-export interface EnumItem { value: number; label: string }
+export interface EnumItem {
+  value: number
+  label: string
+  description?: string
+  searchKeywords?: string
+  groupKey?: string
+  groupName?: string
+  groupPillLabel?: string
+  discountBadge?: string
+  discountTone?: 'emerald' | 'sky' | 'amber' | 'neutral'
+  discountSort?: number
+  billingModeBadge?: string
+  pricingDetail?: string
+  perkNote?: string
+  priceBadge?: string
+  isDefault?: boolean
+}
 export interface ConfigEnumItem { value: string | number; label: string; name?: string }
 export interface AllEnums {
   task_status: EnumItem[]
@@ -288,13 +311,14 @@ export interface PaginationResponse<T> {
     items: T[]
     pagination: { total: number; page: number; page_size: number; pages: number }
     member_limit?: number | null
+    summary?: Record<string, unknown> | null
   }
 }
 export interface SingleResponse<T> { code: number; message: string; data: T }
 
 export interface RemakeCapabilities {
   shot_duration?: { default: number; minimum: number; maximum: number }
-  analysis_models: Array<{ id: number; name: string }>
+  analysis_models: Array<{ id: number; name: string; model?: string; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }>
   media: { extensions: string[]; max_bytes: number; max_duration_seconds: number }
   aspect_ratios: string[]
   resolutions: string[]
@@ -403,6 +427,8 @@ export interface AuthUser {
   id: number
   username: string
   nickname: string
+  bio?: string
+  email?: string | null
   avatar_url: string
   is_super_admin: boolean
   created_at?: string
@@ -431,6 +457,20 @@ export interface AuthMe {
   owns_team?: boolean
 }
 
+export interface LoginAgreementDoc {
+  id: string
+  title: string
+  content_md?: string
+}
+
+export interface AuthOAuthProviders {
+  wechat?: boolean
+  wechat_mode?: 'mp' | 'open' | string
+  linuxdo?: boolean
+  github?: boolean
+  google?: boolean
+}
+
 export interface AuthStatus {
   deployment_role?: 'studio' | 'platform'
   enabled: boolean
@@ -439,8 +479,21 @@ export interface AuthStatus {
   legal_ready?: boolean
   legal_missing?: string[]
   registration_enabled?: boolean
+  email_verify_enabled?: boolean
+  password_reset_enabled?: boolean
+  login_agreement_mode?: 'checkbox' | 'modal' | string
+  login_agreements?: LoginAgreementDoc[]
+  oauth_providers?: AuthOAuthProviders
 }
-export interface RegisterInput { username: string; password: string; nickname?: string; invite_token?: string }
+export interface RegisterInput {
+  username?: string
+  password: string
+  nickname?: string
+  invite_token?: string
+  email?: string
+  email_code?: string
+  website?: string
+}
 export interface LoginResult { token: string; user: AuthUser }
 export interface QilingAttempt { attempt: string; authorization_url: string; expires_in: number }
 export type QilingPoll = { status: 'completed'; session: LoginResult } | { status: 'pending' | 'expired' | 'failed' | 'bound' }
@@ -477,7 +530,9 @@ export interface UploadPolicy {
   direct: boolean
   provider?: string
   key?: string
+  method?: 'POST' | 'PUT'
   upload_url?: string
+  headers?: Record<string, string>
   fields?: Record<string, string>
   public_url?: string
   filename?: string
@@ -516,6 +571,7 @@ export interface MemberItem {
   status: number
   total_cost: number | string
   cost_limit?: number | string | null
+  joined_at?: string | null
 }
 
 export interface InviteItem {
@@ -529,7 +585,7 @@ export interface BillingRecord {
   id: number
   novel_id: number
   task_type: number
-  billing_type: 'text' | 'image' | 'video' | 'media_processing' | 'asr'
+  billing_type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles' | string
   ai_task_id?: string | null
   video_id?: number | null
   model_config_id?: number | null
@@ -541,11 +597,12 @@ export interface BillingRecord {
   cost: number
   platform_cost?: string | null
   local_charge?: string | null
+  balance_after?: string | number | null
   settlement_status?: 'legacy' | 'pending' | 'settled' | 'review'
   currency: string
   status: number
   duration_seconds?: number | null
-  cost_source?: 'balance' | 'team_key' | string
+  cost_source?: 'balance' | 'team_key' | 'platform_key' | string
   team_id?: number | null
   user_id?: number | null
   created_at: string
@@ -555,17 +612,66 @@ export interface BillingRecord {
   record_count?: number
   turn_count?: number
   statuses?: number[]
+  task_display_id?: string | null
+  submitted_at?: string | null
+  finished_at?: string | null
+  progress?: number
+  stage?: string | null
+  group_id?: number | null
+  group_name?: string | null
+  preview_kind?: 'video' | 'image' | 'audio' | 'text' | 'conversation' | 'none'
+  media_urls?: string[]
+  source_media_url?: string | null
+  prompt_preview?: string | null
+  error_message?: string | null
 }
+
+export interface BillingQueryFilters {
+  novel_id?: number
+  recent_days?: number
+  start_date?: string
+  end_date?: string
+  modality?: string
+  group_name?: string
+  model_filter?: string
+  status_filter?: string
+  keyword?: string
+}
+
+export interface BillingDailyTrendPoint {
+  date: string
+  cost: number
+  count?: number
+  video_cost?: number
+  image_cost?: number
+  text_cost?: number
+  other_cost?: number
+}
+
+export interface BillingGroupStat {
+  group_id?: number | null
+  group_name: string
+  cost: number
+  record_count: number
+}
+
 export interface BillingSummary {
   total_cost: number
   total_records: number
-  platform_cost?: string
-  local_charge?: string
+  platform_cost?: string | number
+  local_charge?: string | number
   pending_records?: number
-  by_billing_type: Array<{ billing_type: string; cost: number }>
+  completed_records?: number
+  running_records?: number
+  failed_records?: number
+  avg_duration_seconds?: number | null
+  by_billing_type: Array<{ billing_type: string; cost: number; record_count?: number }>
   by_task_type: Array<{ task_type: number; cost: number }>
-  by_model: Array<{ model: string; cost: number; record_count?: number }>
-  daily_trend: Array<{ date: string; cost: number }>
+  by_model: Array<{ model: string; billing_type?: string; group_name?: string | null; cost: number; record_count?: number }>
+  by_group?: BillingGroupStat[]
+  daily_trend: BillingDailyTrendPoint[]
+  available_groups?: Array<{ group_key: string; group_name: string; count: number }>
+  available_models?: string[]
 }
 export interface BillingProject { novel_id: number; novel_name: string; total_cost: number; record_count: number; pending_records?: number }
 export interface BillingStatementFilters {
@@ -616,7 +722,7 @@ export interface RechargeOrder {
   out_trade_no: string
   team_id: number
   amount: number | string
-  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed'
+  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
   created_at: string
@@ -638,7 +744,7 @@ export interface RechargeOrderItem {
   username: string
   nickname: string
   amount: number | string
-  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunded'
+  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
   transaction_id?: string | null
@@ -699,6 +805,12 @@ export interface ErasureModelOption {
   discount: number
   discount_description?: string | null
   concurrency: number
+  group_id?: number | null
+  group_key?: string | null
+  group_name?: string | null
+  group_multiplier?: number | null
+  group_description?: string | null
+  is_default?: boolean
 }
 
 export interface ErasureCapabilities {
@@ -718,6 +830,8 @@ export interface ErasureUploadResult {
   duration_seconds: number
   width: number
   height: number
+  poster_url?: string | null
+  poster_thumbnail_url?: string | null
 }
 
 export interface ErasureHistoryProject {
@@ -767,6 +881,10 @@ export interface ErasureTaskItem {
   result_media_ref?: string | null
   result_url?: string | null
   result_size_bytes?: number | null
+  poster_url?: string | null
+  poster_thumbnail_url?: string | null
+  source_poster_url?: string | null
+  source_poster_thumbnail_url?: string | null
   model_config_id?: number | null
   model_name?: string | null
   estimated_cost: number
@@ -778,4 +896,73 @@ export interface ErasureTaskItem {
   created_at: string
   updated_at: string
   finished_at?: string | null
+}
+
+export interface PublicSystemSettings {
+  site_name: string
+  site_short_name: string
+  site_subtitle: string
+  page_title: string
+  site_url: string
+  api_endpoint: string
+  site_logo: string
+  prompt_language: 'zh' | 'en' | string
+  contact_info: string
+  doc_url: string
+  icp_beian: string
+  login_agreement_enabled: boolean
+  login_agreement_mode: 'checkbox' | 'modal' | string
+  login_agreement_updated_at: string
+  login_agreements: LoginAgreementDoc[]
+  registration_enabled: boolean
+  email_verify_enabled: boolean
+  password_reset_enabled: boolean
+  oauth_providers: AuthOAuthProviders
+  payment_enabled: boolean
+  payment_methods: string[]
+  payment_min_amount: number
+  payment_max_amount: number
+  payment_quick_amounts: number[]
+  release_banner_enabled?: boolean
+}
+
+export interface StudioReleaseLatest {
+  online: boolean
+  version: string
+  required: string[]
+  summary: string
+  summary_en: string
+  published_at?: string
+  html_url?: string
+}
+
+export interface StudioReleaseStatus {
+  installed: string
+  installed_summary?: string
+  installed_summary_en?: string
+  has_update?: boolean
+  busy?: boolean
+  runtime?: {
+    mode: 'source' | 'release' | string
+    branch?: string
+    commit?: string
+  }
+  latest: StudioReleaseLatest | null
+  updater: { phase: string; version?: string } | null
+}
+
+export interface EmailTemplateItem {
+  event: string
+  title: string
+  category: string
+  description: string
+  placeholders: string[]
+  subject: string
+  html: string
+  is_custom: boolean
+  updated_at: string
+  preview: {
+    subject: string
+    html: string
+  }
 }

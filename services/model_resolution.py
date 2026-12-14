@@ -20,7 +20,7 @@ async def resolve_scope_configs(
     `capability_filter(config) -> bool` 由调用方注入（控制器内聚其能力校验）。
     """
     official = await AiModelConfig.filter(is_active=True, team_id=None).order_by(
-        "-updated_at", "-id"
+        "-is_default", "-updated_at", "-id"
     )
     official = [c for c in official if task_type in _task_capabilities(c)]
     if capability_filter is not None:
@@ -39,7 +39,7 @@ async def resolve_scope_configs(
 
     team_configs = await AiModelConfig.filter(
         is_active=True, team_id=team_id
-    ).order_by("-updated_at", "-id")
+    ).order_by("-is_default", "-updated_at", "-id")
     team_configs = [
         c for c in team_configs if task_type in _task_capabilities(c)
     ]

@@ -24,6 +24,15 @@ export function estimateImageCost(
   pixels?: number,
 ): number {
   if (!pricing || pricing.type !== 'image') return 0
+  const mult = pricingDiscount(pricing)
+  const applyMult = (v: number) => (mult === 1 ? v : v * mult)
+  const input = pricing.input_image
+  const fee = input ? Math.max(0, inputCount - input.first_free) * input.price_per_image : 0
+  if (pricing.billing_unit === 'token') {
+    const approxOutTokens = (clarity === '4K' ? 4096 : clarity === '2K' ? 2048 : 1290) * count
+    const outCost = ((Number(pricing.output_price_per_1m) || 0) * approxOutTokens) / 1_000_000
+    return applyMult(outCost + fee)
+  }
   let tier = clarity ?? ''
   if (pricing.billing_unit === 'pixel_tier') {
     if (!pixels) return NaN
@@ -32,17 +41,18 @@ export function estimateImageCost(
     else if (pixels <= 4_630_000) tier = low ? 'low' : 'high_capped'
     else return NaN
   }
-  const input = pricing.input_image
-  const fee = input ? Math.max(0, inputCount - input.first_free) * input.price_per_image : 0
-  const unit = pricing.prices?.[tier] ?? (pricing.billing_unit === 'pixel_tier' ? NaN : 0)
-  return unit * count + fee
+  const unit = pricing.prices?.[tier] ?? pricing.prices?.['default'] ?? (pricing.billing_unit === 'pixel_tier' ? NaN : 0)
+  return applyMult(unit * count + fee)
 }
 
 export function estimateAssetImageCost(
   model: ImageGenerationModel | null, params: { clarity: string; aspectRatio: string; generationCount: number }, inputs: number,
 ) {
   if (model?.pricing?.type !== 'image') return NaN
-  if (model.pricing.billing_unit !== 'pixel_tier' && model.pricing.prices?.[params.clarity] == null) return NaN
+  if (model.pricing.billing_unit === 'token') {
+    return estimateImageCost(model.pricing, params.clarity, params.generationCount, inputs)
+  }
+  if (model.pricing.billing_unit !== 'pixel_tier' && model.pricing.prices?.[params.clarity] == null && model.pricing.prices?.['default'] == null) return NaN
   const caps = model.capabilities
   const size = caps?.sizes?.[params.clarity]?.[caps.aspect_ratios.indexOf(params.aspectRatio)]
   const [width, height] = size?.split('x').map(Number) ?? []
@@ -61,7 +71,9 @@ export function pricingDiscountDescription(pricing: ModelPricing | null | undefi
 const VIDEO_TOKENS_PER_SECOND: Record<string, number> = {
   '480p': 10044,
   '720p': 21600,
+  '768p': 27648,
   '1080p': 48600,
+  '2k': 86400,
   '4k': 194400,
 }
 
@@ -74,12 +86,14 @@ export function estimateVideoCost(
   inputImageCount = 0,
 ): number {
   if (!pricing || pricing.type !== 'video') return 0
+  const mult = pricingDiscount(pricing)
+  const applyMult = (v: number) => (mult === 1 ? v : v * mult)
   const resolutionKey = resolution ?? ''
   const outputPrice = pricing.prices?.[resolutionKey] ?? 0
-  if (pricing.billing_unit === 'per_video') return outputPrice
+  if (pricing.billing_unit === 'per_video') return applyMult(outputPrice)
   const referencePrice = pricing.video_reference_prices?.[resolutionKey] ?? outputPrice
   const imageFee = pricing.input_image
-    ? Math.max(0, Number(inputImageCount || 0) - pricing.input_image.first_free) * pricing.input_image.price_per_image
+    ? applyMult(Math.max(0, Number(inputImageCount || 0) - pricing.input_image.first_free) * pricing.input_image.price_per_image)
     : 0
   if (pricing.billing_unit === 'second') {
     const outputCost = Number(outputPrice || 0) * Number(durationSeconds || 0)
@@ -87,11 +101,11 @@ export function estimateVideoCost(
     const inputVideoCost = hasVideoReference
       ? Number(referencePrice || 0) * Number(billedInputSeconds || 0)
       : 0
-    return outputCost + inputVideoCost + imageFee
+    return applyMult(outputCost + inputVideoCost) + imageFee
   }
   const table = hasVideoReference ? (pricing.video_reference_prices || pricing.prices) : pricing.prices
   const tokenPrice = table?.[resolutionKey] ?? 0
-  const tokensPerSecond = VIDEO_TOKENS_PER_SECOND[resolutionKey] ?? 0
+  const tokensPerSecond = VIDEO_TOKENS_PER_SECOND[resolutionKey.toLowerCase()] ?? 0
   const tokens = tokensPerSecond * (Number(durationSeconds || 0) + Number(inputVideoSeconds || 0))
-  return Number(tokenPrice || 0) * tokens / 1_000_000 + imageFee
+  return applyMult(Number(tokenPrice || 0) * tokens / 1_000_000) + imageFee
 }

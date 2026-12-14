@@ -38,12 +38,15 @@ describe('SceneVideoParameterPicker', () => {
       props: { model: { ...model, capabilities: { ...model.capabilities, duration_min: 5,
         duration_max: 10, duration_choices: [5, 6, 8, 10] } },
         mode: 'reference', duration: 7, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false },
-      global: { stubs: { Teleport: true } },
+      global: { components: { AppButton }, stubs: { Teleport: true } },
     })
+    expect(wrapper.findAll('select')).toHaveLength(0)
     await wrapper.get('button').trigger('click')
-    const select = wrapper.get('select[aria-label="视频时长"]')
-    expect(select.findAll('option').map(option => option.element.value)).toEqual(['5', '6', '8', '10'])
-    await select.setValue('8')
+    const durationTrigger = wrapper.get('[aria-label="视频时长"][aria-haspopup="listbox"]')
+    await durationTrigger.trigger('click')
+    const options = wrapper.findAll('[role="option"]')
+    expect(options.map(option => option.text().trim())).toEqual(['5 秒', '6 秒', '8 秒', '10 秒'])
+    await options[2]!.trigger('click')
     expect(wrapper.emitted('update:duration')).toEqual([[8]])
     wrapper.unmount()
   })

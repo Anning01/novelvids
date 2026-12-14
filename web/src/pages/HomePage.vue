@@ -12,6 +12,7 @@ import inspirationPrompts from '../../../prompts/home_inspirations.json'
 import AppButton from '@/components/AppButton.vue'
 import AppSegmentedSwitch from '@/components/AppSegmentedSwitch.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AgentActivity from '@/features/creation-agent/AgentActivity.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
@@ -264,7 +265,7 @@ async function create() {
             </div>
             <div class="composer-models">
               <span class="models-label">{{ tr('生成模型') }}</span>
-              <AppSelect menu-class="home-select-menu" v-model="modelId" :options="models.length ? models.map(item => ({ value: String(item.config_id), label: item.name })) : [{ value: '', label: loading ? tr('读取模型…') : tr('无可用模型') }]" :ariaLabel="tr('生成模型')" density="compact" :disabled="loading || !models.length" />
+              <AppSelect menu-class="home-select-menu" v-model="modelId" :options="models.length ? models.map(item => toGroupedSelectOption(item)) : [{ value: '', label: loading ? tr('读取模型…') : tr('无可用模型') }]" :ariaLabel="tr('生成模型')" density="compact" :disabled="loading || !models.length" />
             </div>
           </header>
           <div class="prompt-well">

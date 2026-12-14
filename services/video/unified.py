@@ -56,6 +56,8 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         submitting = method == "POST"
         platform_call = None
         headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json"}
+        if getattr(self.config, "group_id", None):
+            headers["X-Cat-Group-Id"] = str(self.config.group_id)
         if submitting and self.config.api_protocol == "novelvids" and billing_video_id is not None:
             from services.billing.platform import begin_platform_call
             from services.ai_task_executor import current_task_id

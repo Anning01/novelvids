@@ -22,6 +22,7 @@ export interface CreativeSkill extends CreativeSkillInput {
   version?: number
   is_summary?: boolean
   limits?: SkillPackageLimits
+  updated_at?: string | null
 }
 export interface SkillPackageDraft extends CreativeSkillInput { files: SkillFile[]; limits: SkillPackageLimits }
 export function skillRequestBody(body: CreativeSkillInput) {
@@ -95,7 +96,7 @@ export const skillsApi = {
     }
     return response.blob()
   },
-  models: () => request<SingleResponse<{ id: number; name: string; model: string }[]>>('/skills/models'),
+  models: () => request<SingleResponse<{ id: number; name: string; model: string; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }[]>>('/skills/models'),
   list: (task: TextTask) => request<SingleResponse<{ items: CreativeSkill[]; default_skill_id: number }>>(`/skills?task=${task}`),
   create: (body: CreativeSkillInput) => request<SingleResponse<CreativeSkill>>('/skills', { method: 'POST', body: JSON.stringify(skillRequestBody(body)) }),
   update: (id: number, body: CreativeSkillInput, version: number) => request<SingleResponse<CreativeSkill>>(`/skills/${id}`, {
@@ -103,5 +104,8 @@ export const skillsApi = {
   }),
   setDefault: (task: TextTask, id: number) => request<SingleResponse<null>>(`/skills/default/${task}`, {
     method: 'PUT', body: JSON.stringify({ skill_id: id }),
+  }),
+  remove: (id: number) => request<SingleResponse<null>>(`/skills/${id}`, {
+    method: 'DELETE',
   }),
 }

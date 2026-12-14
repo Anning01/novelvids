@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { Captions, Coins, Download, Eraser, Trash2 } from 'lucide-vue-next'
+import { computed, ref, watch } from 'vue'
+import { Captions, Coins, Download, Eraser, Play, Trash2 } from 'lucide-vue-next'
 import AppBadge from '@/components/AppBadge.vue'
 import AppButton from '@/components/AppButton.vue'
 import { api, mediaUrl, statusLabel } from '@/api'
 import { money } from '@/features/billing/recordDisplay'
+import { resolveErasureAspectMeta, resolveStageImageFitMode } from '@/features/projects/projectDisplay'
 import { tr } from '@/i18n'
 import { appConfirm } from '@/shared/confirmDialog'
+import { fallbackImage } from '@/shared/mediaFallback'
 import { notice } from '@/shared/notice'
+import { projectDate } from '@/shared/projectOverview'
 import type { ErasureKind, ErasureTaskItem } from '@/types'
 import { TaskStatusEnum } from '@/types'
 import { describeErasureParamsSummary } from './erasureRegions'
@@ -24,6 +27,8 @@ const emit = defineEmits<{
 }>()
 
 const previewMode = ref<'result' | 'source'>('result')
+const playing = ref(false)
+const posterFailed = ref(false)
 const deleting = ref(false)
 const downloading = ref(false)
 
@@ -33,6 +38,15 @@ function isActiveStatus(status: number): boolean {
 
 function kindLabel(kind: ErasureKind): string {
   return kind === 'remove_watermark' ? tr('AI去水印') : tr('AI去字幕')
+}
+
+function publicModelLabel(raw: string | null | undefined, kind: ErasureKind): string {
+  const cleaned = (raw || '').trim()
+  if (!cleaned) return ''
+  if (/wenew|https?:\/\//i.test(cleaned)) {
+    return kind === 'remove_watermark' ? tr('AI 视频去水印') : tr('AI 视频去字幕')
+  }
+  return cleaned
 }
 
 function stageLabel(stage: string): string {
@@ -53,6 +67,51 @@ function badgeTone(status: number): 'accent' | 'success' | 'danger' | 'neutral' 
   if (isActiveStatus(status)) return 'accent'
   return 'neutral'
 }
+
+const aspectMeta = computed(() => resolveErasureAspectMeta(props.task))
+const fitMode = computed(() => resolveStageImageFitMode(aspectMeta.value.ratioValue))
+const ratioCss = computed(() =>
+  props.task.source_width > 0 && props.task.source_height > 0
+    ? `${props.task.source_width} / ${props.task.source_height}`
+    : '16 / 9',
+)
+
+const activePosterSources = computed(() => {
+  if (previewMode.value === 'source' || !props.task.result_url) {
+    const primary = props.task.source_poster_thumbnail_url || props.task.source_poster_url || props.task.poster_thumbnail_url || props.task.poster_url || null
+    const fallback = props.task.source_poster_url || props.task.poster_url || null
+    return { primary, fallback }
+  }
+  const primary = props.task.poster_thumbnail_url || props.task.poster_url || props.task.source_poster_thumbnail_url || props.task.source_poster_url || null
+  const fallback = props.task.poster_url || props.task.source_poster_url || null
+  return { primary, fallback }
+})
+
+watch(() => activePosterSources.value.primary, () => {
+  posterFailed.value = false
+})
+
+const hasPoster = computed(() => Boolean(activePosterSources.value.primary && !posterFailed.value))
+
+function onPosterError(event: Event) {
+  const fb = activePosterSources.value.fallback
+  if (fb && fb !== activePosterSources.value.primary) {
+    fallbackImage(event, mediaUrl(fb))
+    const img = event.currentTarget as HTMLImageElement
+    if (!img.hidden) return
+  }
+  posterFailed.value = true
+}
+
+const specChip = computed(() => {
+  const dur = `${props.task.source_duration_seconds.toFixed(1)}s`
+  const res = props.task.source_width && props.task.source_height
+    ? `${props.task.source_width}×${props.task.source_height}`
+    : ''
+  return [aspectMeta.value.standardKey, dur, res].filter(Boolean).join(' · ')
+})
+
+const modelDisplay = computed(() => publicModelLabel(props.task.model_name, props.task.kind))
 
 function activePreviewUrl(): string {
   if (previewMode.value === 'source' || !props.task.result_url) {
@@ -98,56 +157,137 @@ async function removeTask() {
 
 <template>
   <article class="erasure-card" :aria-label="task.source_filename">
-    <div class="erasure-card__media">
-      <video controls preload="metadata" :src="activePreviewUrl()" />
+    <!-- Pure Image Cover Stage by Default (Zero <video> mounted until explicit click!) -->
+    <div
+      class="erasure-card__media"
+      :class="[playing ? 'is-active-video' : (hasPoster ? `fit-${fitMode}` : 'is-editorial')]"
+      :style="{ '--media-ratio': ratioCss }"
+    >
+      <video
+        v-if="playing"
+        controls
+        autoplay
+        preload="metadata"
+        :poster="activePosterSources.fallback ? mediaUrl(activePosterSources.fallback) : undefined"
+        :src="activePreviewUrl()"
+      />
+
+      <template v-else>
+        <!-- Real ~10KB WebP Poster Cover -->
+        <template v-if="hasPoster">
+          <div v-if="fitMode !== 'bleed'" class="erasure-frosted-backdrop" aria-hidden="true">
+            <img :src="mediaUrl(activePosterSources.primary!)" alt="" class="erasure-frosted-backdrop__img" />
+            <span class="erasure-frosted-backdrop__veil" />
+          </div>
+          <div
+            :class="[
+              fitMode === 'bleed'
+                ? 'erasure-bleed-frame'
+                : fitMode === 'letterbox'
+                  ? 'erasure-letterbox-frame'
+                  : 'erasure-poster-frame',
+            ]"
+          >
+            <img
+              :key="activePosterSources.primary!"
+              :src="mediaUrl(activePosterSources.primary!)"
+              alt=""
+              class="erasure-card__poster"
+              loading="lazy"
+              decoding="async"
+              @error="onPosterError"
+            />
+          </div>
+        </template>
+
+        <!-- Click-Only Play Trigger -->
+        <button
+          type="button"
+          class="erasure-card__play-trigger"
+          :class="{ 'is-over-poster': hasPoster }"
+          :aria-label="task.result_url ? tr('点击预览处理成片') : tr('点击预览原视频')"
+          @click="playing = true"
+        >
+          <span class="erasure-card__play-btn">
+            <Play :size="17" aria-hidden="true" />
+          </span>
+          <small v-if="!hasPoster">{{ task.result_url ? tr('点击预览处理成片') : tr('点击预览原视频') }}</small>
+        </button>
+
+        <div v-if="specChip" class="erasure-card__ratio-chip">
+          <i
+            class="erasure-aspect-glyph"
+            :style="{ width: `${aspectMeta.glyphWidth}px`, height: `${aspectMeta.glyphHeight}px` }"
+          />
+          <span>{{ specChip }}</span>
+        </div>
+      </template>
+
       <span class="erasure-card__kind" :class="`is-${task.kind}`">
         <Eraser v-if="task.kind === 'remove_watermark'" :size="12" aria-hidden="true" />
         <Captions v-else :size="12" aria-hidden="true" />
         {{ kindLabel(task.kind) }}
       </span>
+
       <div v-if="task.result_url" class="erasure-card__switch" role="group" :aria-label="tr('画面切换')">
         <button
           type="button"
           :class="{ 'is-active': previewMode !== 'source' }"
-          @click="previewMode = 'result'"
+          @click.stop="previewMode = 'result'"
         >{{ tr('成片') }}</button>
         <button
           type="button"
           :class="{ 'is-active': previewMode === 'source' }"
-          @click="previewMode = 'source'"
+          @click.stop="previewMode = 'source'"
         >{{ tr('原片') }}</button>
       </div>
     </div>
 
     <div class="erasure-card__body">
-      <div class="erasure-card__title-row">
-        <h3 :title="task.source_filename">{{ task.source_filename }}</h3>
-        <AppBadge :tone="badgeTone(task.status)">{{ statusLabel(task.status) }}</AppBadge>
-      </div>
-      <p class="erasure-card__meta">
-        {{ task.source_duration_seconds.toFixed(2) }} {{ tr('秒') }}
-        · {{ task.source_width }}×{{ task.source_height }}
-        <template v-if="task.model_name"> · {{ task.model_name }}</template>
-        · {{ describeErasureParamsSummary(task.params, tr) }}
-      </p>
-
-      <div v-if="isActiveStatus(task.status)" class="erasure-card__progress" aria-live="polite">
-        <div>
-          <span>{{ stageLabel(task.stage) }}</span>
-          <span>{{ task.progress }}%</span>
+      <div class="erasure-card__heading">
+        <div class="erasure-card__title-row">
+          <h3 :title="task.source_filename">{{ task.source_filename }}</h3>
+          <AppBadge size="sm" :tone="badgeTone(task.status)">{{ statusLabel(task.status) }}</AppBadge>
         </div>
-        <progress :value="task.progress" max="100" />
+        <p class="erasure-card__meta" :title="describeErasureParamsSummary(task.params, tr)">
+          {{ describeErasureParamsSummary(task.params, tr) }}
+          <template v-if="modelDisplay"> · {{ modelDisplay }}</template>
+        </p>
       </div>
 
-      <p v-else-if="task.status === TaskStatusEnum.FAILED" class="erasure-card__error" role="alert">
+      <div v-if="isActiveStatus(task.status)" class="erasure-card__panel erasure-card__progress" aria-live="polite">
+        <div class="erasure-card__progress-row">
+          <span>{{ stageLabel(task.stage) }}</span>
+          <strong>{{ task.progress }}%</strong>
+        </div>
+        <span class="erasure-card__track" aria-hidden="true">
+          <i :style="{ width: `${Math.min(100, Math.max(4, task.progress))}%` }" />
+        </span>
+      </div>
+
+      <p v-else-if="task.status === TaskStatusEnum.FAILED" class="erasure-card__panel erasure-card__error" role="alert">
         {{ task.error_message || tr('处理失败，未扣除费用') }}
       </p>
 
+      <div v-else class="erasure-card__panel erasure-card__summary">
+        <div>
+          <span>{{ tr('视频时长') }}</span>
+          <strong>{{ task.source_duration_seconds.toFixed(1) }} {{ tr('秒') }}</strong>
+        </div>
+        <div>
+          <span>{{ tr('分辨率') }}</span>
+          <strong>{{ task.source_width }}×{{ task.source_height }}</strong>
+        </div>
+      </div>
+
       <footer class="erasure-card__footer">
-        <span class="erasure-card__cost">
-          <Coins :size="13" aria-hidden="true" />
-          {{ task.actual_cost != null ? `${tr('实扣')} ${money(task.actual_cost)}` : `${tr('预估')} ${money(task.estimated_cost)}` }}
-        </span>
+        <div class="erasure-card__footer-left">
+          <span class="erasure-card__cost">
+            <Coins :size="12" aria-hidden="true" />
+            {{ task.actual_cost != null ? `${tr('实扣')} ${money(task.actual_cost)}` : `${tr('预估')} ${money(task.estimated_cost)}` }}
+          </span>
+          <time class="erasure-card__time" :datetime="task.updated_at">{{ projectDate(task.updated_at) }}</time>
+        </div>
         <div class="erasure-card__actions">
           <AppButton
             v-if="task.result_url"
@@ -180,26 +320,48 @@ async function removeTask() {
 .erasure-card {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--app-border);
-  border-radius: 18px;
+  border-radius: 16px;
   color: var(--app-text);
   background: var(--app-surface);
-  box-shadow: 0 3px 14px rgb(35 39 55 / 3%);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  box-shadow: 0 2px 10px rgb(15 23 42 / 3%);
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease,
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .erasure-card:hover,
 .erasure-card:focus-within {
-  border-color: var(--app-border-strong);
-  box-shadow: 0 8px 24px rgb(35 39 55 / 7%);
+  border-color: color-mix(in srgb, var(--app-accent) 32%, var(--app-border-strong));
+  box-shadow: 0 12px 28px rgb(15 23 42 / 8%);
+  transform: translateY(-2px);
 }
 
 .erasure-card__media {
+  --er-accent: #3b82f6;
+  --er-bg-start: color-mix(in srgb, var(--er-accent) 9%, var(--app-surface));
+  --er-bg-end: color-mix(in srgb, var(--er-accent) 17%, var(--app-surface-muted));
+  --er-ink: color-mix(in srgb, var(--er-accent) 24%, var(--app-text));
   position: relative;
-  aspect-ratio: 16 / 9;
-  background: #000;
+  isolation: isolate;
+  contain: paint;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  border-bottom: 1px solid var(--app-border);
+  background:
+    radial-gradient(circle at 82% 20%, color-mix(in srgb, var(--er-accent) 20%, transparent), transparent 56%),
+    linear-gradient(135deg, var(--er-bg-start) 0%, var(--er-bg-end) 100%);
+}
+
+.erasure-card__media.is-active-video {
+  background: #10131e;
 }
 
 .erasure-card__media video {
@@ -209,56 +371,234 @@ async function removeTask() {
   object-fit: contain;
 }
 
+.erasure-bleed-frame {
+  position: absolute;
+  inset: 0;
+}
+
+.erasure-card__poster {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.erasure-card:hover .erasure-bleed-frame .erasure-card__poster {
+  transform: scale(1.035);
+}
+
+.erasure-frosted-backdrop {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--app-surface-muted);
+}
+
+.erasure-frosted-backdrop__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(26px) saturate(1.35) brightness(1.08);
+  transform: scale(1.22);
+  opacity: 0.72;
+}
+
+.erasure-frosted-backdrop__veil {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--app-surface) 38%, transparent) 0%,
+    color-mix(in srgb, var(--app-surface) 56%, transparent) 100%
+  );
+}
+
+:root[data-app-theme='dark'] .erasure-frosted-backdrop__img {
+  filter: blur(26px) saturate(1.25) brightness(0.65);
+  opacity: 0.8;
+}
+
+.erasure-poster-frame {
+  position: relative;
+  z-index: 1;
+  height: calc(100% - 14px);
+  aspect-ratio: var(--media-ratio, 9 / 16);
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  border-radius: 9px;
+  box-shadow: 0 10px 24px rgb(15 23 42 / 16%), 0 0 0 1px rgb(255 255 255 / 48%);
+}
+
+.erasure-letterbox-frame {
+  position: relative;
+  z-index: 1;
+  width: calc(100% - 18px);
+  aspect-ratio: var(--media-ratio, 21 / 9);
+  max-height: calc(100% - 20px);
+  overflow: hidden;
+  border-radius: 9px;
+  box-shadow: 0 10px 24px rgb(15 23 42 / 16%), 0 0 0 1px rgb(255 255 255 / 48%);
+}
+
+:root[data-app-theme='dark'] .erasure-poster-frame,
+:root[data-app-theme='dark'] .erasure-letterbox-frame {
+  box-shadow: 0 12px 26px rgb(0 0 0 / 38%), 0 0 0 1px rgb(255 255 255 / 14%);
+}
+
+.erasure-card__play-trigger {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  color: var(--er-ink);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.erasure-card__play-trigger.is-over-poster {
+  background: radial-gradient(circle at 50% 50%, rgb(15 18 28 / 22%), transparent 64%);
+}
+
+.erasure-card__play-btn {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  padding-left: 2px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(25 29 45 / 72%);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgb(15 18 28 / 28%), inset 0 0 0 1px rgb(255 255 255 / 26%);
+  transition: transform 180ms ease, background-color 180ms ease;
+}
+
+.erasure-card__play-trigger:hover .erasure-card__play-btn {
+  transform: scale(1.08);
+  background: var(--app-accent);
+  color: var(--wb-on-accent, #fff);
+}
+
+.erasure-card__play-trigger:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: -2px;
+}
+
+.erasure-card__play-trigger small {
+  color: var(--er-ink);
+  opacity: 0.78;
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.erasure-card__ratio-chip {
+  position: absolute;
+  right: 12px;
+  bottom: 11px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-surface) 82%, transparent);
+  box-shadow: 0 2px 6px rgb(15 23 42 / 8%), inset 0 0 0 1px color-mix(in srgb, var(--app-border-strong) 70%, transparent);
+  backdrop-filter: blur(8px);
+  font-size: 10.5px;
+  font-weight: 640;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.erasure-aspect-glyph {
+  display: inline-block;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  opacity: 0.8;
+}
+
 .erasure-card__kind {
   position: absolute;
   top: 10px;
   left: 10px;
+  z-index: 3;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
+  height: 23px;
+  padding: 0 8.5px;
   border-radius: 999px;
-  color: #fff;
-  background: rgb(16 18 24 / 72%);
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-surface) 84%, transparent);
+  box-shadow:
+    0 2px 8px rgb(15 23 42 / 8%),
+    inset 0 0 0 1px color-mix(in srgb, var(--app-border-strong) 75%, transparent);
   font-size: 11px;
-  font-weight: 600;
-  backdrop-filter: blur(6px);
+  font-weight: 650;
+  backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+
+.erasure-card__kind svg {
+  color: var(--app-accent);
 }
 
 .erasure-card__switch {
   position: absolute;
-  top: 10px;
+  top: 9px;
   right: 10px;
+  z-index: 3;
   display: inline-flex;
   gap: 2px;
   padding: 2px;
   border-radius: 999px;
-  background: rgb(16 18 24 / 72%);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--app-surface) 84%, transparent);
+  box-shadow:
+    0 2px 8px rgb(15 23 42 / 8%),
+    inset 0 0 0 1px color-mix(in srgb, var(--app-border-strong) 75%, transparent);
+  backdrop-filter: blur(10px);
 }
 
 .erasure-card__switch button {
   border: 0;
-  padding: 2px 8px;
+  padding: 3px 8px;
   border-radius: 999px;
-  color: rgb(255 255 255 / 78%);
+  color: var(--app-text-secondary);
   background: transparent;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 620;
   cursor: pointer;
 }
 
 .erasure-card__switch button.is-active {
-  color: #fff;
+  color: var(--wb-on-accent, #fff);
   background: var(--app-accent);
 }
 
 .erasure-card__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 15px 13px;
+  min-width: 0;
+}
+
+.erasure-card__heading {
   display: grid;
-  flex: 1;
-  align-content: start;
-  gap: 8px;
-  padding: 15px 16px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .erasure-card__title-row {
@@ -272,7 +612,8 @@ async function removeTask() {
 .erasure-card__title-row h3 {
   margin: 0;
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 680;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -280,33 +621,87 @@ async function removeTask() {
 
 .erasure-card__meta {
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--app-text-secondary);
+  font-size: 11.5px;
+}
+
+.erasure-card__panel {
+  margin: 0;
+  padding: 10px 11px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--app-border) 72%, transparent);
+  background: var(--app-surface-muted);
+  min-height: 76px;
+}
+
+.erasure-card__summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-content: center;
+}
+
+.erasure-card__summary div {
+  display: grid;
+  gap: 4px;
+}
+
+.erasure-card__summary span {
+  color: var(--app-text-muted);
   font-size: 11px;
-  line-height: 1.5;
+}
+
+.erasure-card__summary strong {
+  color: var(--app-text);
+  font-size: 13.5px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
 }
 
 .erasure-card__progress {
   display: grid;
-  gap: 5px;
-  color: var(--app-text-secondary);
-  font-size: 11px;
+  align-content: center;
+  gap: 8px;
+  font-size: 11.5px;
 }
 
-.erasure-card__progress > div {
+.erasure-card__progress-row {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  color: var(--app-text-secondary);
 }
 
-.erasure-card__progress progress {
+.erasure-card__progress-row strong {
+  color: var(--app-accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.erasure-card__track {
+  display: block;
   width: 100%;
-  height: 6px;
-  accent-color: var(--app-accent);
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 10%, transparent);
+}
+
+.erasure-card__track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--app-accent);
+  transition: width 240ms ease;
 }
 
 .erasure-card__error {
-  margin: 0;
-  color: var(--app-danger);
-  font-size: 11px;
+  display: flex;
+  align-items: center;
+  color: var(--creation-danger);
+  font-size: 11.5px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -317,22 +712,43 @@ async function removeTask() {
   justify-content: space-between;
   gap: 8px;
   margin-top: auto;
-  padding-top: 10px;
+  padding-top: 9px;
   border-top: 1px solid var(--app-border);
+  min-height: 31px;
+}
+
+.erasure-card__footer-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
 }
 
 .erasure-card__cost {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--app-text-secondary);
+  color: var(--app-accent);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.erasure-card__time {
+  color: var(--app-text-muted);
+  font-size: 11.5px;
 }
 
 .erasure-card__actions {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .erasure-card,
+  .erasure-card__poster {
+    transition: none;
+  }
 }
 </style>

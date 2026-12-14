@@ -17,8 +17,10 @@ def owner_id(ctx):
 
 
 def skill_data(row, *, include_files=True):
+    updated_raw = getattr(row, 'updated_at', None)
+    updated_iso = updated_raw.isoformat() if hasattr(updated_raw, 'isoformat') else (str(updated_raw) if updated_raw else None)
     result = {key: getattr(row, key) for key in (
-        'id', 'task', 'name', 'description', 'version', 'is_active')} | {'builtin': False}
+        'id', 'task', 'name', 'description', 'version', 'is_active')} | {'builtin': False, 'updated_at': updated_iso}
     if include_files:
         result.update(instructions=row.instructions, references=row.references)
         result['files'] = (row.files or legacy_package(row.task, row.instructions, row.references, row.description).files)
@@ -45,7 +47,7 @@ def package_from_input(body) -> SkillPackage:
 async def get_skill(identifier, owner, task=None, *, summary=False):
     query = UserSkill.filter(id=identifier, owner_id=owner)
     if summary:
-        query = query.only('id', 'task', 'name', 'description', 'version', 'is_active')
+        query = query.only('id', 'task', 'name', 'description', 'version', 'is_active', 'updated_at')
     row = await query.first()
     if row is None or (task is not None and row.task != task):
         raise HTTPException(404, localized_message('技能不存在或不适用于当前任务'))
@@ -54,7 +56,7 @@ async def get_skill(identifier, owner, task=None, *, summary=False):
 
 async def list_skills(owner, task):
     rows = await UserSkill.filter(owner_id=owner, task=task).only(
-        'id', 'task', 'name', 'description', 'version', 'is_active').order_by('-updated_at', '-id')
+        'id', 'task', 'name', 'description', 'version', 'is_active', 'updated_at').order_by('-updated_at', '-id')
     preference = await TaskSkillPreference.get_or_none(owner_id=owner, task=task)
     builtin = builtin_method(task, include_files=False)
     return {'items': [builtin, *(skill_data(row, include_files=False) for row in rows)],
@@ -128,3 +130,11 @@ async def snapshot_method(owner, task, identifier=None, *, blocking_maps=False):
 
 async def detail_skill(owner, task, identifier):
     return builtin_method(task) if identifier == 0 else skill_data(await get_skill(identifier, owner, task))
+
+
+async def delete_skill(owner, identifier: int) -> None:
+    if identifier <= 0:
+        raise HTTPException(400, localized_message('内置 Skill 不可删除'))
+    row = await get_skill(identifier, owner, summary=True)
+    await TaskSkillPreference.filter(owner_id=owner, skill_id=row.id).update(skill_id=0)
+    await row.delete()

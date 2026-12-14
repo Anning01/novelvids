@@ -24,6 +24,8 @@ class CatMediaKitClient(MediaKitClient):
         self.snapshot = snapshot
         self.task_id = task_id
         self.headers['X-Cat-Model'] = config.model
+        if getattr(config, 'group_id', None):
+            self.headers['X-Cat-Group-Id'] = str(config.group_id)
 
     async def upload(self, path: Path, *, max_bytes: int) -> str:
         if path.stat().st_size > max_bytes:

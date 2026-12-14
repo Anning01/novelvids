@@ -46,6 +46,7 @@ class BalanceTopUpIn(BaseModel):
 class RechargeCreateIn(BaseModel):
     team_id: int = Field(..., gt=0, description="目标团队 ID")
     amount: Decimal = Field(..., gt=0, description="充值金额（元）")
+    payment_method: Literal["wxpay", "alipay", "wechat_native"] = Field("wxpay", description="支付方式：wxpay 或 alipay")
     note: str = Field("", max_length=255, description="充值备注")
 
 
@@ -113,6 +114,22 @@ class RefundOrderIn(BaseModel):
     reason: str = Field("", max_length=255, description="退款原因或备注说明")
 
 
+class OrderSummaryOut(BaseModel):
+    paid_amount: Decimal = Decimal("0")
+    paid_count: int = 0
+    pending_count: int = 0
+    refunded_count: int = 0
+    refunded_amount: Decimal = Decimal("0")
+
+    @field_serializer("paid_amount", "refunded_amount", when_used="json")
+    def _ser_amounts(self, value: Decimal) -> str:
+        return _serialize_decimal(value)
+
+
+class OrderPaginationResponse(PaginationResponse[RechargeOrderAdminOut]):
+    summary: Optional[OrderSummaryOut] = None
+
+
 class BalanceTransactionOut(BaseResponse):
     model_config = ConfigDict(from_attributes=True)
 
@@ -156,6 +173,7 @@ class MemberOut(BaseModel):
     status: int = Field(1, description="成员状态：0 禁用 / 1 正常")
     total_cost: Decimal = Field(Decimal("0"), description="累计历史消耗金额（元）")
     cost_limit: Optional[Decimal] = Field(None, description="个人累计消费限额")
+    joined_at: Optional[datetime] = Field(None, description="加入团队时间")
 
     @field_serializer("total_cost", "cost_limit", when_used="json")
     def _ser_costs(self, value):
@@ -175,8 +193,20 @@ class InviteOut(BaseModel):
 # ---- 团队管理（超管） ----
 
 
+class MemberSummaryOut(BaseModel):
+    total_members: int = 0
+    active_members: int = 0
+    disabled_members: int = 0
+    total_cost: Decimal = Decimal("0")
+
+    @field_serializer("total_cost", when_used="json")
+    def _ser_total_cost(self, value: Decimal) -> str:
+        return _serialize_decimal(value)
+
+
 class MemberPaginationResponse(PaginationResponse[MemberOut]):
     member_limit: Optional[int] = Field(None, description="团队成员人数上限；null 不限")
+    summary: Optional[MemberSummaryOut] = None
 
 
 class TeamOut(BaseModel):
@@ -199,6 +229,23 @@ class TeamOut(BaseModel):
         return _serialize_decimal(value)
 
 
+class TeamSummaryOut(BaseModel):
+    total_teams: int = 0
+    active_teams: int = 0
+    disabled_teams: int = 0
+    archived_teams: int = 0
+    total_members: int = 0
+    total_balance: Decimal = Decimal("0")
+
+    @field_serializer("total_balance", when_used="json")
+    def _ser_total_balance(self, value: Decimal) -> str:
+        return _serialize_decimal(value)
+
+
+class TeamPaginationResponse(PaginationResponse[TeamOut]):
+    summary: Optional[TeamSummaryOut] = None
+
+
 class TeamCreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=100, description="团队名称")
     owner_user_id: int = Field(..., gt=0, description="团队所有人（自动成为团队管理员）")
@@ -209,3 +256,4 @@ class TeamPatchIn(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100, description="团队名称")
     status: Optional[int] = Field(None, description="团队状态：0 停用 / 1 正常")
     member_limit: Optional[int] = Field(None, ge=1, description="成员人数上限；null 不限")
+    owner_user_id: Optional[int] = Field(None, gt=0, description="变更团队所有人 User.id")

@@ -10,6 +10,7 @@ from services.billing.catalog import ASR_PRICING
 from services.billing.pricing import (
     compute_asr_cost,
     compute_image_cost,
+    compute_image_token_cost,
     compute_input_image_cost,
     compute_text_cost,
     compute_video_cost,
@@ -136,6 +137,7 @@ class BillingRecorder:
         image_count: int = 0,
         clarity: str | None = None,
         input_image_count: int = 0,
+        token_usage: dict | None = None,
         status: int = TaskStatusEnum.completed.value,
         duration_seconds=None,
         ai_task_id=None,
@@ -149,9 +151,16 @@ class BillingRecorder:
             "clarity": clarity,
             "input_image_count": int(input_image_count or 0),
         }
-        cost = compute_image_cost(image_count, clarity, pricing) + compute_input_image_cost(
-            input_image_count, pricing
-        )
+        if isinstance(pricing, dict) and pricing.get("billing_unit") == "token":
+            norm_tokens = normalize_token_usage(token_usage)
+            usage.update(norm_tokens)
+            cost = compute_image_token_cost(token_usage, pricing) + compute_input_image_cost(
+                input_image_count, pricing
+            )
+        else:
+            cost = compute_image_cost(image_count, clarity, pricing) + compute_input_image_cost(
+                input_image_count, pricing
+            )
         return await self._create(
             novel_id=novel_id,
             task_type=task_type,
@@ -401,7 +410,7 @@ async def _record_creation_agent_usage(task, *, team_id, user_id) -> None:
         message = await AgentMessage.filter(task_id=task.id, role="assistant").using_db(connection).select_for_update().first()
         if message is None or message.billing_record_id is not None or not message.usage.get("calls"):
             return
-        existing = await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="text").using_db(connection).first()
+        existing = await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="text").using_db(connection).order_by("-id").first()
         if existing is not None:
             await AgentMessage.filter(id=message.id).using_db(connection).update(billing_record_id=existing.id)
             return

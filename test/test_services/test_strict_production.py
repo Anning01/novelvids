@@ -629,3 +629,17 @@ def test_storyboard_keeps_ambiguous_or_unsupported_names_unbound(unknown, enviro
     payload['shots'][0].update(environment=environment, visible_asset_names=[unknown])
     with pytest.raises(ValueError, match='未登记'):
         storyboard_result(payload, 'zh', entities, storyboard_strategy_factory.resolve('cinematic'))
+
+
+@pytest.mark.asyncio
+async def test_storyboard_sanitizes_upstream_http2_stream_drop_error(project, monkeypatch):
+    _, chapter, _ = project
+    async def drop_stream(self, facts):
+        raise RuntimeError('Upstream HTTP/2 stream failed')
+    monkeypatch.setattr(SkillExecution, 'generate_strict', drop_stream)
+    task = await scene_controller.generate(chapter.id)
+    await ai_task_executor.run(task)
+    await task.refresh_from_db()
+    assert task.status == 4
+    assert 'Upstream HTTP/2' not in (task.error_message or '')
+    assert '模型流式连接中断，本次未扣费' in (task.error_message or '')

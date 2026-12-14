@@ -33,6 +33,7 @@ import ImageModelSelect from '@/components/ImageModelSelect.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import AppBadge from '@/components/AppBadge.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption, type GroupedOptionMeta } from '@/shared/groupedModelOptions'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import ShortDramaWorkspaceShell from '@/components/ShortDramaWorkspaceShell.vue'
 import { appConfirm } from '@/shared/confirmDialog'
@@ -417,7 +418,7 @@ async function pollAnalysis(taskId: string) {
 const storySkillId = ref<number>()
 const screenplaySkillId = ref<number>()
 const analysisModelId = ref('')
-const analysisModels = ref<{ value: string; label: string }[]>([])
+const analysisModels = ref<GroupedOptionMeta[]>([])
 const loadingAnalysisModels = ref(true)
 const analysisModelsError = ref('')
 async function loadAnalysisModels() {
@@ -425,7 +426,7 @@ async function loadAnalysisModels() {
   analysisModelsError.value = ''
   try {
     const { data } = await skillsApi.models()
-    analysisModels.value = data.map(model => ({ value: String(model.id), label: model.name || model.model }))
+    analysisModels.value = data.map(model => toGroupedSelectOption(model))
   } catch (error) {
     analysisModelsError.value = (error as Error).message
   } finally {

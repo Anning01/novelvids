@@ -22,6 +22,7 @@ import { readSceneVariantBindings, selectedVariantIds, compactVariantSelection }
 import { disambiguateMaterialMentionNames } from '../components/materialMentionTypes'
 import type { VideoReferenceMedia } from '@/types'
 import { notice } from '@/shared/notice'
+import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { confirmAssetDeletion } from '@/shared/confirmCreativeDeletion'
 import type { AiTask, Asset, AssetActiveGeneration, AssetVariant, AudioReference, Chapter, DigitalHuman, EnumItem, ImageGenerationModel, Scene, Video, VideoGenerationModel, WorkbenchBootstrap, WorkbenchProjectConfig, WorkbenchRemakeSource, WorkbenchRemakeTask } from '@/types'
 import { AssetTypeEnum, TaskStatusEnum } from '@/types'
@@ -442,7 +443,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.assets = bootstrapResponse.data.assets
         this.scenes = bootstrapResponse.data.scenes
         this.videoModelOptions = videoConfigResponse.data
-        this.modelOptions = this.videoModelOptions.map(item => ({ value: item.config_id, label: item.name }))
+        this.modelOptions = this.videoModelOptions.map(item => toGroupedWorkbenchOption(item))
         this.imageModelOptions = imageConfigResponse.data
         this.videos = bootstrapResponse.data.videos
         this.rebuildGraph()

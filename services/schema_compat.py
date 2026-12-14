@@ -36,6 +36,14 @@ async def ensure_billing_integration_schema() -> None:
     for model in (StudioPlatformConnection, StudioCall):
         await connection.execute_script(generator._get_table_sql(model, safe=True)['table_creation_string'])
 
+    await connection.execute_script(
+        "CREATE INDEX IF NOT EXISTS idx_mur_created_at ON model_usage_records (created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_mur_team_created ON model_usage_records (team_id, created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_mur_billing_created ON model_usage_records (billing_type, created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_mur_model_config_id ON model_usage_records (model_config_id);"
+        "CREATE INDEX IF NOT EXISTS idx_mur_ai_task_id ON model_usage_records (ai_task_id);"
+    )
+
 
 async def ensure_resource_library_schema() -> None:
     from models.resource_library import ResourcePlacement
@@ -176,6 +184,108 @@ async def ensure_model_local_activation_schema() -> None:
             await connection.execute_script('ALTER TABLE ai_model_configs ADD COLUMN local_enabled INT NOT NULL DEFAULT 1;')
     else:
         await connection.execute_script('ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS local_enabled BOOL NOT NULL DEFAULT TRUE;')
+
+
+async def ensure_grouped_model_config_schema() -> None:
+    """Add channel group metadata & default pinning columns and relax legacy (task_type, name) uniqueness."""
+    connection = Tortoise.get_connection('default')
+    if connection.capabilities.dialect == 'sqlite':
+        columns = await connection.execute_query_dict('PRAGMA table_info(ai_model_configs)')
+        if not columns:
+            return
+        existing = {str(col['name']) for col in columns}
+        additions = {
+            'is_default': 'INT NOT NULL DEFAULT 0',
+            'group_id': 'INT',
+            'group_key': "VARCHAR(64) NOT NULL DEFAULT 'default'",
+            'group_name': 'VARCHAR(120)',
+            'group_multiplier': 'REAL',
+            'group_description': 'TEXT',
+            'platform_pricing': 'JSON',
+            'local_pricing_override': 'INT NOT NULL DEFAULT 0',
+        }
+        stmts = [f'ALTER TABLE ai_model_configs ADD COLUMN {col} {ddl};' for col, ddl in additions.items() if col not in existing]
+        if stmts:
+            await connection.execute_script(''.join(stmts))
+        indexes = await connection.execute_query_dict("PRAGMA index_list(ai_model_configs)")
+        needs_table_rebuild = False
+        for idx in indexes or []:
+            idx_name = str(idx.get('name') or '')
+            if idx.get('unique') and idx_name:
+                info = await connection.execute_query_dict(f'PRAGMA index_info("{idx_name}")')
+                cols = [str(r.get('name')) for r in (info or [])]
+                if cols == ['task_type', 'name']:
+                    if idx_name.startswith('sqlite_autoindex'):
+                        needs_table_rebuild = True
+                    else:
+                        await connection.execute_script(f'DROP INDEX IF EXISTS "{idx_name}";')
+        if needs_table_rebuild:
+            import re
+            cols_after = await connection.execute_query_dict('PRAGMA table_info(ai_model_configs)')
+            col_csv = ', '.join(f'"{c["name"]}"' for c in cols_after)
+            ddl_rows = await connection.execute_query_dict(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_model_configs'"
+            )
+            raw_sql = str((ddl_rows or [{}])[0].get('sql') or '')
+            cleaned_sql = re.sub(
+                r',\s*(?:CONSTRAINT\s+"[^"]+"\s+)?UNIQUE\s*\(\s*"?task_type"?\s*,\s*"?name"?\s*\)',
+                '',
+                raw_sql,
+                flags=re.IGNORECASE,
+            )
+            cleaned_sql = re.sub(
+                r'CREATE\s+TABLE\s+"?ai_model_configs"?',
+                'CREATE TABLE "ai_model_configs__grouped_mig"',
+                cleaned_sql,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+            await connection.execute_script(
+                'PRAGMA foreign_keys=OFF;'
+                'DROP TABLE IF EXISTS "ai_model_configs__grouped_mig";'
+                f'{cleaned_sql};'
+                f'INSERT INTO "ai_model_configs__grouped_mig" ({col_csv}) SELECT {col_csv} FROM "ai_model_configs";'
+                'DROP TABLE "ai_model_configs";'
+                'ALTER TABLE "ai_model_configs__grouped_mig" RENAME TO "ai_model_configs";'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_task_ty_dc78dc" ON "ai_model_configs" ("task_type");'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_is_acti_ba6cad" ON "ai_model_configs" ("is_active");'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_team_id_59e344" ON "ai_model_configs" ("team_id");'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_is_defa_f5ff3d" ON "ai_model_configs" ("is_default");'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_group_i_16879f" ON "ai_model_configs" ("group_id");'
+                'CREATE INDEX IF NOT EXISTS "idx_ai_model_co_group_k_98a6d6" ON "ai_model_configs" ("group_key");'
+                'PRAGMA foreign_keys=ON;'
+            )
+        await connection.execute_script(
+            'CREATE UNIQUE INDEX IF NOT EXISTS uid_ai_model_configs_group_task_name '
+            'ON ai_model_configs(group_key, task_type, name);'
+        )
+    else:
+        await connection.execute_script(
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS is_default BOOL NOT NULL DEFAULT FALSE;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_id INT;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_key VARCHAR(64) NOT NULL DEFAULT 'default';"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_name VARCHAR(120);"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_multiplier DOUBLE PRECISION;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_description TEXT;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS platform_pricing JSONB;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS local_pricing_override BOOL NOT NULL DEFAULT FALSE;"
+            "ALTER TABLE IF EXISTS studio_platform_connection ALTER COLUMN api_key TYPE VARCHAR(256);"
+        )
+        # Drop narrow legacy (task_type, name) unique constraint/index if present
+        await connection.execute_script(
+            "DO $$ DECLARE r RECORD; BEGIN "
+            "IF to_regclass('ai_model_configs') IS NOT NULL THEN "
+            "  FOR r IN SELECT con.conname FROM pg_constraint con "
+            "    JOIN pg_class rel ON rel.oid = con.conrelid "
+            "    WHERE rel.relname = 'ai_model_configs' AND con.contype = 'u' "
+            "      AND array_length(con.conkey, 1) = 2 "
+            "  LOOP "
+            "    EXECUTE format('ALTER TABLE ai_model_configs DROP CONSTRAINT IF EXISTS %I', r.conname); "
+            "  END LOOP; "
+            "  CREATE UNIQUE INDEX IF NOT EXISTS uid_ai_model_configs_group_task_name "
+            "    ON ai_model_configs(group_key, task_type, name); "
+            "END IF; END $$;"
+        )
 
 
 async def ensure_ai_model_config_schema() -> None:
@@ -721,7 +831,44 @@ async def ensure_video_erasure_schema() -> None:
         names = {column['name'] for column in columns}
         if 'params' not in names:
             await connection.execute_script('ALTER TABLE video_erasure_tasks ADD COLUMN params JSON;')
+        await connection.execute_script(
+            'CREATE INDEX IF NOT EXISTS idx_vet_team_created ON video_erasure_tasks(team_id, created_at);'
+            'CREATE INDEX IF NOT EXISTS idx_vet_user_created ON video_erasure_tasks(user_id, created_at);'
+        )
     else:
         await connection.execute_script(
             'ALTER TABLE IF EXISTS video_erasure_tasks ADD COLUMN IF NOT EXISTS params JSONB;'
+            'CREATE INDEX IF NOT EXISTS idx_vet_team_created ON video_erasure_tasks(team_id, created_at);'
+            'CREATE INDEX IF NOT EXISTS idx_vet_user_created ON video_erasure_tasks(user_id, created_at);'
+        )
+
+
+async def ensure_user_email_schema() -> None:
+    """为已有数据库补齐 users.email、users.bio 列与索引。"""
+    if not settings.AUTH_ENABLED:
+        return
+    connection = Tortoise.get_connection("default")
+    if settings.DATABASE_URL.startswith("sqlite"):
+        columns = await connection.execute_query_dict("PRAGMA table_info(users)")
+        if not columns:
+            return
+        names = {str(col["name"]) for col in columns}
+        stmts: list[str] = []
+        if "email" not in names:
+            stmts.append(
+                "ALTER TABLE users ADD COLUMN email VARCHAR(160);"
+                "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);"
+            )
+        if "bio" not in names:
+            stmts.append("ALTER TABLE users ADD COLUMN bio VARCHAR(200) NOT NULL DEFAULT '';")
+        if stmts:
+            await connection.execute_script("".join(stmts))
+    elif settings.DATABASE_URL.startswith(("postgres://", "postgresql://")):
+        await connection.execute_script(
+            "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS email VARCHAR(160);"
+            "ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS bio VARCHAR(200) NOT NULL DEFAULT '';"
+            "DO $$ BEGIN "
+            "IF to_regclass('users') IS NOT NULL THEN "
+            "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);"
+            "END IF; END $$;"
         )

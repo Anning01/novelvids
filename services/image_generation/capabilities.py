@@ -166,7 +166,86 @@ def capabilities_for(model_type: str | ImageModelTypeEnum | None) -> ImageModelC
         raise HTTPException(status_code=400, detail=localized_message('该生图配置未选择受支持的模型类型')) from exc
 
 
+def platform_image_capabilities(raw: object) -> ImageModelCapabilities:
+    if not isinstance(raw, dict):
+        raise ValueError("无效的平台生图能力")
+    clarities = tuple(str(c) for c in (raw.get("clarities") or ()) if str(c).strip())
+    ratios = tuple(str(r) for r in (raw.get("aspect_ratios") or ()) if str(r).strip())
+    formats = tuple(str(f).lower() for f in (raw.get("output_formats") or ("png",)) if str(f).strip())
+    counts = tuple(int(n) for n in (raw.get("generation_counts") or (1,)) if isinstance(n, int) and 1 <= n <= 10)
+    if not clarities or not ratios or not formats or not counts:
+        raise ValueError("无效的平台生图能力")
+    default_clarity = str(raw.get("default_clarity") or clarities[0])
+    if default_clarity not in clarities:
+        default_clarity = clarities[0]
+    default_ratio = str(raw.get("default_aspect_ratio") or ratios[0])
+    if default_ratio not in ratios:
+        default_ratio = ratios[0]
+    default_format = str(raw.get("default_output_format") or formats[0]).lower()
+    if default_format not in formats:
+        default_format = formats[0]
+    default_count = int(raw.get("default_generation_count") or counts[0])
+    if default_count not in counts:
+        default_count = counts[0]
+
+    raw_sizes = raw.get("sizes") if isinstance(raw.get("sizes"), dict) else {}
+    sizes: dict[str, tuple[str, ...]] = {}
+    for clarity in clarities:
+        preset = raw_sizes.get(clarity)
+        if isinstance(preset, (list, tuple)) and len(preset) == len(ratios):
+            sizes[clarity] = tuple(str(s) for s in preset)
+            continue
+        base_table = _SEEDREAM_LITE_SIZES if clarity in {"3K", "4K"} else _STANDARD_IMAGE_SIZES
+        tier_sizes = base_table.get(clarity) or base_table.get("2K") or _STANDARD_IMAGE_SIZES["1K"]
+        mapped = []
+        for idx, ratio in enumerate(ratios):
+            if ratio in COMMON_SEEDREAM_RATIOS:
+                mapped.append(tier_sizes[COMMON_SEEDREAM_RATIOS.index(ratio)])
+            else:
+                mapped.append(tier_sizes[min(idx, len(tier_sizes) - 1)])
+        sizes[clarity] = tuple(mapped)
+
+    frame_counts = tuple(int(v) for v in (raw.get("frame_counts") or ()) if isinstance(v, int) and v >= 2)
+    raw_cbf = raw.get("clarities_by_format") if isinstance(raw.get("clarities_by_format"), dict) else {}
+    clarities_by_format = {
+        str(k): tuple(str(x) for x in vals if str(x) in clarities)
+        for k, vals in raw_cbf.items()
+        if isinstance(vals, (list, tuple))
+    } or None
+
+    return ImageModelCapabilities(
+        clarities=clarities,
+        aspect_ratios=ratios,
+        output_formats=formats,
+        generation_counts=counts,
+        default_clarity=default_clarity,
+        default_aspect_ratio=default_ratio,
+        default_output_format=default_format,
+        default_generation_count=default_count,
+        sizes=sizes,
+        frame_counts=frame_counts,
+        clarities_by_format=clarities_by_format,
+        legacy_clarities=("low", "medium", "high"),
+    )
+
+
+def capabilities_for_config(config_or_type) -> ImageModelCapabilities:
+    if isinstance(config_or_type, ImageModelCapabilities):
+        return config_or_type
+    if hasattr(config_or_type, "image_model_type"):
+        raw = (getattr(config_or_type, "processing_options", None) or {}).get("image_capabilities")
+        if raw is not None and getattr(config_or_type, "scope", None) == "studio_platform":
+            try:
+                return platform_image_capabilities(raw)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="平台生图能力无效，请重新同步目录") from exc
+        return capabilities_for(getattr(config_or_type, "image_model_type", None))
+    return capabilities_for(config_or_type)
+
+
 def validate_protocol(model_type: str | ImageModelTypeEnum, protocol: str) -> None:
+    if protocol == ImageApiProtocol.novelvids.value:
+        return
     normalized = ImageModelTypeEnum(model_type)
     allowed = PROTOCOLS[normalized]
     if protocol not in {item.value for item in allowed}:
@@ -177,7 +256,7 @@ def validate_protocol(model_type: str | ImageModelTypeEnum, protocol: str) -> No
 
 
 def validate_selection(
-    model_type: str | ImageModelTypeEnum,
+    model_type: str | ImageModelTypeEnum | ImageModelCapabilities | object,
     *,
     clarity: object,
     aspect_ratio: object,
@@ -186,8 +265,7 @@ def validate_selection(
     frame_count: object = None,
     frame_duration_ms: object = None,
 ) -> ImageGenerationSelection:
-    normalized = ImageModelTypeEnum(model_type)
-    capabilities = CAPABILITIES[normalized]
+    capabilities = capabilities_for_config(model_type)
     selected_clarity = str(clarity or capabilities.default_clarity)
     if selected_clarity in capabilities.legacy_clarities:
         selected_clarity = capabilities.default_clarity

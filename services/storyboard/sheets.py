@@ -55,7 +55,7 @@ async def _submit_sheet(scene_id, *, model_config_id: int, team_id=None, user_id
     if not scene.chapter.novel.storyboard_enabled:
         raise HTTPException(409, localized_message('请先在剧本页开启逐镜线稿故事版'))
     config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, model_config_id, team_id=team_id)
-    selection = validate_selection(config.image_model_type, clarity=None, aspect_ratio=scene.chapter.novel.aspect_ratio or '16:9', output_format='png', generation_count=1)
+    selection = validate_selection(config, clarity=None, aspect_ratio=scene.chapter.novel.aspect_ratio or '16:9', output_format='png', generation_count=1)
     language = await general_config_controller.get_prompt_language()
     async with project_write(scene.chapter.novel_id) as db:
         scene = await Scene.get(id=scene_id).prefetch_related('chapter__novel')
@@ -145,10 +145,11 @@ async def execute_sheet(params):
     config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, params['model_config_id'], team_id=params.get('team_id'))
     references, identities = await _scene_asset_references(scene)
     references = resolve_reference_images(references, cat_api=is_cat_media_model(config))
-    selection = validate_selection(config.image_model_type, clarity=params['clarity'], aspect_ratio=params['aspect_ratio'], output_format='png', generation_count=1)
+    selection = validate_selection(config, clarity=params['clarity'], aspect_ratio=params['aspect_ratio'], output_format='png', generation_count=1)
     images = await generate_for_sora_consistency({'base_traits': params['sheet']['image_prompt'] + '\n\n' + json.dumps({'reference_assets': identities}, ensure_ascii=False)},
         base_url=config.base_url, api_key=config.api_key, model=config.model, api_protocol=config.api_protocol,
-        resolution=selection.provider_size, aspect_ratio=selection.aspect_ratio, reference_images=references, count=1)
+        resolution=selection.provider_size, aspect_ratio=selection.aspect_ratio, reference_images=references, count=1,
+        group_id=config.group_id, config_id=config.id)
     if len(images) != 1:
         raise ValueError(localized_message('故事版须返回一张图片'))
     # The shared media store uses an ID namespace; the suffix separates scene sheets from asset images.
@@ -208,7 +209,7 @@ async def submit_sheet_edit(scene_id, request, *, team_id=None, user_id=None):
         if not model_id:
             raise HTTPException(422, localized_message('请选择生图模型'))
         config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image, model_id, team_id=team_id)
-        selection = validate_selection(config.image_model_type, clarity=None,
+        selection = validate_selection(config, clarity=None,
             aspect_ratio=scene.chapter.novel.aspect_ratio or '16:9', output_format='png', generation_count=1)
         language = await general_config_controller.get_prompt_language()
         source_prompt = (active.request_params.get('original_image_prompt') or (active.request_params.get('sheet') or {}).get('image_prompt')) if active else None
@@ -261,7 +262,7 @@ async def execute_sheet_edit(params):
         images = await generate_for_sora_consistency({'base_traits': prompt_text},
             base_url=config.base_url, api_key=config.api_key, model=config.model, api_protocol=config.api_protocol,
             resolution=params['resolution'], aspect_ratio=params['aspect_ratio'], reference_images=references, count=1,
-            prompt_language=params['prompt_language'])
+            prompt_language=params['prompt_language'], group_id=config.group_id, config_id=config.id)
         if len(images) != 1:
             raise ValueError(localized_message('故事版须返回一张图片'))
         url = await _persist_generated_image(images[0], scene.id, f'_storyboard_{params["task_id"]}')

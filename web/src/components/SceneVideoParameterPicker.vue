@@ -6,6 +6,7 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { Check, ChevronDown, ChevronUp, Monitor, TimerReset } from 'lucide-vue-next'
 import type { VideoGenerationModel } from '@/types'
 import { claimExclusivePopover } from '@/shared/exclusivePopover'
+import AppSelect from '@/components/AppSelect.vue'
 import AutoEnhancementPicker from '@/components/AutoEnhancementPicker.vue'
 import type { AutoEnhancement } from '@/types'
 import type { EnhancementModel } from '@/features/video-export/api'
@@ -208,9 +209,17 @@ onBeforeUnmount(close)
           <div><TimerReset :size="15" /><strong>{{ tr('视频时长') }}</strong></div>
           <b>{{ tr('当前') }} {{ selectedDuration }} {{ tr('秒') }}</b>
         </header>
-        <select v-if="capabilities?.duration_choices?.length" :value="selectedDuration" :aria-label="tr('视频时长')" @change="updateDuration">
-          <option v-for="seconds in capabilities.duration_choices" :key="seconds" :value="seconds">{{ seconds }} {{ tr('秒') }}</option>
-        </select>
+        <AppSelect
+          v-if="capabilities?.duration_choices?.length"
+          class="duration-choice-select"
+          :model-value="String(selectedDuration)"
+          :options="capabilities.duration_choices.map(seconds => ({ value: String(seconds), label: `${seconds} ${tr('秒')}` }))"
+          :aria-label="tr('视频时长')"
+          menu-width="trigger"
+          menu-class="video-parameter-child-menu"
+          :menu-z-index="1500"
+          @update:model-value="emit('update:duration', Number($event))"
+        />
         <input v-else
           class="duration-slider"
           type="range"
@@ -288,6 +297,7 @@ onBeforeUnmount(close)
 .video-parameter-panel > header > div { display: flex; align-items: center; gap: 8px; }
 .video-parameter-panel > header strong, .video-parameter-panel > header b { font-size: 12px; }
 .video-parameter-panel > header b { color: var(--app-accent,#5b5cf6); }
+.duration-choice-select { width: 100%; margin: 10px 0 6px; }
 .duration-slider { width: 100%; height: 4px; margin: 15px 0 5px; border-radius: 999px; accent-color: var(--app-accent,#5b5cf6); cursor: pointer; }
 .duration-limits { display: flex; justify-content: space-between; color: var(--app-text-muted,#9398a8); font-size: 10px; }
 .parameter-section { margin-top: 15px; }

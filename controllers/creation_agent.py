@@ -51,7 +51,10 @@ class CreationAgentController:
             can_write = False
         models = await agent_models(ctx)
         return {"enabled": bool(models), "can_write": can_write, "max_targets": limits.max_targets,
-                "models": [{"id": item.id, "name": item.name, "model": item.model, "concurrency": item.concurrency} for item in models]}
+                "models": [{"id": item.id, "name": item.name, "model": item.model, "concurrency": item.concurrency,
+                            "pricing": item.pricing, "group_id": item.group_id, "group_key": item.group_key,
+                            "group_name": item.group_name, "group_multiplier": item.group_multiplier,
+                            "group_description": item.group_description, "is_default": bool(item.is_default)} for item in models]}
 
     async def conversations(self, novel_id: int, ctx: AuthContext, *, deleted: bool = False):
         await ensure_novel_access(novel_id, ctx)

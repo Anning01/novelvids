@@ -362,7 +362,7 @@ async function resumeImport() {
             :options="visualStyles"
           >
             <template #leading="{ option }">
-              <img v-if="option.image" class="select-thumbnail" :src="option.image" alt="" />
+              <img v-if="option?.image" class="select-thumbnail" :src="option.image" alt="" />
               <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
             </template>
             <template #option-leading="{ option }">

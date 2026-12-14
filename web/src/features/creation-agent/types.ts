@@ -131,7 +131,7 @@ export interface AgentCapabilities {
   enabled: boolean
   can_write: boolean
   max_targets: number
-  models: { id: number; name: string; model: string; concurrency: number }[]
+  models: { id: number; name: string; model: string; concurrency: number; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }[]
 }
 
 export interface ProductionIntent {

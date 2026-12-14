@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
 import AssetVariantStrip from '@/components/AssetVariantStrip.vue'
@@ -301,7 +302,7 @@ const historyStatus = (status: TaskStatusEnum) => ({
   get [TaskStatusEnum.QUEUED]() { return tr('排队中') },
 }[status] || tr('未知'))
 
-const modelOptions = computed(() => models.value.map(item => ({ value: String(item.config_id), label: item.name || item.model || tr('生图模型 {p0}', { p0: item.config_id }) })))
+const modelOptions = computed(() => models.value.map(item => toGroupedSelectOption(item, tr('生图模型 {p0}', { p0: item.config_id }))))
 const selectedModel = computed(() => models.value.find(item => String(item.config_id) === modelId.value) || null)
 const effectiveReferenceCount = computed(() => props.asset
   ? imageReferenceCount(props.asset, variantDraft.value ? selectedVariant.value || {} : undefined, [props.asset], referenceImagePreviews.value.map(item => item.url))

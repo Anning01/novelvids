@@ -132,3 +132,145 @@ async def test_public_signup_uses_existing_ip_rate_limit(client, monkeypatch):
     assert response.status_code == 429
     assert int(response.headers['Retry-After']) > 0
     assert not await User.filter(username='limited-third').exists()
+
+
+async def test_email_only_signup_defaults_username_and_nickname_and_reset_password_auto_logins(client):
+    import time
+    from services import system_settings
+
+    # 1. 注册仅传邮箱与密码 -> 自动生成默认用户名与昵称
+    reg_resp = await client.post('/api/auth/register', json={
+        'email': '  DirectorAlice@Example.com  ',
+        'password': 'initial-password-123',
+    })
+    reg_body = reg_resp.json()
+    assert reg_body['code'] == 0, reg_body
+    old_token = reg_body['data']['token']
+    user = await User.get(email='directoralice@example.com')
+    assert user.username == 'directoralice@example.com'
+    assert user.nickname == 'directoralice'
+
+    # 2. 使用邮箱 + 密码直接登录
+    login_resp = await client.post('/api/auth/login', json={
+        'username': 'DirectorAlice@example.com',
+        'password': 'initial-password-123',
+    })
+    assert login_resp.json()['code'] == 0
+
+    # 3. 找回密码：输入邮箱 + 验证码 + 新密码 -> 重置后直接返回新会话（无需二次登录），旧会话自动失效
+    await system_settings.update_system_settings({'password_reset_enabled': True})
+    system_settings._PASSWORD_RESET_CODES['directoralice@example.com'] = ('839204', time.time() + 600.0)
+
+    reset_resp = await client.post('/api/auth/password-reset/confirm', json={
+        'email': 'DirectorAlice@example.com',
+        'email_code': '839204',
+        'new_password': 'brand-new-password-456',
+    })
+    reset_body = reset_resp.json()
+    assert reset_body['code'] == 0, reset_body
+    new_token = reset_body['data']['token']
+    assert new_token and new_token != old_token
+    assert reset_body['data']['user']['email'] == 'directoralice@example.com'
+
+    # 旧会话已吊销，新会话直接进入系统可用
+    old_me = await client.get('/api/auth/me', headers={'Authorization': f'Bearer {old_token}'})
+    assert old_me.json()['code'] == 401
+    new_me = await client.get('/api/auth/me', headers={'Authorization': f'Bearer {new_token}'})
+    assert new_me.json()['code'] == 0
+    assert new_me.json()['data']['user']['nickname'] == 'directoralice'
+
+
+async def test_anti_bot_registration_defenses_block_honeypot_disposable_aliases_otp_bruteforce_and_ip_flood(client, monkeypatch):
+    import time
+    from services import system_settings
+
+    # 1. 蜜罐字段（Honeypot）拦截自动化填表机器人
+    hp_resp = await client.post('/api/auth/register', json={
+        'email': 'human@outlook.com',
+        'password': 'valid-password-123',
+        'website': 'https://spam-bot.example',
+    })
+    assert hp_resp.json()['code'] == 400
+    assert not await User.filter(email='human@outlook.com').exists()
+
+    # 2. 一次性临时接码邮箱黑名单拦截
+    disp_resp = await client.post('/api/auth/register', json={
+        'email': 'bot99@mailinator.com',
+        'password': 'valid-password-123',
+    })
+    assert disp_resp.json()['code'] == 400
+    assert '临时或一次性' in disp_resp.json()['message']
+
+    # 3. `+` 号别名刷号拦截 + Gmail 点号变体防重复领赠金
+    plus_resp = await client.post('/api/auth/register', json={
+        'email': 'farmer+001@gmail.com',
+        'password': 'valid-password-123',
+    })
+    assert plus_resp.json()['code'] == 400
+    assert '别名' in plus_resp.json()['message']
+
+    g1 = await client.post('/api/auth/register', json={
+        'email': 'creator.studio@gmail.com',
+        'password': 'valid-password-123',
+    })
+    assert g1.json()['code'] == 0
+    g2 = await client.post('/api/auth/register', json={
+        'email': 'creatorstudio@gmail.com',
+        'password': 'valid-password-123',
+    })
+    assert g2.json()['code'] == 400
+    assert '已注册' in g2.json()['message']
+
+    # 4. 6 位邮箱验证码连续输错 5 次后立即作废（即使第 6 次提交正确验证码也拒绝）
+    await system_settings.update_system_settings({'email_verify_enabled': True})
+    try:
+        system_settings._store_otp_code(
+            system_settings._EMAIL_CODES, 'target@qq.com', '667788', time.time() + 600.0
+        )
+        for i in range(5):
+            wrong = await client.post('/api/auth/register', json={
+                'email': 'target@qq.com',
+                'email_code': f'00000{i}',
+                'password': 'valid-password-123',
+            })
+            assert wrong.json()['code'] == 400
+        # 5 次错误后验证码在服务端已被立即销毁，且同 IP 触发 429 锁定、换新代理 IP 提交真实验证码也返回 400！
+        assert 'target@qq.com' not in system_settings._EMAIL_CODES
+        same_ip_locked = await client.post('/api/auth/register', json={
+            'email': 'target@qq.com',
+            'email_code': '667788',
+            'password': 'valid-password-123',
+        })
+        assert same_ip_locked.status_code == 429
+        rotated_ip_burned = await client.post(
+            '/api/auth/register',
+            headers={'X-Forwarded-For': '203.0.113.88'},
+            json={
+                'email': 'target@qq.com',
+                'email_code': '667788',
+                'password': 'valid-password-123',
+            },
+        )
+        assert rotated_ip_burned.json()['code'] == 400
+        assert not await User.filter(email='target@qq.com').exists()
+    finally:
+        await system_settings.update_system_settings({'email_verify_enabled': False})
+
+    # 5. 单 IP 每小时成功注册账号数上限拦截批量注册机
+    monkeypatch.setattr(settings, 'LOGIN_RATE_LIMIT_ENABLED', True)
+    monkeypatch.setattr(settings, 'LOGIN_RATE_LIMIT_IP_ATTEMPTS', 100)
+    monkeypatch.setattr(settings, 'REGISTER_RATE_LIMIT_IP_HOURLY_ACCOUNTS', 2)
+    fresh_ip = {'X-Forwarded-For': '198.51.100.77'}
+    for idx in range(2):
+        ok = await client.post('/api/auth/register', headers=fresh_ip, json={
+            'email': f'legit{idx}@qq.com',
+            'password': 'valid-password-123',
+        })
+        assert ok.json()['code'] == 0
+    flood = await client.post('/api/auth/register', headers=fresh_ip, json={
+        'email': 'legit3@qq.com',
+        'password': 'valid-password-123',
+    })
+    assert flood.status_code == 429
+    assert int(flood.headers['Retry-After']) > 0
+    assert not await User.filter(email='legit3@qq.com').exists()

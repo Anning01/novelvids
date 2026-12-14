@@ -42,9 +42,9 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def is_platform_model(config):
-    return getattr(config, "api_protocol", None) == "novelvids" or (
-        (getattr(config, "model", None) or "").startswith("nv-")
-        and (getattr(config, "api_key", None) or "").startswith("nv_")
+    return (
+        getattr(config, "api_protocol", None) == "novelvids"
+        or getattr(config, "scope", None) == "studio_platform"
     )
 
 
@@ -143,13 +143,23 @@ async def capture_platform_response(row, response):
     return None
 
 
-async def begin_platform_image(base_url, model, api_key):
+async def begin_platform_image(base_url, model, api_key, *, group_id=None, config_id=None):
     from services.ai_task_executor import current_task_id
     task_id = current_task_id.get()
     if task_id is None or settings.DEPLOYMENT_ROLE != "studio":
         return None
-    candidates = await AiModelConfig.filter(base_url=base_url, model=model, api_protocol="novelvids")
-    config = next((row for row in candidates if row.api_key == api_key), None)
+    config = None
+    if config_id:
+        config = await AiModelConfig.get_or_none(id=config_id, api_protocol="novelvids")
+    if config is None:
+        filters = dict(base_url=base_url, model=model, api_protocol="novelvids")
+        if group_id is not None:
+            filters["group_id"] = group_id
+        candidates = await AiModelConfig.filter(**filters)
+        config = next((row for row in candidates if row.api_key == api_key), None)
+    if config is None:
+        candidates = await AiModelConfig.filter(base_url=base_url, model=model, api_protocol="novelvids")
+        config = next((row for row in candidates if row.api_key == api_key), None)
     if config is None:
         raise ValueError("Platform image model configuration is unavailable")
     return await begin_platform_call(config, billing_type="image", task_id=task_id)
@@ -158,6 +168,8 @@ async def begin_platform_image(base_url, model, api_key):
 def platform_text_client(config):
     from services.remake.capacity_transport import PlatformCapacityTransport
     async def before_request(request):
+        if getattr(config, "group_id", None):
+            request.headers["X-Cat-Group-Id"] = str(config.group_id)
         if request.method != "POST" or not request.url.path.endswith(("/chat/completions", "/responses")):
             return
         active = active_model_call.get()
@@ -228,6 +240,9 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
                     local_cost = (amount * row.multiplier).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
             elif ledger.billing_type == "text":
                 local_cost = compute_text_cost(usage, pricing)
+            elif ledger.billing_type == "image" and pricing.get("billing_unit") == "token":
+                from services.billing.pricing import compute_image_token_cost
+                local_cost = compute_image_token_cost(usage, pricing) + compute_input_image_cost(usage.get("input_image_count", 0), pricing)
             elif ledger.billing_type == "image" and pricing.get("billing_unit") == "pixel_tier":
                 try:
                     local_cost = pixel_receipt_cost(usage, pricing)
@@ -305,13 +320,16 @@ async def _reject_expired_orphan_404(row: StudioCall, now: datetime) -> bool:
     if created_at is None or now - created_at < ORPHAN_404_GRACE:
         return False
     ledger = await ModelUsageRecord.get_or_none(id=row.usage_record_id)
-    if ledger is None or ledger.status != 4:
+    if ledger is None:
+        return False
+    stale_unacknowledged = now - created_at >= timedelta(hours=1)
+    if ledger.status != 4 and not stale_unacknowledged:
         return False
     async with in_transaction() as db:
         rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
         if rejected:
             await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
-                cost=0, platform_cost=0, local_charge=0, settlement_status="settled",
+                cost=0, platform_cost=0, local_charge=0, settlement_status="settled", status=4,
             )
     return True
 

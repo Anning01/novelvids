@@ -40,6 +40,7 @@ import { deduplicateReferenceMedia, referencesMatch, sceneReferenceFromNode, sho
 import { videoAspectRatio, videoCoverUrl, videoPixelSize, videoResolution } from '../graph/videoMedia'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { estimateVideoCost } from '@/shared/modelPricing'
+import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { buildVideoInputImageReferences, readVideoReferenceMedia, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
 import { TaskStatusEnum } from '@/types'
 
@@ -49,7 +50,7 @@ const promptEditor = inject(workbenchPromptEditorKey, null)
 const scene = computed(() => props.data.scene as Scene)
 const videos = computed(() => (props.data.videos || []) as Video[])
 const videoModels = computed(() => (props.data.videoModelOptions || []) as VideoGenerationModel[])
-const videoModelOptions = computed(() => videoModels.value.map(model => ({ value: model.config_id, label: model.name || model.model })))
+const videoModelOptions = computed(() => videoModels.value.map(model => toGroupedWorkbenchOption(model)))
 const selectedModel = computed(() => videoModels.value.find(item => item.config_id === config.value.modelType) || null)
 const projectDefaults = computed<ShotProjectDefaults>(() => (
   props.data.project_defaults as ShotProjectDefaults | undefined

@@ -3657,7 +3657,7 @@
   justify-content: flex-end;
   gap: 7px;
 }
-.workbench-prompt-panel__footer button {
+.workbench-prompt-panel__footer button:not(.workbench-select__content *) {
   display: inline-flex;
   min-width: 106px;
   height: 34px;
@@ -3682,10 +3682,10 @@
   background: var(--app-accent);
   box-shadow: 0 5px 16px rgb(0 0 0 / 18%);
 }
-.workbench-prompt-panel__footer button:hover:not(:disabled) {
+.workbench-prompt-panel__footer button:not(.workbench-select__content *):hover:not(:disabled) {
   filter: brightness(1.08);
 }
-.workbench-prompt-panel__footer button:disabled {
+.workbench-prompt-panel__footer button:not(.workbench-select__content *):disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }

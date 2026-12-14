@@ -1,6 +1,7 @@
 """One JSON model request, with existing task events, receipts and accounting."""
 
 import json
+import re
 from uuid import UUID, uuid5
 
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart, TextPart
@@ -18,6 +19,12 @@ from services.creation_agent.skill_execution import current_execution, require_a
 from services.creation_agent.skill_stream import SkillRunActivity, skill_activity_label
 from services.user_skills import snapshot_method
 from utils.messages import localized_message
+
+
+def parse_strict_json(raw: str):
+    text = raw.strip()
+    fenced = re.fullmatch(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.IGNORECASE)
+    return json.loads(fenced[1] if fenced else text)
 
 
 def require_text_execution(params):
@@ -175,7 +182,7 @@ async def generate(execution, facts: dict) -> dict:
         if response.finish_reason != 'stop':
             raise ValueError(localized_message('模型未完整返回结果，请调整输出上限或模型后重试'))
         # Decode JSON once; field instructions are supplied up front, without output validators or repairs.
-        return json.loads(''.join(part.content for part in response.parts if isinstance(part, TextPart)))
+        return parse_strict_json(''.join(part.content for part in response.parts if isinstance(part, TextPart)))
 
     try:
         payload = await execute_step(params['task_id'], key, invoke, external=True,

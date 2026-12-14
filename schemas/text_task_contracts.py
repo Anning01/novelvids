@@ -25,11 +25,11 @@ def asset_contract(specifications):
         fields = {key: _STRING for key in specifications[kind]['fields']}
         return {'design': _STRING, 'visual_fields': _object(fields) if fields else {'type': 'null'}}
 
-    def asset(kind, labels=None):
+    def asset(kind, labels=None, label_description=None):
         base = {'name': {'type': 'string', 'pattern': r'^[\s\S]{1,100}$'},
             'aliases': _STRINGS, 'description': _STRING, **design(kind),
             **({'label': {'type': 'string', 'enum': labels,
-                'description': '必填，按实体填写人物、动物或群像，不能省略。'}} if labels else {})}
+                'description': label_description or '必填，按实体填写人物、动物或群像，不能省略。'}} if labels else {})}
         variant = _nullable(_object({
             'existing_variant_id': {'type': ['integer', 'null']},
             'name': base['name'], 'description': _STRING, 'change_reason': _STRING, **design(kind),
@@ -38,9 +38,14 @@ def asset_contract(specifications):
         return [_object(base), _object({'variant': variant, **base})]
 
     return _object({
-        'persons': _array({'anyOf': [*asset('person', ['人物', '动物']), *asset('group', ['群像'])]}),
-        'scenes': _array({'anyOf': asset('scene')}),
-        'items': _array({'anyOf': asset('item')}),
+        'persons': {**_array({'anyOf': [
+            *asset('person', ['人物', '动物'], '必填，按个体角色填写人物或动物，不能省略。'),
+            *asset('group', ['群像'], '必填，仅用于多人或多生物组成的角色群像，严禁用于地点或环境场景。'),
+        ]}), 'description': '仅限本集出场的人物、动物与多人/多生物角色群像；室内外地点、建筑与环境场景必须放入 scenes，禁止放入 persons。'},
+        'scenes': {**_array({'anyOf': asset('scene')}),
+                   'description': '本集出场的室内外地点、建筑与环境场景（空场景底图，visual_fields 固定填 null）。'},
+        'items': {**_array({'anyOf': asset('item')}),
+                  'description': '本集参与剧情的独立道具与物品。'},
     })
 
 

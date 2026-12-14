@@ -4,6 +4,7 @@ import { api } from '@/api'
 import { tr } from '@/i18n'
 import AppButton from './AppButton.vue'
 import AppSelect from './AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import type { ImageGenerationModel } from '@/types'
 
 defineProps<{ modelValue: string; label: string; emptyLabel: string; disabled?: boolean }>()
@@ -11,7 +12,7 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const models = ref<ImageGenerationModel[]>([])
 const loading = ref(true)
 const error = ref('')
-const choices = computed(() => models.value.map(model => ({ value: String(model.config_id), label: model.name || model.model })))
+const choices = computed(() => models.value.map(model => toGroupedSelectOption(model)))
 
 async function load() {
   loading.value = true

@@ -2,71 +2,200 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
-  ArrowRight,
-  Building2,
+  ArrowLeftRight,
+  Camera,
+  Check,
   CheckCircle2,
   ChevronRight,
+  Copy,
   CreditCard,
-  FileText,
-  FolderOpen,
+  Eye,
+  EyeOff,
+  KeyRound,
   LoaderCircle,
-  Camera,
-  Pencil,
   LogOut,
+  Mail,
+  Pencil,
   QrCode,
-  Settings,
   ShieldCheck,
+  Sparkles,
   UserRound,
-  UsersRound,
   Wallet,
-  X,
 } from 'lucide-vue-next'
 import { API_BASE, api, mediaUrl } from '@/api'
+import AppBadge from '@/components/AppBadge.vue'
 import AppButton from '@/components/AppButton.vue'
+import AppModalDialog from '@/components/AppModalDialog.vue'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
 import { useAuthStore } from '@/features/auth/authStore'
+import { refreshPublicSiteSettings, siteSettings } from '@/features/system/siteSettingsStore'
 import { tr } from '@/i18n'
 import { notice } from '@/shared/notice'
 import type { Membership, RechargeOrder, TeamRole } from '@/types'
 
 const auth = useAuthStore()
 const route = useRoute()
-const rechargeTarget = ref<Membership | null>(null)
-const rechargeLinkError = ref(false)
-const passwordForm = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
-const changing = ref(false)
-const signingOut = ref(false)
+
 const loading = ref(true)
 const loadError = ref(false)
 const avatarFailed = ref(false)
 const avatarInput = ref<HTMLInputElement | null>(null)
 const uploadingAvatar = ref(false)
-const editingNickname = ref(false)
-const nicknameDraft = ref('')
-const nicknameInput = ref<HTMLInputElement | null>(null)
-const savingNickname = ref(false)
+const signingOut = ref(false)
+const copiedUid = ref(false)
 
-async function editNickname() {
-  nicknameDraft.value = auth.user?.nickname || ''
-  editingNickname.value = true
-  await nextTick()
-  nicknameInput.value?.focus()
-  nicknameInput.value?.select()
+// 编辑个人资料弹窗状态
+const showEditProfileModal = ref(false)
+const profileForm = ref({ nickname: '', bio: '' })
+const nicknameInput = ref<HTMLInputElement | null>(null)
+const savingProfile = ref(false)
+
+// 切换空间展开状态（仅当加入多个空间时按需展开）
+const showWorkspaceSwitcher = ref(false)
+
+// 修改密码弹窗状态
+const showPasswordModal = ref(false)
+const passwordForm = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
+const showOldPwd = ref(false)
+const showNewPwd = ref(false)
+const changingPassword = ref(false)
+
+// 充值弹窗状态
+const rechargeTarget = ref<Membership | null>(null)
+const rechargeLinkError = ref(false)
+const showTopUpModal = ref(false)
+const topUpStep = ref<'form' | 'qrcode' | 'success'>('form')
+const topUpMode = ref<'wechat' | 'alipay' | 'direct'>('wechat')
+const topUpAmount = ref<number | ''>(50)
+const topUpNote = ref('')
+const topUpSubmitting = ref(false)
+const currentOrder = ref<RechargeOrder | null>(null)
+const qrCodeDataUrl = ref('')
+const qrCodeLoading = ref(false)
+const topUpPaidDetail = ref<{ amount: number; balance: number } | null>(null)
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+const isGeneratedHandle = computed(() => {
+  const u = auth.user?.username || ''
+  return u.startsWith('qiling-') || /^(github|google|linuxdo|wechat)_/.test(u)
+})
+
+const userEmail = computed(() => {
+  const explicit = auth.user?.email?.trim()
+  if (explicit) return explicit
+  const uname = auth.user?.username?.trim() || ''
+  if (uname.includes('@') && !isGeneratedHandle.value) return uname
+  return ''
+})
+
+const displayName = computed(() => {
+  if (auth.user?.nickname?.trim()) return auth.user.nickname.trim()
+  if (userEmail.value) return userEmail.value.split('@')[0] || tr('创作者')
+  if (!isGeneratedHandle.value && auth.user?.username) return auth.user.username
+  return tr('创作者')
+})
+
+const userBio = computed(() => auth.user?.bio?.trim() || '')
+const formattedUid = computed(() => (auth.user?.id ? String(10000 + auth.user.id) : '—'))
+const joinDateText = computed(() => (auth.user?.created_at ? auth.user.created_at.slice(0, 10) : '—'))
+
+const avatarText = computed(() => Array.from(displayName.value.trim())[0]?.toUpperCase() || 'U')
+const avatarUrl = computed(() => mediaUrl(auth.user?.avatar_url))
+watch(avatarUrl, () => { avatarFailed.value = false })
+
+const current = computed(() => auth.membership)
+
+const otherTeams = computed(() =>
+  auth.memberships
+    .filter(team => team.team_id !== auth.activeTeamId)
+    .sort((a, b) => Number(Boolean(b.is_owner)) - Number(Boolean(a.is_owner))),
+)
+
+const canViewTeamBalance = computed(() =>
+  Boolean(current.value && (current.value.role === 'admin' || current.value.is_owner || auth.isSuperAdmin) && current.value.team_balance != null),
+)
+
+const canTopUpCurrent = computed(() =>
+  Boolean(current.value && (current.value.role === 'admin' || current.value.role === 'creator' || auth.isSuperAdmin)),
+)
+
+const limit = computed(() => current.value?.cost_limit)
+const remaining = computed(() => {
+  const used = current.value?.total_cost
+  if (limit.value == null || used == null) return null
+  const amount = Number(limit.value) - Number(used)
+  return Number.isFinite(amount) ? Math.max(0, amount) : null
+})
+
+const enabledOnlineMethods = computed<Array<'wxpay' | 'alipay'>>(() => {
+  if (!siteSettings.loaded) return ['wxpay']
+  if (siteSettings.data?.payment_enabled === false) return []
+  const list = (siteSettings.data?.payment_methods || []).filter(
+    (m): m is 'wxpay' | 'alipay' => m === 'wxpay' || m === 'alipay',
+  )
+  return list.length ? list : ['wxpay']
+})
+const profileQuickAmounts = computed<number[]>(() => {
+  const configured = siteSettings.data?.payment_quick_amounts
+  if (Array.isArray(configured) && configured.length > 0) return configured
+  return [50, 100, 200, 500, 1000]
+})
+const profileMinAmount = computed(() => Number(siteSettings.data?.payment_min_amount ?? 1) || 1)
+const profileMaxAmount = computed(() => Number(siteSettings.data?.payment_max_amount ?? 50000) || 50000)
+
+function roleLabel(role: TeamRole) {
+  return tr({ admin: '管理员', creator: '创作者', viewer: '查看者' }[role])
 }
 
-async function saveNickname() {
-  const nickname = nicknameDraft.value.trim()
-  if (!nickname || savingNickname.value) return
-  savingNickname.value = true
+function unavailable(team: Membership) {
+  if (team.team_status === 0) return tr('空间已停用')
+  if (team.status === 0) return tr('成员已禁用')
+  return ''
+}
+
+function money(value: number | string | null | undefined) {
+  if (value == null || value === '' || !Number.isFinite(Number(value))) return '—'
+  return '¥ ' + Number(value).toFixed(2)
+}
+
+async function copyUid() {
+  if (!auth.user?.id) return
   try {
-    const updated = (await api.updateProfile(nickname)).data
-    if (auth.user?.id === updated.id) auth.user.nickname = updated.nickname
-    editingNickname.value = false
-    notice.success(tr('昵称已更新'))
+    await navigator.clipboard.writeText(formattedUid.value)
+    copiedUid.value = true
+    setTimeout(() => { copiedUid.value = false }, 1600)
+  } catch {
+    notice.info(`UID: ${formattedUid.value}`)
+  }
+}
+
+async function openEditProfileModal() {
+  profileForm.value = {
+    nickname: auth.user?.nickname || displayName.value,
+    bio: auth.user?.bio || '',
+  }
+  showEditProfileModal.value = true
+  await nextTick()
+  nicknameInput.value?.focus()
+}
+
+async function saveProfile() {
+  const nickname = profileForm.value.nickname.trim()
+  const bio = profileForm.value.bio.trim()
+  if (!nickname || savingProfile.value) return
+  savingProfile.value = true
+  try {
+    const updated = (await api.updateProfile(nickname, bio)).data
+    if (auth.user?.id === updated.id) {
+      auth.user.nickname = updated.nickname
+      auth.user.bio = updated.bio ?? bio
+    }
+    showEditProfileModal.value = false
+    notice.success(tr('个人资料已保存'))
   } catch (error) {
-    notice.error(error instanceof Error ? error.message : tr('昵称保存失败'))
+    notice.error(error instanceof Error ? error.message : tr('个人资料保存失败'))
   } finally {
-    savingNickname.value = false
+    savingProfile.value = false
   }
 }
 
@@ -87,68 +216,57 @@ async function changeAvatar(event: Event) {
   }
 }
 
-// 充值弹窗状态
-const showTopUpModal = ref(false)
-const topUpStep = ref<'form' | 'qrcode' | 'success'>('form')
-const topUpMode = ref<'wechat' | 'direct'>('wechat')
-const topUpAmount = ref<number | ''>(50)
-const topUpNote = ref('')
-const topUpSubmitting = ref(false)
-const currentOrder = ref<RechargeOrder | null>(null)
-const qrCodeDataUrl = ref('')
-const qrCodeLoading = ref(false)
-const topUpPaidDetail = ref<{ amount: number; balance: number } | null>(null)
-let pollTimer: ReturnType<typeof setInterval> | null = null
-
-const showUsername = computed(() => auth.provider === 'password' && !auth.user?.username.startsWith('qiling-'))
-const displayName = computed(() => auth.user?.nickname || (showUsername.value ? auth.user?.username : '') || tr('我的账号'))
-const avatarText = computed(() => Array.from(displayName.value.trim())[0]?.toUpperCase() || '?')
-const avatarUrl = computed(() => mediaUrl(auth.user?.avatar_url))
-watch(avatarUrl, () => { avatarFailed.value = false })
-
-const current = computed(() => auth.membership)
-const isPlatform = computed(() => auth.role === 'super')
-
-// 其他团队：只列当前团队之外的团队
-const otherTeams = computed(() =>
-  auth.memberships
-    .filter(team => team.team_id !== auth.activeTeamId)
-    .sort((a, b) => Number(Boolean(b.is_owner)) - Number(Boolean(a.is_owner)))
-)
-
-const limit = computed(() => current.value?.cost_limit)
-const remaining = computed(() => {
-  const used = current.value?.total_cost
-  if (limit.value == null || used == null) return null
-  const amount = Number(limit.value) - Number(used)
-  return Number.isFinite(amount) ? Math.max(0, amount) : null
-})
-
-function roleLabel(role: TeamRole) {
-  return tr({ admin: '团队管理员', creator: '创作者', viewer: '查看者' }[role])
-}
-
-function unavailable(team: Membership) {
-  if (team.team_status === 0) return tr('团队已停用')
-  if (team.status === 0) return tr('成员资格已禁用')
-  return ''
-}
-
-function money(value: number | string | null | undefined) {
-  if (value == null || value === '' || !Number.isFinite(Number(value))) return '—'
-  return '¥ ' + Number(value).toFixed(2)
-}
-
 function selectTeam(team: Membership) {
   if (unavailable(team) || team.team_id === auth.activeTeamId) return
   auth.setActiveTeam(team.team_id)
+  showWorkspaceSwitcher.value = false
+  notice.success(tr('已切换至「{p0}」', { p0: team.team_name }))
+}
+
+function openPasswordModal() {
+  passwordForm.value = { oldPassword: '', newPassword: '', confirmPassword: '' }
+  showOldPwd.value = false
+  showNewPwd.value = false
+  showPasswordModal.value = true
+}
+
+async function submitChangePassword() {
+  const { oldPassword, newPassword, confirmPassword } = passwordForm.value
+  if (changingPassword.value || !oldPassword || newPassword.length < 8) return
+  if (newPassword !== confirmPassword) {
+    notice.error(tr('两次输入的新密码不一致'))
+    return
+  }
+  changingPassword.value = true
+  try {
+    await api.changePassword(oldPassword, newPassword)
+    notice.success(tr('密码已修改'))
+    showPasswordModal.value = false
+    passwordForm.value = { oldPassword: '', newPassword: '', confirmPassword: '' }
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('修改密码失败'))
+  } finally {
+    changingPassword.value = false
+  }
 }
 
 function openTopUpModal(target = current.value, fromPlatformLink = false) {
   if (!target) return
+  if (!auth.isSuperAdmin && enabledOnlineMethods.value.length === 0) {
+    notice.info(tr('在线充值暂未开放，请联系管理员'))
+    return
+  }
   rechargeTarget.value = target
   topUpStep.value = 'form'
-  topUpMode.value = auth.isSuperAdmin && !fromPlatformLink ? 'direct' : 'wechat'
+  if (auth.isSuperAdmin && !fromPlatformLink) {
+    topUpMode.value = 'direct'
+  } else {
+    topUpMode.value = enabledOnlineMethods.value.includes('wxpay')
+      ? 'wechat'
+      : enabledOnlineMethods.value.includes('alipay')
+        ? 'alipay'
+        : 'wechat'
+  }
   topUpAmount.value = ''
   topUpNote.value = ''
   currentOrder.value = null
@@ -170,9 +288,7 @@ function stopPolling() {
   }
 }
 
-onUnmounted(() => {
-  stopPolling()
-})
+onUnmounted(stopPolling)
 
 async function generateQrCode(url: string) {
   qrCodeLoading.value = true
@@ -223,6 +339,10 @@ async function handleTopUpSubmit() {
     notice.error(tr('请输入有效的充值金额'))
     return
   }
+  if (topUpMode.value !== 'direct' && (amount < profileMinAmount.value || amount > profileMaxAmount.value)) {
+    notice.error(tr('单笔充值金额须在 ¥{p0} ~ ¥{p1} 之间', { p0: profileMinAmount.value, p1: profileMaxAmount.value }))
+    return
+  }
   topUpSubmitting.value = true
   try {
     if (topUpMode.value === 'direct' && auth.isSuperAdmin) {
@@ -237,15 +357,19 @@ async function handleTopUpSubmit() {
       return
     }
 
+    const useAlipay = topUpMode.value === 'alipay'
     const res = await api.createRechargeOrder({
       team_id: target.team_id,
       amount,
-      note: topUpNote.value.trim() || tr('微信支付充值'),
+      ...(useAlipay ? { payment_method: 'alipay' as const } : {}),
+      note: topUpNote.value.trim() || tr(useAlipay ? '支付宝充值' : '微信支付充值'),
     })
     const order = res.data
     currentOrder.value = order
     topUpStep.value = 'qrcode'
-    if (order.code_url) {
+    if (order.payment_method === 'alipay_page' && order.code_url && !order.code_url.includes('mock_')) {
+      window.open(order.code_url, '_blank', 'noopener,noreferrer')
+    } else if (order.code_url) {
       await generateQrCode(order.code_url)
     }
     startPolling(order.out_trade_no)
@@ -277,6 +401,7 @@ async function triggerMockPay() {
 }
 
 async function load() {
+  void refreshPublicSiteSettings()
   loading.value = true
   loadError.value = false
   try {
@@ -285,25 +410,6 @@ async function load() {
     loadError.value = true
   } finally {
     loading.value = false
-  }
-}
-
-async function changePassword() {
-  const { oldPassword, newPassword, confirmPassword } = passwordForm.value
-  if (changing.value || !oldPassword || newPassword.length < 8) return
-  if (newPassword !== confirmPassword) {
-    notice.error(tr('两次输入的新密码不一致'))
-    return
-  }
-  changing.value = true
-  try {
-    await api.changePassword(oldPassword, newPassword)
-    notice.success(tr('密码已修改'))
-    passwordForm.value = { oldPassword: '', newPassword: '', confirmPassword: '' }
-  } catch (error) {
-    notice.error(error instanceof Error ? error.message : tr('修改密码失败'))
-  } finally {
-    changing.value = false
   }
 }
 
@@ -337,205 +443,195 @@ watch(() => [loading.value, loadError.value, route.query.recharge, route.query.t
     openTopUpModal()
   }
 })
+
 onMounted(load)
 </script>
 
 <template>
   <main class="profile-page">
-    <!-- 身份栏：头像、昵称、账号状态和注册日期左对齐，去掉右侧重复的「当前工作范围」。器灵账号继续隐藏系统生成的用户名 -->
-    <header class="profile-header">
-      <div class="profile-avatar-editor">
-        <div class="profile-avatar" aria-hidden="true">
-          <img v-if="avatarUrl && !avatarFailed" :src="avatarUrl" alt="" @error="avatarFailed = true" />
-          <span v-else>{{ avatarText }}</span>
+    <input
+      ref="avatarInput"
+      class="profile-avatar-input"
+      type="file"
+      accept="image/jpeg,image/png,image/webp"
+      :aria-label="tr('选择头像图片')"
+      :disabled="uploadingAvatar"
+      @change="changeAvatar"
+    />
+
+    <!-- 1. 顶部创作者名片区（即梦 / 可灵 AIGC 极简大气风格） -->
+    <section class="profile-hero">
+      <div class="profile-hero__glow" aria-hidden="true" />
+
+      <div class="profile-hero__body">
+        <div class="profile-avatar-wrap">
+          <button
+            type="button"
+            class="profile-avatar"
+            :disabled="loading || loadError || uploadingAvatar || !auth.user"
+            :aria-label="tr('更换头像')"
+            :title="tr('点击更换头像（支持 JPG / PNG / WebP，最大 5MB）')"
+            @click="avatarInput?.click()"
+          >
+            <img v-if="avatarUrl && !avatarFailed" :src="avatarUrl" alt="" @error="avatarFailed = true" />
+            <span v-else>{{ avatarText }}</span>
+            <span class="profile-avatar__mask" aria-hidden="true">
+              <LoaderCircle v-if="uploadingAvatar" :size="20" class="is-spinning" />
+              <Camera v-else :size="20" />
+            </span>
+          </button>
+          <span class="profile-avatar__badge" aria-hidden="true">
+            <LoaderCircle v-if="uploadingAvatar" :size="12" class="is-spinning" />
+            <Camera v-else :size="12" />
+          </span>
         </div>
-        <button v-if="auth.user" type="button" class="profile-avatar-change" :disabled="loading || loadError || uploadingAvatar" :aria-label="tr('更换头像')" :title="tr('更换头像：JPG、PNG、WebP，最大 5MB')" @click="avatarInput?.click()">
-          <LoaderCircle v-if="uploadingAvatar" :size="13" class="is-spinning" /><Camera v-else :size="13" />
-        </button>
-        <input ref="avatarInput" class="profile-avatar-input" type="file" accept="image/jpeg,image/png,image/webp" :aria-label="tr('选择头像图片')" :disabled="uploadingAvatar" @change="changeAvatar" />
+
+        <div class="profile-hero__info">
+          <div class="profile-hero__title-row">
+            <h1>{{ displayName }}</h1>
+            <AppBadge v-if="auth.isSuperAdmin" tone="info">{{ tr('超级管理员') }}</AppBadge>
+            <AppBadge v-else-if="current" tone="neutral">{{ roleLabel(current.role) }}</AppBadge>
+          </div>
+
+          <p
+            class="profile-hero__bio"
+            :class="{ 'is-placeholder': !userBio }"
+            @click="!loading && !loadError && auth.user && openEditProfileModal()"
+          >
+            {{ userBio || tr('添加一句个人简介，记录你的创作方向…') }}
+          </p>
+
+          <div class="profile-hero__chips">
+            <button v-if="auth.user?.id" type="button" class="profile-chip is-interactive" :title="tr('点击复制 UID')" @click="copyUid">
+              <span>UID {{ formattedUid }}</span>
+              <Check v-if="copiedUid" :size="12" class="is-copied" />
+              <Copy v-else :size="12" />
+            </button>
+            <span v-if="userEmail" class="profile-chip">
+              <Mail :size="12" aria-hidden="true" />
+              <span>{{ userEmail }}</span>
+            </span>
+            <span v-if="auth.user?.created_at" class="profile-chip">
+              <span>{{ tr('加入于 {p0}', { p0: joinDateText }) }}</span>
+            </span>
+          </div>
+        </div>
+
+        <div v-if="auth.user" class="profile-hero__actions">
+          <AppButton
+            type="button"
+            variant="secondary"
+            size="sm"
+            :aria-label="tr('修改昵称')"
+            :disabled="loading || loadError"
+            @click="openEditProfileModal"
+          >
+            <Pencil :size="14" aria-hidden="true" />
+            <span>{{ tr('编辑资料') }}</span>
+          </AppButton>
+        </div>
       </div>
-      <div class="profile-identity">
-        <p class="profile-caption">{{ tr('个人中心') }}</p>
-        <div class="profile-name-line">
-          <h1>{{ displayName }}</h1>
-          <span v-if="auth.isSuperAdmin" class="profile-badge">{{ tr('超级管理员') }}</span>
-          <AppButton v-if="auth.user && !editingNickname" type="button" variant="ghost" size="sm" icon-only :aria-label="tr('修改昵称')" :disabled="loading || loadError" @click="editNickname"><Pencil :size="14" /></AppButton>
-        </div>
-        <form v-if="editingNickname" class="profile-nickname-form" @submit.prevent="saveNickname">
-          <input ref="nicknameInput" v-model="nicknameDraft" :aria-label="tr('昵称')" autocomplete="nickname" maxlength="100" required :disabled="savingNickname" />
-          <AppButton type="submit" size="sm" :disabled="!nicknameDraft.trim() || savingNickname" :loading="savingNickname">{{ tr('保存') }}</AppButton>
-          <AppButton type="button" variant="ghost" size="sm" :disabled="savingNickname" @click="editingNickname = false">{{ tr('取消') }}</AppButton>
-        </form>
-        <div class="profile-meta">
-          <span v-if="showUsername && auth.user?.username">@{{ auth.user.username }}</span>
-          <span v-if="auth.provider === 'qiling'">{{ auth.qilingBound ? tr('器灵账号已绑定') : tr('器灵账号待绑定') }}</span>
-          <span v-if="auth.user?.created_at">{{ tr('注册于 {p0}', { p0: auth.user.created_at.slice(0, 10) }) }}</span>
-        </div>
-      </div>
-    </header>
+    </section>
 
     <div v-if="loading" class="profile-card profile-state" role="status">{{ tr('正在加载个人中心…') }}</div>
     <div v-else-if="loadError" class="profile-card profile-state" role="alert">
       <span>{{ tr('个人中心加载失败，请重试。') }}</span>
-      <AppButton type="button" variant="secondary" @click="load">{{ tr('重试') }}</AppButton>
+      <AppButton type="button" variant="secondary" size="sm" @click="load">{{ tr('重试') }}</AppButton>
     </div>
 
-    <div v-else class="profile-grid">
-      <p v-if="rechargeLinkError" role="alert" class="profile-card profile-state">{{ tr('当前账号无法为这个 API 平台账户充值。请使用创建该 Key 的平台账号登录。') }}</p>
-      <!-- 团队与消费：合成一块全宽区域。顶部显示当前团队名称、角色和「个人团队」标记，下方放「进入项目」及有权限时的「成员管理」。用一条细分隔线把消费放在同一区域，金额按行展示，不再为 ¥0.00 单独撑开一张大卡。本人消费、团队余额和个人限额仍明确分开。 -->
-      <section class="profile-card profile-combined-card" aria-labelledby="profile-current-title">
-        <div class="profile-current">
-          <div class="profile-section-header">
-            <h2 id="profile-current-title">
-              <Building2 :size="18" aria-hidden="true" />
-              {{ tr('当前团队') }}
-            </h2>
+    <div v-else class="profile-sections">
+      <p v-if="rechargeLinkError" role="alert" class="profile-card profile-state is-error">
+        {{ tr('当前账号无法为这个 API 平台账户充值。请使用创建该 Key 的平台账号登录。') }}
+      </p>
+
+      <!-- 2. 个人资料卡片 -->
+      <section class="profile-card" aria-labelledby="profile-details-title">
+        <header class="profile-card__header">
+          <div class="profile-card__title-group">
+            <UserRound :size="17" class="profile-card__icon" aria-hidden="true" />
+            <h2 id="profile-details-title">{{ tr('个人资料') }}</h2>
+          </div>
+          <button
+            v-if="auth.user"
+            type="button"
+            class="profile-inline-action"
+            @click="openEditProfileModal"
+          >
+            {{ tr('修改资料') }}
+          </button>
+        </header>
+
+        <dl class="profile-info-grid">
+          <div class="profile-info-item">
+            <dt>{{ tr('显示昵称') }}</dt>
+            <dd>{{ displayName }}</dd>
           </div>
 
-          <template v-if="current">
-            <div class="profile-team-summary">
-              <div class="profile-team-identity">
-                <span class="profile-team-name">{{ current.team_name }}</span>
-                <div class="profile-badges">
-                  <span v-if="current.is_owner" class="profile-badge">{{ tr('个人团队') }}</span>
-                  <span class="profile-badge is-neutral">{{ roleLabel(current.role) }}</span>
-                </div>
-              </div>
-              <div class="profile-actions">
-                <RouterLink class="profile-link is-primary" to="/projects">
-                  <FolderOpen :size="15" aria-hidden="true" />
-                  {{ tr('进入项目') }}
-                  <ArrowRight :size="14" aria-hidden="true" />
-                </RouterLink>
-                <RouterLink v-if="current.role === 'admin'" class="profile-link" to="/members">
-                  <UsersRound :size="15" aria-hidden="true" />
-                  {{ tr('成员管理') }}
-                </RouterLink>
-                <!-- 配置仅超级管理员可见 -->
-                <RouterLink v-if="auth.canAccessSettings && auth.deploymentRole !== 'platform'" class="profile-link" to="/settings">
-                  <Settings :size="15" aria-hidden="true" />
-                  {{ tr('模型配置') }}
-                </RouterLink>
-                <!-- 充值操作：管理员、创作者或超级管理员可调出充值对话框 -->
-                <AppButton
-                  v-if="current.role === 'admin' || current.role === 'creator' || auth.isSuperAdmin"
-                  class="profile-link profile-topup-btn"
-                  variant="secondary"
-                  size="sm"
-                  type="button"
-                  @click="openTopUpModal()"
-                >
-                  <CreditCard :size="15" aria-hidden="true" />
-                  {{ tr('充值') }}
-                </AppButton>
-              </div>
-            </div>
-          </template>
-          <template v-else-if="isPlatform">
-            <div class="profile-team-summary">
-              <div class="profile-team-identity">
-                <span class="profile-team-name">{{ tr('平台管理') }}</span>
-              </div>
-              <div class="profile-actions">
-                <!-- 配置仅超级管理员可见 -->
-                <RouterLink class="profile-link" to="/settings">
-                  <Settings :size="15" aria-hidden="true" />
-                  {{ tr('系统配置') }}
-                </RouterLink>
-                <RouterLink class="profile-link" to="/teams">
-                  <Building2 :size="15" aria-hidden="true" />
-                  {{ tr('团队管理') }}
-                  <ChevronRight :size="15" aria-hidden="true" />
-                </RouterLink>
-                <RouterLink class="profile-link" to="/users">
-                  <UserRound :size="15" aria-hidden="true" />
-                  {{ tr('用户管理') }}
-                </RouterLink>
-              </div>
-            </div>
-            <p class="profile-copy">{{ tr('从下方切换到团队，可查看对应的项目与消费。') }}</p>
-          </template>
-          <p v-else class="profile-copy">{{ tr('暂无可用团队，可通过他人的邀请链接加入。') }}</p>
-        </div>
-
-        <div class="profile-divider" role="separator" />
-
-        <div class="profile-spend" aria-labelledby="profile-spend-title">
-          <div class="profile-spend-header">
-            <h3 id="profile-spend-title" class="profile-subheading">
-              <Wallet :size="16" aria-hidden="true" />
-              {{ tr('消费概览') }}
-            </h3>
-            <RouterLink v-if="current && auth.canAccessBilling" class="profile-text-link" to="/billing">
-              {{ current.role === 'admin' ? tr('查看团队成本') : tr('查看我的成本') }}
-              <ChevronRight :size="14" aria-hidden="true" />
-            </RouterLink>
+          <div class="profile-info-item">
+            <dt>{{ tr('用户 UID') }}</dt>
+            <dd class="is-mono">
+              <span>{{ formattedUid }}</span>
+              <button v-if="auth.user?.id" type="button" class="profile-icon-copy" :aria-label="tr('复制 UID')" @click="copyUid">
+                <Check v-if="copiedUid" :size="13" class="is-copied" />
+                <Copy v-else :size="13" />
+              </button>
+            </dd>
           </div>
 
-          <template v-if="current">
-            <p v-if="auth.deploymentRole === 'studio'" class="profile-copy">{{ tr('充值和管理员增额计入本地团队余额。API 平台余额可在模型配置中查看。') }}</p>
-            <dl class="profile-amounts-line">
-              <div class="profile-amount-item is-cost">
-                <dt>{{ tr('当前团队 · 本人累计消费') }}</dt>
-                <dd>{{ money(current.total_cost) }}</dd>
-              </div>
-              <div v-if="current.role === 'admin' && current.team_balance != null" class="profile-amount-item">
-                <dt>{{ tr('团队余额') }}</dt>
-                <dd class="profile-balance-cell">
-                  <span>{{ money(current.team_balance) }}</span>
-                  <AppButton
-                    variant="secondary"
-                    size="xs"
-                    type="button"
-                    class="profile-topup-btn"
-                    :aria-label="tr('为团队充值')"
-                    @click="openTopUpModal()"
-                  >
-                    <CreditCard :size="12" aria-hidden="true" />
-                    {{ tr('充值') }}
-                  </AppButton>
-                </dd>
-              </div>
-              <div v-if="limit != null" class="profile-amount-item">
-                <dt>{{ tr('个人限额') }}</dt>
-                <dd>{{ money(limit) }}</dd>
-              </div>
-              <div v-if="remaining != null" class="profile-amount-item">
-                <dt>{{ tr('剩余个人额度') }}</dt>
-                <dd>{{ money(remaining) }}</dd>
-              </div>
-            </dl>
-          </template>
-          <p v-else class="profile-copy">{{ tr('选择团队后可查看你的消费。') }}</p>
-        </div>
-      </section>
+          <div class="profile-info-item">
+            <dt>{{ tr('登录邮箱') }}</dt>
+            <dd :class="{ 'is-muted': !userEmail }">{{ userEmail || tr('未绑定邮箱') }}</dd>
+          </div>
 
-      <!-- 其他团队：只列当前团队之外的团队。切换后，新团队进入顶部摘要，原团队回到列表。有停用或禁用状态的团队仍显示原因，但不可切换。只有一个团队时省掉空列表，只留一句邀请链接提示。 -->
-      <section class="profile-card profile-teams" aria-labelledby="profile-teams-title">
-        <div class="profile-section-header">
-          <h2 id="profile-teams-title">
-            <UsersRound :size="18" aria-hidden="true" />
-            {{ tr('其他团队') }}
-            <span v-if="otherTeams.length" class="profile-count">{{ otherTeams.length }}</span>
-          </h2>
-        </div>
+          <div class="profile-info-item">
+            <dt>{{ tr('注册时间') }}</dt>
+            <dd class="is-mono">{{ joinDateText }}</dd>
+          </div>
 
-        <template v-if="otherTeams.length">
+          <div class="profile-info-item">
+            <dt>{{ tr('当前创作空间') }}</dt>
+            <dd class="profile-workspace-cell">
+              <template v-if="current">
+                <span class="profile-workspace-name">{{ current.team_name }}</span>
+                <span class="profile-mini-tag">{{ current.is_owner ? tr('个人空间') : roleLabel(current.role) }}</span>
+              </template>
+              <span v-else class="is-muted">{{ auth.isSuperAdmin ? tr('全平台管理视角') : tr('暂未加入空间') }}</span>
+
+              <button
+                v-if="otherTeams.length > 0"
+                type="button"
+                class="profile-switch-trigger"
+                @click="showWorkspaceSwitcher = !showWorkspaceSwitcher"
+              >
+                <ArrowLeftRight :size="12" aria-hidden="true" />
+                <span>{{ tr('切换空间 ({p0})', { p0: otherTeams.length }) }}</span>
+              </button>
+            </dd>
+          </div>
+
+          <div class="profile-info-item">
+            <dt>{{ tr('个人简介') }}</dt>
+            <dd :class="{ 'is-muted': !userBio }">{{ userBio || tr('暂未填写个人简介') }}</dd>
+          </div>
+        </dl>
+
+        <!-- 仅当用户拥有多个空间且点击「切换空间」时展开，单团队用户零冗余卡片 -->
+        <div v-if="otherTeams.length > 0 && showWorkspaceSwitcher" class="profile-workspace-drawer">
+          <div class="profile-workspace-drawer__title">{{ tr('可切换的创作空间') }}</div>
           <ul class="team-list">
             <li v-for="team in otherTeams" :key="team.team_id">
               <div class="team-info">
                 <strong>{{ team.team_name }}</strong>
-                <div class="profile-meta">
-                  <span>{{ roleLabel(team.role) }}</span>
-                  <span v-if="team.is_owner">{{ tr('个人团队') }}</span>
-                  <span v-if="team.joined_at">{{ tr('加入于') }} {{ team.joined_at.slice(0, 10) }}</span>
-                </div>
+                <span class="team-meta">
+                  {{ team.is_owner ? tr('个人空间') : roleLabel(team.role) }}
+                  <template v-if="team.joined_at"> · {{ team.joined_at.slice(0, 10) }}</template>
+                </span>
               </div>
-              <span v-if="unavailable(team)" class="profile-badge is-neutral">{{ unavailable(team) }}</span>
+              <span v-if="unavailable(team)" class="profile-mini-tag is-disabled">{{ unavailable(team) }}</span>
               <AppButton
                 v-else
                 variant="secondary"
-                size="sm"
+                size="xs"
                 type="button"
                 :aria-label="tr('切换到 {p0}', { p0: team.team_name })"
                 @click="selectTeam(team)"
@@ -544,31 +640,72 @@ onMounted(load)
               </AppButton>
             </li>
           </ul>
-          <p class="profile-copy">{{ tr('使用他人发出的邀请链接加入团队。') }}</p>
-        </template>
-        <p v-else class="profile-copy">{{ tr('使用他人发出的邀请链接加入团队。') }}</p>
+        </div>
       </section>
 
-      <!-- 账号与安全：改成紧凑的设置行。器灵登录将扫码方式和绑定状态合到一行，待绑定时保留绑定入口。密码登录保留可展开的改密表单。退出登录放在安全区末尾，协议和数据申请放在页脚。 -->
-      <section class="profile-card profile-security" aria-labelledby="profile-security-title">
-        <div class="profile-section-header">
-          <h2 id="profile-security-title">
-            <ShieldCheck :size="18" aria-hidden="true" />
-            {{ tr('账号与安全') }}
-          </h2>
-        </div>
+      <!-- 3. 创作额度与钱包（仅展示核心余额与消费，单一充值入口，无多余内部文案） -->
+      <section v-if="current" class="profile-card profile-wallet-card" aria-labelledby="profile-wallet-title">
+        <header class="profile-card__header">
+          <div class="profile-card__title-group">
+            <Wallet :size="17" class="profile-card__icon" aria-hidden="true" />
+            <h2 id="profile-wallet-title">{{ tr('创作额度') }}</h2>
+          </div>
+          <div class="profile-wallet-actions">
+            <RouterLink v-if="auth.canAccessBilling" class="profile-inline-link" to="/billing">
+              <span>{{ tr('账单明细') }}</span>
+              <ChevronRight :size="14" aria-hidden="true" />
+            </RouterLink>
+            <AppButton
+              v-if="canTopUpCurrent"
+              type="button"
+              variant="primary"
+              size="sm"
+              class="profile-topup-btn"
+              @click="openTopUpModal()"
+            >
+              <CreditCard :size="14" aria-hidden="true" />
+              <span>{{ tr('充值余额') }}</span>
+            </AppButton>
+          </div>
+        </header>
 
-        <div class="profile-security-rows">
+        <div class="profile-wallet-stats">
+          <div v-if="canViewTeamBalance" class="profile-stat-block is-primary">
+            <span class="profile-stat-label">{{ tr('当前可用余额') }}</span>
+            <strong class="profile-stat-value">{{ money(current.team_balance) }}</strong>
+          </div>
+
+          <div class="profile-stat-block">
+            <span class="profile-stat-label">{{ tr('累计创作消耗') }}</span>
+            <strong class="profile-stat-value">{{ money(current.total_cost) }}</strong>
+          </div>
+
+          <div v-if="remaining != null" class="profile-stat-block">
+            <span class="profile-stat-label">{{ tr('剩余个人配额') }}</span>
+            <strong class="profile-stat-value">{{ money(remaining) }}</strong>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 账号与安全（现代分组设置行，弹窗式改密） -->
+      <section class="profile-card" aria-labelledby="profile-security-title">
+        <header class="profile-card__header">
+          <div class="profile-card__title-group">
+            <ShieldCheck :size="17" class="profile-card__icon" aria-hidden="true" />
+            <h2 id="profile-security-title">{{ tr('账号与安全') }}</h2>
+          </div>
+        </header>
+
+        <div class="profile-setting-list">
           <template v-if="auth.provider === 'qiling'">
-            <div class="profile-security-row">
-              <div class="profile-security-meta">
-                <span class="profile-security-label">{{ tr('器灵微信扫码') }}</span>
+            <div class="profile-setting-row">
+              <div class="profile-setting-row__main">
+                <strong>{{ tr('微信扫码绑定') }}</strong>
+                <p>{{ tr('使用绑定的微信扫码快速登录工作台') }}</p>
               </div>
-              <div class="profile-security-state">
-                <span class="profile-badge" :class="auth.qilingBound ? 'is-neutral' : 'is-warning'">
-                  {{ auth.qilingBound ? tr('已绑定') : tr('待绑定') }}
-                </span>
-              </div>
+              <AppBadge :tone="auth.qilingBound ? 'success' : 'warning'">
+                {{ auth.qilingBound ? tr('已绑定') : tr('待绑定') }}
+              </AppBadge>
             </div>
             <div v-if="auth.qilingEnabled && !auth.qilingBound" class="profile-qiling-box">
               <QilingLogin bind @bound="qilingBound" />
@@ -576,252 +713,414 @@ onMounted(load)
           </template>
 
           <template v-else>
-            <div class="profile-security-row">
-              <span class="profile-security-label">{{ tr('登录方式') }}</span>
-              <span class="profile-security-val">{{ tr('账号密码') }}</span>
+            <div class="profile-setting-row">
+              <div class="profile-setting-row__main">
+                <strong>{{ tr('登录密码') }}</strong>
+                <p>{{ tr('定期更换高强度密码可更好保护创作资产安全') }}</p>
+              </div>
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-action="open-password-modal"
+                @click="openPasswordModal"
+              >
+                <KeyRound :size="14" aria-hidden="true" />
+                <span>{{ tr('修改密码') }}</span>
+              </AppButton>
             </div>
-            <details class="profile-password">
-              <summary>{{ tr('修改密码') }}</summary>
-              <form class="password-form" @submit.prevent="changePassword">
-                <label>
-                  {{ tr('当前密码') }}
-                  <input v-model="passwordForm.oldPassword" type="password" autocomplete="current-password" required :disabled="changing" />
-                </label>
-                <label>
-                  {{ tr('新密码（至少 8 位）') }}
-                  <input v-model="passwordForm.newPassword" type="password" autocomplete="new-password" required minlength="8" :disabled="changing" />
-                </label>
-                <label>
-                  {{ tr('确认新密码') }}
-                  <input v-model="passwordForm.confirmPassword" type="password" autocomplete="new-password" required minlength="8" :disabled="changing" />
-                </label>
-                <AppButton type="submit" variant="primary" :loading="changing">{{ tr('修改密码') }}</AppButton>
-              </form>
-            </details>
           </template>
 
-          <div class="profile-logout-wrap">
+          <div class="profile-setting-row">
+            <div class="profile-setting-row__main">
+              <strong>{{ tr('退出当前账号') }}</strong>
+              <p>{{ tr('安全退出当前浏览器会话，下次访问需重新登录') }}</p>
+            </div>
             <AppButton
-              class="profile-logout logout-button"
+              class="profile-logout"
               type="button"
               variant="ghost"
               size="sm"
+              :disabled="signingOut"
               :loading="signingOut"
               @click="logout"
             >
-              <LogOut :size="15" aria-hidden="true" />
-              {{ tr('退出登录') }}
+              <LogOut :size="14" aria-hidden="true" />
+              <span>{{ tr('退出登录') }}</span>
             </AppButton>
           </div>
         </div>
       </section>
     </div>
 
-    <!-- 团队充值弹窗 -->
-    <div v-if="showTopUpModal" class="profile-modal-backdrop" @click.self="closeTopUpModal">
-      <div class="profile-modal-card" role="dialog" aria-modal="true" :aria-label="tr('团队充值')">
-        <div class="profile-modal-header">
-          <h3 class="profile-modal-title">
-            <CreditCard :size="18" aria-hidden="true" />
-            {{ tr('团队充值') }}
-          </h3>
-          <button class="profile-modal-close" type="button" :aria-label="tr('关闭')" @click="closeTopUpModal">
-            <X :size="18" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div class="profile-modal-body">
-          <div class="profile-topup-team-info">
-            <span class="profile-topup-label">{{ tr('充值目标团队') }}</span>
-            <strong class="profile-topup-team-name">{{ rechargeTarget?.team_name }}</strong>
-            <span class="profile-topup-current-bal">{{ tr('当前团队余额：{p0}', { p0: money(rechargeTarget?.team_balance) }) }}</span>
-          </div>
-
-          <!-- Step 1: 充值表单（微信扫码或超管直接到账） -->
-          <template v-if="topUpStep === 'form'">
-            <form class="profile-topup-form" @submit.prevent="handleTopUpSubmit">
-              <div v-if="auth.isSuperAdmin" class="profile-topup-mode-selector">
-                <label class="profile-radio-label">
-                  <input v-model="topUpMode" type="radio" value="wechat" />
-                  <span>{{ tr('微信支付（线上扫码）') }}</span>
-                </label>
-                <label class="profile-radio-label">
-                  <input v-model="topUpMode" type="radio" value="direct" />
-                  <span>{{ tr('管理员人工充值（直接到账）') }}</span>
-                </label>
-              </div>
-
-              <div class="profile-preset-amounts">
-                <button
-                  v-for="amt in [50, 100, 200, 500, 1000]"
-                  :key="amt"
-                  type="button"
-                  class="profile-preset-btn"
-                  :class="{ 'is-active': topUpAmount === amt }"
-                  @click="selectPresetAmount(amt)"
-                >
-                  ¥ {{ amt }}
-                </button>
-              </div>
-
-              <label class="profile-topup-field">
-                <span>{{ tr('充值金额（元）') }}</span>
-                <input
-                  v-model.number="topUpAmount"
-                  type="number"
-                  min="1"
-                  step="0.01"
-                  required
-                  placeholder="0.00"
-                  :disabled="topUpSubmitting"
-                />
-              </label>
-
-              <label class="profile-topup-field">
-                <span>{{ tr('备注说明（可选）') }}</span>
-                <input
-                  v-model="topUpNote"
-                  type="text"
-                  placeholder="如：线上充值 / 平台赠送"
-                  :disabled="topUpSubmitting"
-                />
-              </label>
-
-              <div class="profile-modal-actions">
-                <AppButton variant="secondary" size="sm" type="button" :disabled="topUpSubmitting" @click="closeTopUpModal">
-                  {{ tr('取消') }}
-                </AppButton>
-                <AppButton variant="primary" size="sm" type="submit" :loading="topUpSubmitting">
-                  {{ topUpMode === 'direct' ? tr('确认充值') : tr('微信支付充值') }}
-                </AppButton>
-              </div>
-            </form>
-          </template>
-
-          <!-- Step 2: 微信扫码支付中 -->
-          <template v-else-if="topUpStep === 'qrcode'">
-            <div class="profile-qrcode-box">
-              <div class="profile-qrcode-header">
-                <span class="profile-qrcode-amount">¥ {{ Number(currentOrder?.amount || topUpAmount).toFixed(2) }}</span>
-                <span class="profile-qrcode-order-no">{{ tr('订单号：{p0}', { p0: currentOrder?.out_trade_no }) }}</span>
-              </div>
-
-              <div class="profile-qrcode-container">
-                <div v-if="qrCodeLoading" class="profile-qrcode-loading">
-                  <LoaderCircle class="is-spinning" :size="32" aria-hidden="true" />
-                  <span>{{ tr('正在生成支付二维码…') }}</span>
-                </div>
-                <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('微信支付二维码')" class="profile-qrcode-img" />
-                <div v-else class="profile-qrcode-failed">
-                  <p>{{ tr('二维码生成失败，请稍后重试') }}</p>
-                </div>
-              </div>
-
-              <div class="profile-qrcode-footer">
-                <p class="profile-qrcode-tip">
-                  <QrCode :size="16" aria-hidden="true" />
-                  {{ tr('请使用手机微信扫一扫完成支付') }}
-                </p>
-                <p class="profile-qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭页面') }}</p>
-              </div>
-
-              <div class="profile-modal-actions">
-                <AppButton variant="secondary" size="sm" type="button" @click="topUpStep = 'form'; stopPolling()">
-                  {{ tr('返回修改金额') }}
-                </AppButton>
-                <!-- 若在 mock 模式下提供模拟支付测试按钮 -->
-                <AppButton
-                  v-if="currentOrder?.code_url?.includes('mock_')"
-                  variant="primary"
-                  size="sm"
-                  type="button"
-                  @click="triggerMockPay"
-                >
-                  {{ tr('[测试] 模拟微信支付成功') }}
-                </AppButton>
-                <AppButton variant="secondary" size="sm" type="button" @click="closeTopUpModal">
-                  {{ tr('关闭') }}
-                </AppButton>
-              </div>
-            </div>
-          </template>
-
-          <!-- Step 3: 支付成功 -->
-          <template v-else-if="topUpStep === 'success'">
-            <div class="profile-topup-success">
-              <CheckCircle2 :size="48" class="profile-success-icon" aria-hidden="true" />
-              <h4>{{ tr('充值成功') }}</h4>
-              <p class="profile-success-amount">
-                + ¥ {{ Number(topUpPaidDetail?.amount || topUpAmount).toFixed(2) }}
-              </p>
-              <p class="profile-success-bal">
-                {{ tr('当前团队余额：{p0}', { p0: money(topUpPaidDetail?.balance ?? rechargeTarget?.team_balance) }) }}
-              </p>
-              <div class="profile-modal-actions">
-                <AppButton variant="primary" size="sm" type="button" @click="closeTopUpModal">
-                  {{ tr('完成') }}
-                </AppButton>
-              </div>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- 页脚：协议和数据申请放在页脚 -->
     <footer v-if="auth.legalReady" class="profile-footer">
-      <FileText :size="15" aria-hidden="true" />
       <a :href="API_BASE + '/auth/legal/terms'" target="_blank" rel="noopener noreferrer">{{ tr('用户协议') }}</a>
+      <span aria-hidden="true">·</span>
       <a :href="API_BASE + '/auth/legal/privacy'" target="_blank" rel="noopener noreferrer">{{ tr('隐私政策') }}</a>
+      <span aria-hidden="true">·</span>
       <a :href="API_BASE + '/auth/legal/privacy#account-data-requests'" target="_blank" rel="noopener noreferrer">{{ tr('账号与数据申请') }}</a>
     </footer>
+
+    <!-- 弹窗 1：编辑个人资料 -->
+    <AppModalDialog
+      :open="showEditProfileModal"
+      :title="tr('编辑个人资料')"
+      :subtitle="tr('完善头像、昵称与个人创作简介')"
+      :icon="Sparkles"
+      width="sm"
+      as-form
+      :busy="savingProfile"
+      @close="showEditProfileModal = false"
+      @submit="saveProfile"
+    >
+      <div class="profile-edit-avatar-row">
+        <div class="profile-avatar is-preview" @click="avatarInput?.click()">
+          <img v-if="avatarUrl && !avatarFailed" :src="avatarUrl" alt="" @error="avatarFailed = true" />
+          <span v-else>{{ avatarText }}</span>
+        </div>
+        <div class="profile-edit-avatar-meta">
+          <AppButton type="button" variant="secondary" size="xs" :loading="uploadingAvatar" @click="avatarInput?.click()">
+            <Camera :size="13" aria-hidden="true" />
+            <span>{{ tr('上传新头像') }}</span>
+          </AppButton>
+          <small>{{ tr('支持 JPG、PNG、WebP，大小不超过 5MB') }}</small>
+        </div>
+      </div>
+
+      <label class="app-modal-field">
+        <span>{{ tr('显示昵称') }}</span>
+        <input
+          ref="nicknameInput"
+          v-model="profileForm.nickname"
+          :aria-label="tr('昵称')"
+          type="text"
+          autocomplete="nickname"
+          maxlength="40"
+          required
+          :placeholder="tr('输入你的创作者昵称')"
+          :disabled="savingProfile"
+        />
+      </label>
+
+      <label class="app-modal-field">
+        <div class="profile-field-label-row">
+          <span>{{ tr('个人简介') }}</span>
+          <small>{{ profileForm.bio.length }} / 120</small>
+        </div>
+        <textarea
+          v-model="profileForm.bio"
+          :aria-label="tr('个人简介')"
+          rows="3"
+          maxlength="120"
+          :placeholder="tr('简单介绍你的创作领域、风格偏好或工作室定位…')"
+          :disabled="savingProfile"
+        />
+      </label>
+
+      <template #footer>
+        <AppButton type="button" variant="secondary" size="sm" :disabled="savingProfile" @click="showEditProfileModal = false">
+          {{ tr('取消') }}
+        </AppButton>
+        <AppButton type="submit" variant="primary" size="sm" :disabled="!profileForm.nickname.trim()" :loading="savingProfile">
+          {{ tr('保存资料') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
+
+    <!-- 弹窗 2：修改登录密码 -->
+    <AppModalDialog
+      :open="showPasswordModal"
+      :title="tr('修改登录密码')"
+      :subtitle="tr('新密码需至少 8 位字符')"
+      :icon="KeyRound"
+      width="sm"
+      as-form
+      :busy="changingPassword"
+      @close="showPasswordModal = false"
+      @submit="submitChangePassword"
+    >
+      <label class="app-modal-field">
+        <span>{{ tr('当前密码') }}</span>
+        <div class="profile-pwd-box">
+          <input
+            v-model="passwordForm.oldPassword"
+            :type="showOldPwd ? 'text' : 'password'"
+            autocomplete="current-password"
+            required
+            :placeholder="tr('输入当前正在使用的密码')"
+            :disabled="changingPassword"
+          />
+          <button type="button" class="profile-pwd-eye" :aria-label="tr(showOldPwd ? '隐藏密码' : '显示密码')" @click="showOldPwd = !showOldPwd">
+            <component :is="showOldPwd ? EyeOff : Eye" :size="15" />
+          </button>
+        </div>
+      </label>
+
+      <label class="app-modal-field">
+        <span>{{ tr('新密码') }}</span>
+        <div class="profile-pwd-box">
+          <input
+            v-model="passwordForm.newPassword"
+            :type="showNewPwd ? 'text' : 'password'"
+            autocomplete="new-password"
+            minlength="8"
+            required
+            :placeholder="tr('设置至少 8 位新密码')"
+            :disabled="changingPassword"
+          />
+          <button type="button" class="profile-pwd-eye" :aria-label="tr(showNewPwd ? '隐藏密码' : '显示密码')" @click="showNewPwd = !showNewPwd">
+            <component :is="showNewPwd ? EyeOff : Eye" :size="15" />
+          </button>
+        </div>
+      </label>
+
+      <label class="app-modal-field">
+        <span>{{ tr('确认新密码') }}</span>
+        <input
+          v-model="passwordForm.confirmPassword"
+          :type="showNewPwd ? 'text' : 'password'"
+          autocomplete="new-password"
+          minlength="8"
+          required
+          :placeholder="tr('再次输入新密码')"
+          :disabled="changingPassword"
+        />
+      </label>
+
+      <template #footer>
+        <AppButton type="button" variant="secondary" size="sm" :disabled="changingPassword" @click="showPasswordModal = false">
+          {{ tr('取消') }}
+        </AppButton>
+        <AppButton
+          type="submit"
+          variant="primary"
+          size="sm"
+          :disabled="!passwordForm.oldPassword || passwordForm.newPassword.length < 8 || !passwordForm.confirmPassword"
+          :loading="changingPassword"
+        >
+          {{ tr('确认修改') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
+
+    <!-- 弹窗 3：充值弹窗 -->
+    <AppModalDialog
+      :open="showTopUpModal"
+      :title="tr('账户余额充值')"
+      :subtitle="rechargeTarget ? tr('当前空间：{p0}', { p0: rechargeTarget.team_name }) : ''"
+      :icon="CreditCard"
+      width="sm"
+      @close="closeTopUpModal"
+    >
+      <div class="profile-topup-team-info">
+        <span class="profile-topup-label">{{ tr('充值空间') }}</span>
+        <strong class="profile-topup-team-name">{{ rechargeTarget?.team_name }}</strong>
+        <span class="profile-topup-current-bal">{{ tr('可用余额：{p0}', { p0: money(rechargeTarget?.team_balance) }) }}</span>
+      </div>
+
+      <template v-if="topUpStep === 'form'">
+        <form class="profile-topup-form" @submit.prevent="handleTopUpSubmit">
+          <div v-if="auth.isSuperAdmin || enabledOnlineMethods.length > 1" class="profile-topup-mode-selector">
+            <label v-if="enabledOnlineMethods.includes('wxpay')" class="profile-radio-label">
+              <input v-model="topUpMode" type="radio" value="wechat" />
+              <span>{{ tr('微信支付（线上扫码）') }}</span>
+            </label>
+            <label v-if="enabledOnlineMethods.includes('alipay')" class="profile-radio-label">
+              <input v-model="topUpMode" type="radio" value="alipay" />
+              <span>{{ tr('支付宝（在线充值）') }}</span>
+            </label>
+            <label v-if="auth.isSuperAdmin" class="profile-radio-label">
+              <input v-model="topUpMode" type="radio" value="direct" />
+              <span>{{ tr('管理员人工充值（直接到账）') }}</span>
+            </label>
+          </div>
+
+          <div class="profile-preset-amounts">
+            <button
+              v-for="amt in profileQuickAmounts"
+              :key="amt"
+              type="button"
+              class="profile-preset-btn"
+              :class="{ 'is-active': topUpAmount === amt }"
+              @click="selectPresetAmount(amt)"
+            >
+              ¥ {{ amt }}
+            </button>
+          </div>
+
+          <label class="profile-topup-field">
+            <span>{{ tr('充值金额（元）') }}</span>
+            <input
+              v-model.number="topUpAmount"
+              type="number"
+              :min="topUpMode === 'direct' ? 0.01 : profileMinAmount"
+              :max="topUpMode === 'direct' ? undefined : profileMaxAmount"
+              step="0.01"
+              required
+              placeholder="0.00"
+              :disabled="topUpSubmitting"
+            />
+          </label>
+
+          <label class="profile-topup-field">
+            <span>{{ tr('备注说明（可选）') }}</span>
+            <input
+              v-model="topUpNote"
+              type="text"
+              :placeholder="tr('如：短剧创作额度充值')"
+              :disabled="topUpSubmitting"
+            />
+          </label>
+
+          <div class="profile-modal-actions">
+            <AppButton variant="secondary" size="sm" type="button" :disabled="topUpSubmitting" @click="closeTopUpModal">
+              {{ tr('取消') }}
+            </AppButton>
+            <AppButton variant="primary" size="sm" type="submit" :loading="topUpSubmitting">
+              {{ topUpMode === 'direct' ? tr('确认充值') : topUpMode === 'alipay' ? tr('支付宝充值') : tr('微信支付充值') }}
+            </AppButton>
+          </div>
+        </form>
+      </template>
+
+      <template v-else-if="topUpStep === 'qrcode'">
+        <div class="profile-qrcode-box">
+          <div class="profile-qrcode-header">
+            <span class="profile-qrcode-amount">¥ {{ Number(currentOrder?.amount || topUpAmount).toFixed(2) }}</span>
+            <span class="profile-qrcode-order-no">{{ tr('订单号：{p0}', { p0: currentOrder?.out_trade_no }) }}</span>
+          </div>
+
+          <div class="profile-qrcode-container">
+            <div v-if="qrCodeLoading" class="profile-qrcode-loading">
+              <LoaderCircle class="is-spinning" :size="30" aria-hidden="true" />
+              <span>{{ tr('正在生成支付二维码…') }}</span>
+            </div>
+            <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('支付二维码')" class="profile-qrcode-img" />
+            <div v-else class="profile-qrcode-failed">
+              <p>{{ tr('二维码生成失败，请稍后重试') }}</p>
+            </div>
+          </div>
+
+          <div class="profile-qrcode-footer">
+            <p class="profile-qrcode-tip">
+              <QrCode :size="15" aria-hidden="true" />
+              {{ String(currentOrder?.payment_method || '').startsWith('alipay') ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
+            </p>
+            <p class="profile-qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭窗口') }}</p>
+          </div>
+
+          <div class="profile-modal-actions">
+            <AppButton variant="secondary" size="sm" type="button" @click="topUpStep = 'form'; stopPolling()">
+              {{ tr('返回修改金额') }}
+            </AppButton>
+            <AppButton
+              v-if="currentOrder?.code_url?.includes('mock_')"
+              variant="primary"
+              size="sm"
+              type="button"
+              @click="triggerMockPay"
+            >
+              {{ tr('[测试] 模拟微信支付成功') }}
+            </AppButton>
+            <AppButton variant="secondary" size="sm" type="button" @click="closeTopUpModal">
+              {{ tr('关闭') }}
+            </AppButton>
+          </div>
+        </div>
+      </template>
+
+      <template v-else-if="topUpStep === 'success'">
+        <div class="profile-topup-success">
+          <CheckCircle2 :size="46" class="profile-success-icon" aria-hidden="true" />
+          <h4>{{ tr('充值成功') }}</h4>
+          <p class="profile-success-amount">+ ¥ {{ Number(topUpPaidDetail?.amount || topUpAmount).toFixed(2) }}</p>
+          <p class="profile-success-bal">
+            {{ tr('当前可用余额：{p0}', { p0: money(topUpPaidDetail?.balance ?? rechargeTarget?.team_balance) }) }}
+          </p>
+          <div class="profile-modal-actions">
+            <AppButton variant="primary" size="sm" type="button" @click="closeTopUpModal">
+              {{ tr('完成') }}
+            </AppButton>
+          </div>
+        </div>
+      </template>
+    </AppModalDialog>
   </main>
 </template>
 
 <style scoped>
 .profile-page {
   max-width: 880px;
-  margin-inline: auto;
-  padding: 28px 20px 48px;
+  margin: 0 auto;
+  padding: 28px 20px 56px;
   color: var(--app-text);
 }
 
-.profile-header {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 16px;
-  padding: 20px 22px;
-  background: var(--app-surface);
+.profile-avatar-input {
+  display: none;
+}
+
+/* 1. 顶部创作者名片区 */
+.profile-hero {
+  position: relative;
+  overflow: hidden;
+  margin-bottom: 18px;
   border: 1px solid var(--app-border);
-  border-radius: 16px;
+  border-radius: 20px;
+  background: var(--app-surface);
+  box-shadow: 0 6px 24px rgb(15 23 42 / 4%);
+}
+
+.profile-hero__glow {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 112px;
+  background:
+    radial-gradient(ellipse 68% 120% at 14% 0%, color-mix(in srgb, var(--app-accent) 18%, transparent), transparent 72%),
+    radial-gradient(ellipse 52% 100% at 88% 10%, color-mix(in srgb, #8b5cf6 13%, transparent), transparent 70%);
+  pointer-events: none;
+}
+
+.profile-hero__body {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 22px;
+  padding: 28px 28px 26px;
+}
+
+.profile-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
 }
 
 .profile-avatar {
+  position: relative;
   display: grid;
   place-items: center;
-  flex: 0 0 54px;
-  height: 54px;
+  width: 78px;
+  height: 78px;
+  padding: 0;
   overflow: hidden;
-  border-radius: 14px;
-  background: var(--app-accent-soft);
+  border: 2px solid color-mix(in srgb, var(--app-accent) 26%, var(--app-border));
+  border-radius: 22px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--app-accent) 18%, var(--app-surface)), var(--app-accent-soft));
   color: var(--app-accent);
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 28px;
+  font-weight: 760;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
-.profile-avatar-editor { position: relative; flex: 0 0 54px; }
-.profile-avatar-change { position: absolute; right: -5px; bottom: -5px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 2px solid var(--app-surface); border-radius: 50%; color: var(--app-surface); background: var(--app-accent); cursor: pointer; }
-.profile-avatar-change:hover:not(:disabled) { filter: brightness(1.1); }
-.profile-avatar-change:focus-visible, .profile-nickname-form input:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
-.profile-avatar-change:disabled { opacity: .55; cursor: not-allowed; }
-.profile-avatar-change .is-spinning { animation: avatar-spin 1s linear infinite; }
-@keyframes avatar-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .profile-avatar-change .is-spinning { animation: none; } }
-.profile-avatar-input { display: none; }
-.profile-nickname-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-.profile-nickname-form input { width: min(220px, 100%); min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text); font: inherit; }
-.profile-nickname-form input:disabled { opacity: .6; }
+.profile-avatar:hover:not(:disabled) {
+  border-color: var(--app-accent);
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--app-accent) 22%, transparent);
+}
+
+.profile-avatar:disabled {
+  cursor: default;
+}
 
 .profile-avatar img {
   width: 100%;
@@ -829,258 +1128,307 @@ onMounted(load)
   object-fit: cover;
 }
 
-.profile-identity,
-.team-info {
-  flex: 1;
+.profile-avatar__mask {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(15 23 42 / 46%);
+  color: #fff;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+
+.profile-avatar:hover:not(:disabled) .profile-avatar__mask {
+  opacity: 1;
+}
+
+.profile-avatar__badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--app-surface);
+  border-radius: 50%;
+  background: var(--app-accent);
+  color: #fff;
+  pointer-events: none;
+}
+
+.profile-hero__info {
   min-width: 0;
 }
 
-.profile-caption {
-  margin: 0 0 3px;
-  color: var(--app-text-secondary);
-  font-size: 12px;
-}
-
-.profile-name-line,
-.profile-meta,
-.profile-badges {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.profile-identity h1 {
-  margin: 0;
-  font-size: clamp(20px, 2.6vw, 24px);
-  line-height: 1.25;
-  overflow-wrap: anywhere;
-}
-
-.profile-meta {
-  color: var(--app-text-secondary);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-
-.profile-identity .profile-meta {
-  margin-top: 6px;
-}
-
-/* 单列布局容器 */
-.profile-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.profile-card {
-  min-width: 0;
-  padding: 20px 22px;
-  border: 1px solid var(--app-border);
-  border-radius: 14px;
-  background: var(--app-surface);
-}
-
-.profile-section-header h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 14px;
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--app-text);
-}
-
-.profile-section-header h2 svg {
-  color: var(--app-accent);
-}
-
-/* 团队与消费合成卡片 */
-.profile-team-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
-}
-
-.profile-team-identity {
+.profile-hero__title-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
 
-.profile-team-name {
-  font-size: 20px;
-  font-weight: 700;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
+.profile-hero__title-row h1 {
+  margin: 0;
+  font-size: clamp(21px, 2.4vw, 25px);
+  font-weight: 740;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
   color: var(--app-text);
 }
 
-.profile-actions {
+.profile-hero__bio {
+  margin: 7px 0 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--app-text-secondary);
+  cursor: pointer;
+  max-width: 560px;
+  overflow-wrap: anywhere;
+}
+
+.profile-hero__bio.is-placeholder {
+  color: var(--app-text-muted);
+}
+
+.profile-hero__bio:hover {
+  color: var(--app-text);
+}
+
+.profile-hero__chips {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.profile-link,
-.profile-text-link {
+.profile-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  text-decoration: none;
-  font-size: 13px;
-}
-
-.profile-link {
-  padding: 0 12px;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  color: var(--app-text);
+  border-radius: 999px;
   background: var(--app-surface-muted);
-  transition: all .15s ease;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.profile-link.is-primary {
-  color: var(--app-accent);
-  border-color: transparent;
-  background: var(--app-accent-soft);
-  font-weight: 650;
+.profile-chip.is-interactive {
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
 }
 
-.profile-link:hover,
-.profile-link.is-primary:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-surface-hover);
+.profile-chip.is-interactive:hover {
+  border-color: var(--app-accent);
+  color: var(--app-text);
 }
 
-.profile-divider {
-  height: 1px;
-  background: var(--app-border);
-  margin: 18px 0 16px;
+.is-copied {
+  color: #10b981;
 }
 
-/* 消费区域：按行展示指标 */
-.profile-spend-header {
+/* 主体卡片区 */
+.profile-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.profile-card {
+  padding: 22px 26px;
+  border: 1px solid var(--app-border);
+  border-radius: 18px;
+  background: var(--app-surface);
+}
+
+.profile-state {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
-}
-
-.profile-subheading {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--app-text);
-}
-
-.profile-subheading svg {
-  color: var(--app-accent);
-}
-
-.profile-text-link {
-  color: var(--app-accent);
-  font-size: 13px;
-  font-weight: 550;
-}
-
-.profile-text-link:hover {
-  text-decoration: underline;
-}
-
-.profile-amounts-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 14px 28px;
-  margin: 0;
-  padding: 0;
-}
-
-.profile-amount-item {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 130px;
-}
-
-.profile-amount-item dt {
   color: var(--app-text-secondary);
-  font-size: 12px;
+  font-size: 13.5px;
 }
 
-.profile-amount-item dd {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-  color: var(--app-text);
+.profile-state.is-error {
+  border-color: color-mix(in srgb, #ef4444 35%, var(--app-border));
+  color: #ef4444;
 }
 
-.profile-amount-item.is-cost dd {
-  color: var(--app-accent);
-  font-size: 20px;
-  font-weight: 700;
+.profile-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
-.profile-balance-cell {
+.profile-card__title-group {
   display: inline-flex;
   align-items: center;
   gap: 8px;
 }
 
-.profile-topup-btn {
+.profile-card__icon {
+  color: var(--app-accent);
+}
+
+.profile-card__header h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 680;
+  color: var(--app-text);
+}
+
+.profile-inline-action,
+.profile-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--app-accent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 580;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.profile-inline-action:hover,
+.profile-inline-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 2. 个人资料双列网格 */
+.profile-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 32px;
+  margin: 0;
+}
+
+.profile-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding-bottom: 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 65%, transparent);
+}
+
+.profile-info-item:nth-last-child(-n + 2) {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.profile-info-item dt {
+  color: var(--app-text-muted);
+  font-size: 12px;
+  font-weight: 520;
+}
+
+.profile-info-item dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.profile-info-item dd.is-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.profile-info-item dd.is-muted,
+.is-muted {
+  color: var(--app-text-muted);
+  font-weight: 450;
+}
+
+.profile-icon-copy {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-text-muted);
+  cursor: pointer;
+}
+
+.profile-icon-copy:hover {
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+}
+
+.profile-mini-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.profile-mini-tag.is-disabled {
+  opacity: 0.65;
+}
+
+.profile-switch-trigger {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  font-size: 11px;
-}
-
-/* 徽章与标签 */
-.profile-badge,
-.profile-count {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--app-accent-soft);
+  height: 23px;
+  padding: 0 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: transparent;
   color: var(--app-accent);
-  font-size: 11px;
+  font: inherit;
+  font-size: 11.5px;
   font-weight: 600;
-  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.profile-badge.is-neutral,
-.profile-count {
-  color: var(--app-text-secondary);
+.profile-switch-trigger:hover {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.profile-workspace-drawer {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
   background: var(--app-surface-muted);
 }
 
-.profile-badge.is-warning {
-  color: #c27d19;
-  background: rgb(245 158 11 / 14%);
-}
-
-.profile-copy {
-  margin: 8px 0 0;
+.profile-workspace-drawer__title {
+  margin-bottom: 10px;
   color: var(--app-text-secondary);
-  font-size: 13px;
-  line-height: 1.6;
+  font-size: 12px;
+  font-weight: 600;
 }
 
-/* 其他团队列表 */
 .team-list {
   display: grid;
   gap: 8px;
@@ -1100,193 +1448,250 @@ onMounted(load)
   background: var(--app-surface);
 }
 
-.team-info strong {
-  display: block;
-  margin-bottom: 3px;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-
-.team-list + .profile-copy {
-  margin-top: 12px;
-}
-
-/* 账号与安全：紧凑设置行 */
-.profile-security-rows {
+.team-info {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 2px;
+  min-width: 0;
 }
 
-.profile-security-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding: 8px 0;
-  font-size: 13px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.profile-security-label {
+.team-info strong {
+  font-size: 13.5px;
   color: var(--app-text);
-  font-weight: 550;
 }
 
-.profile-security-val {
+.team-meta {
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+
+/* 3. 创作额度与钱包 */
+.profile-wallet-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.profile-wallet-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.profile-stat-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 15px 18px;
+  border: 1px solid var(--app-border);
+  border-radius: 13px;
+  background: var(--app-surface-muted);
+}
+
+.profile-stat-block.is-primary {
+  border-color: color-mix(in srgb, var(--app-accent) 26%, var(--app-border));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--app-accent) 9%, var(--app-surface)), var(--app-surface-muted));
+}
+
+.profile-stat-label {
   color: var(--app-text-secondary);
+  font-size: 12px;
+}
+
+.profile-stat-value {
+  color: var(--app-text);
+  font-size: 22px;
+  font-weight: 740;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.profile-stat-block.is-primary .profile-stat-value {
+  color: var(--app-accent);
+}
+
+/* 4. 账号与安全 */
+.profile-setting-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.profile-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid color-mix(in srgb, var(--app-border) 70%, transparent);
+}
+
+.profile-setting-row:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.profile-setting-row:last-child {
+  padding-bottom: 0;
+}
+
+.profile-setting-row__main strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 620;
+  color: var(--app-text);
+}
+
+.profile-setting-row__main p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--app-text-muted);
 }
 
 .profile-qiling-box {
-  margin-top: 4px;
-  padding: 12px;
+  margin-bottom: 12px;
+  padding: 14px;
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--app-surface-muted);
 }
 
-.profile-password {
-  padding-block: 4px;
-}
-
-.profile-password summary {
-  width: fit-content;
-  padding-block: 4px;
-  cursor: pointer;
-  color: var(--app-accent);
-  font-size: 13px;
-  font-weight: 550;
-}
-
-.password-form {
-  display: grid;
-  gap: 10px;
-  margin-top: 8px;
-  max-width: 360px;
-}
-
-.password-form label {
-  display: grid;
-  gap: 5px;
-  color: var(--app-text-secondary);
-  font-size: 13px;
-}
-
-.password-form input {
-  width: 100%;
-  min-height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  color: var(--app-text);
-  background: var(--app-surface-muted);
-}
-
-.profile-logout-wrap {
+.profile-footer {
   display: flex;
-  justify-content: flex-start;
-  padding-top: 6px;
-}
-
-.profile-logout {
-  color: var(--creation-danger);
-}
-
-/* 团队充值弹窗样式 */
-.profile-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1000;
-  background: rgb(0 0 0 / 52%);
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  gap: 10px;
+  margin-top: 26px;
+  color: var(--app-text-muted);
+  font-size: 12px;
 }
 
-.profile-modal-card {
-  width: 100%;
-  max-width: 440px;
-  background: var(--app-surface);
+.profile-footer a {
+  color: var(--app-text-secondary);
+  text-decoration: none;
+}
+
+.profile-footer a:hover {
+  color: var(--app-accent);
+  text-decoration: underline;
+}
+
+/* 编辑个人资料 & 修改密码弹窗内容 */
+.profile-edit-avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
   border: 1px solid var(--app-border);
-  border-radius: 16px;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 22%);
-  overflow: hidden;
+  border-radius: 12px;
+  background: var(--app-surface-muted);
 }
 
-.profile-modal-header {
+.profile-avatar.is-preview {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  font-size: 21px;
+}
+
+.profile-edit-avatar-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.profile-edit-avatar-meta small {
+  color: var(--app-text-muted);
+  font-size: 11.5px;
+}
+
+.profile-field-label-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--app-border);
-}
-
-.profile-modal-title {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
+}
+
+.profile-field-label-row small {
+  color: var(--app-text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.app-modal-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--app-surface);
   color: var(--app-text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.55;
+  resize: vertical;
 }
 
-.profile-modal-title svg {
-  color: var(--app-accent);
+.app-modal-field textarea:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 1px;
 }
 
-.profile-modal-close {
+.profile-pwd-box {
+  position: relative;
+}
+
+.profile-pwd-box input {
+  width: 100%;
+  padding-right: 38px !important;
+}
+
+.profile-pwd-eye {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
-  border: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
-  color: var(--app-text-secondary);
-  border-radius: 6px;
+  color: var(--app-text-muted);
   cursor: pointer;
-  transition: all .15s ease;
 }
 
-.profile-modal-close:hover {
-  background: var(--app-surface-hover);
+.profile-pwd-eye:hover {
   color: var(--app-text);
+  background: var(--app-surface-muted);
 }
 
-.profile-modal-body {
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
+/* 充值弹窗内部样式 */
 .profile-topup-team-info {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   padding: 12px 14px;
-  background: var(--app-surface-muted);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 11px;
+  background: var(--app-surface-muted);
 }
 
 .profile-topup-label {
-  font-size: 11px;
-  color: var(--app-text-secondary);
+  font-size: 11.5px;
+  color: var(--app-text-muted);
 }
 
 .profile-topup-team-name {
-  font-size: 16px;
-  font-weight: 700;
+  font-size: 15px;
   color: var(--app-text);
 }
 
 .profile-topup-current-bal {
-  font-size: 13px;
-  color: var(--app-accent);
-  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--app-text-secondary);
 }
 
 .profile-topup-form {
@@ -1295,29 +1700,39 @@ onMounted(load)
   gap: 14px;
 }
 
-.profile-preset-amounts {
+.profile-topup-mode-selector {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.profile-radio-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.profile-preset-amounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
 .profile-preset-btn {
-  flex: 1 1 calc(20% - 8px);
-  min-width: 60px;
-  padding: 8px 0;
+  height: 36px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--app-surface);
   color: var(--app-text);
+  font: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all .15s ease;
-}
-
-.profile-preset-btn:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-surface-hover);
 }
 
 .profile-preset-btn.is-active {
@@ -1330,158 +1745,93 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--app-text-secondary);
 }
 
 .profile-topup-field input {
-  width: 100%;
-  min-height: 38px;
+  height: 38px;
   padding: 0 12px;
   border: 1px solid var(--app-border);
-  border-radius: 8px;
-  background: var(--app-surface-muted);
+  border-radius: 9px;
+  background: var(--app-surface);
   color: var(--app-text);
+  font: inherit;
   font-size: 14px;
 }
 
 .profile-modal-actions {
   display: flex;
-  align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
   margin-top: 6px;
 }
 
-.profile-topup-contact {
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--app-text-secondary);
-}
-
-.profile-topup-mode-selector {
-  display: flex;
-  gap: 16px;
-  padding: 8px 12px;
-  border: 1px dashed var(--app-border);
-  border-radius: 8px;
-  background: var(--app-surface-muted);
-}
-
-.profile-radio-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--app-text);
-  cursor: pointer;
-}
-
-.profile-radio-label input {
-  cursor: pointer;
-}
-
-.profile-qrcode-box {
+.profile-qrcode-box,
+.profile-topup-success {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 14px;
-  padding: 8px 0;
+  gap: 12px;
+  padding: 8px 0 2px;
   text-align: center;
 }
 
 .profile-qrcode-header {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .profile-qrcode-amount {
-  font-size: 28px;
-  font-weight: 800;
-  color: var(--app-accent);
+  font-size: 24px;
+  font-weight: 760;
+  color: var(--app-text);
 }
 
 .profile-qrcode-order-no {
   font-size: 12px;
-  color: var(--app-text-secondary);
-  font-family: monospace;
-}
-
-.profile-qrcode-container {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 236px;
-  height: 236px;
-  padding: 8px;
-  background: #ffffff;
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  color: var(--app-text-muted);
 }
 
 .profile-qrcode-img {
-  width: 220px;
-  height: 220px;
-  object-fit: contain;
-  display: block;
+  width: 204px;
+  height: 204px;
+  padding: 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: #fff;
 }
 
-.profile-qrcode-loading {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  color: #333333;
-  font-size: 12px;
-}
-
-.profile-qrcode-loading .is-spinning {
-  animation: spin 1s linear infinite;
-  color: var(--app-accent, #6366f1);
-}
-
+.profile-qrcode-loading,
 .profile-qrcode-failed {
-  color: #ef4444;
-  font-size: 12px;
-  padding: 20px;
-}
-
-.profile-qrcode-footer {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 8px;
+  width: 204px;
+  height: 204px;
+  border: 1px dashed var(--app-border);
+  border-radius: 12px;
+  font-size: 12.5px;
+  color: var(--app-text-muted);
 }
 
 .profile-qrcode-tip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--app-text);
+  gap: 5px;
   margin: 0;
-}
-
-.profile-qrcode-tip svg {
-  color: #07c160; /* WeChat Green */
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--app-text);
 }
 
 .profile-qrcode-subtip {
+  margin: 4px 0 0;
   font-size: 12px;
-  color: var(--app-text-secondary);
-  margin: 0;
-}
-
-.profile-topup-success {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 0;
-  text-align: center;
+  color: var(--app-text-muted);
 }
 
 .profile-success-icon {
@@ -1490,15 +1840,13 @@ onMounted(load)
 
 .profile-topup-success h4 {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--app-text);
+  font-size: 17px;
 }
 
 .profile-success-amount {
   margin: 0;
-  font-size: 26px;
-  font-weight: 800;
+  font-size: 22px;
+  font-weight: 760;
   color: #10b981;
 }
 
@@ -1508,75 +1856,41 @@ onMounted(load)
   color: var(--app-text-secondary);
 }
 
-/* 页脚 */
-.profile-footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin-top: 20px;
-  padding-inline: 4px;
-  color: var(--app-text-secondary);
-  font-size: 12px;
+.is-spinning {
+  animation: profile-spin 0.9s linear infinite;
 }
 
-.profile-footer a {
-  color: inherit;
-  text-decoration: none;
+@keyframes profile-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-.profile-footer a:hover {
-  color: var(--app-accent);
-  text-decoration: underline;
-}
-
-.profile-state {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  color: var(--app-text-secondary);
-}
-
-.profile-page :is(a, button, input, summary):focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-}
-
-@media (max-width: 640px) {
-  .profile-page {
-    padding: 16px 14px 36px;
+@media (max-width: 680px) {
+  .profile-hero__body {
+    grid-template-columns: 1fr;
+    justify-items: start;
+    gap: 14px;
+    padding: 22px 20px;
   }
 
-  .profile-header {
-    padding: 14px 16px;
+  .profile-info-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .profile-info-item:nth-last-child(2) {
+    padding-bottom: 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--app-border) 65%, transparent);
   }
 
   .profile-card {
-    padding: 16px;
+    padding: 18px 18px;
   }
 
-  .profile-team-summary {
+  .profile-setting-row {
     flex-direction: column;
     align-items: flex-start;
-  }
-
-  .profile-actions {
-    width: 100%;
-  }
-
-  .profile-actions .profile-link {
-    flex: 1;
-    justify-content: center;
-  }
-
-  .profile-amounts-line {
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .profile-amount-item {
-    width: 100%;
   }
 }
 </style>
