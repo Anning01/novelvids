@@ -589,7 +589,7 @@ async def create_creation_setting(
 
 @creation_agent.tool(sequential=True)
 async def apply_creation_changes(ctx: RunContext[CreationAgentDeps], changes: CreationChangeSet) -> dict:
-    """原子执行设定与分镜增删改；相关新增用 client_ref 引用；只返回已成功保存的回执。"""
+    """原子执行设定与分镜增删改；相关新增用 client_ref 引用；空间定位图由工作台生成；只返回已成功保存的回执。"""
     try:
         if not ctx.deps.tools_enabled:
             required = {operation.operation for operation in changes.operations}

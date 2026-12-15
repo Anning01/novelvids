@@ -30,6 +30,9 @@ async def recovery_root(params):
 
 NON_REPAIR_TOOLS = frozenset({
     'read_file',
+    'ls',
+    'glob',
+    'grep',
     'list_available_skills',
 })
 

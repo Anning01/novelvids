@@ -797,15 +797,26 @@ async def test_compacted_apply_creation_changes_schema_and_legacy_structured_vis
 
     tools = await business_tools(deps, FunctionModel(stream_function=lambda m, i: iter(())), noop)
     batch_tool = next(t for t in tools if t.name == 'apply_creation_changes')
+    assert '空间定位图由工作台生成' in batch_tool.description
     oai_json = json.dumps(convert_to_openai_tool(batch_tool), ensure_ascii=False)
     assert len(oai_json) < 10000
     assert 'BlockingMap' not in oai_json
 
-    # Pre-agent-skills-v1 structured scene can update fields.visual under SkillExecution without reformatting untouched legacy narration/dialogue
+    from services.creation_agent.reliability import NON_REPAIR_TOOLS
+    assert {'read_file', 'ls', 'glob', 'grep', 'list_available_skills'} <= NON_REPAIR_TOOLS
+
+    # 1) Pre-agent-skills-v1 structured scene (including an existing blocking_map) can update fields.visual
+    #    under SkillExecution without reformatting untouched legacy narration/dialogue or losing blocking_map.
     from unittest.mock import AsyncMock
     from prompts.storyboard import format_storyboard_prompt
     from services.creation_agent.skill_execution import SkillExecution, current_execution, prepare_workflow
     from test.test_services.test_storyboard_prompts import _shot
+    from schemas.scene import BlockingMap
+    existing_map = BlockingMap.model_validate({
+        'orientation': '北在上',
+        'assets': [{'name': '站台柱', 'x': 50, 'y': 50}],
+        'cameras': [{'x': 20, 'y': 80, 'target': '站台柱'}],
+    })
     shot_cfg = _shot(1, '空站台远景。').model_copy(update={
         'duration': '4s',
         'description': '第一镜',
@@ -814,6 +825,7 @@ async def test_compacted_apply_creation_changes_schema_and_legacy_structured_vis
         'actions': ['0s-4s: 雨水落下。'],
         'narration': ['远处传来列车的声音。'],
         'dialogue': [],
+        'blocking_map': existing_map,
     })
     scene = await Scene.get(chapter_id=request.chapter_id)
     await scene.fetch_related('chapter__novel')
@@ -823,13 +835,26 @@ async def test_compacted_apply_creation_changes_schema_and_legacy_structured_vis
     scene.duration = 4
     scene.description = '第一镜'
     scene.prompt = format_storyboard_prompt(shot_cfg, 'zh', entities=[], strategy=resolved_strategy)
-    scene.prompt_params = {**shot_cfg.model_dump(exclude={'sequence', 'description', 'duration'}), 'prompt_language': 'zh'}
+    scene.prompt_params = {
+        **shot_cfg.model_dump(exclude={'sequence', 'description', 'duration'}),
+        'prompt_language': 'zh',
+    }
     await scene.save()
+
+    # 2) Pure handmade freeform scene (non-agent-skills-v1, empty prompt_params)
+    handmade = await Scene.create(
+        chapter_id=request.chapter_id,
+        sequence=2,
+        duration=5,
+        description='手工第二镜',
+        prompt='雨夜站台近景，冷白顶光落在黑色雨伞边缘，雨水顺伞骨滑落。',
+        prompt_params={},
+    )
 
     workflow = await prepare_workflow({'novel_id': conversation.novel_id, 'prompt_language': 'zh'})
     token = current_execution.set(SkillExecution({**workflow, 'task_id': str(task.id)}, None, AsyncMock()))
     try:
-        await changes.read([AgentTarget(kind='scene', id=scene.id)])
+        await changes.read([AgentTarget(kind='scene', id=scene.id), AgentTarget(kind='scene', id=handmade.id)])
         await changes.apply(
             CreationChangeSet.model_validate({
                 'operations': [{
@@ -840,10 +865,37 @@ async def test_compacted_apply_creation_changes_schema_and_legacy_structured_vis
             }),
             tool_call_id='legacy-visual-tweak',
         )
+        # Pure handmade text rejects structured fields.visual with explicit guidance and updates cleanly via prompt_replacements
+        with pytest.raises(ValueError, match='手工文本'):
+            await changes.apply(
+                CreationChangeSet.model_validate({
+                    'operations': [{
+                        'operation': 'update_scene',
+                        'scene_id': handmade.id,
+                        'fields': {'visual': {'lighting_and_atmosphere': '柔和的暖黄色灯光'}},
+                    }],
+                }),
+                tool_call_id='handmade-visual-rejected',
+            )
+        await changes.apply(
+            CreationChangeSet.model_validate({
+                'operations': [{
+                    'operation': 'update_scene',
+                    'scene_id': handmade.id,
+                    'fields': {'prompt_replacements': [{'old': '冷白顶光', 'new': '柔和暖黄灯光'}]},
+                }],
+            }),
+            tool_call_id='handmade-local-patch',
+        )
     finally:
         current_execution.reset(token)
     await scene.refresh_from_db()
     assert '柔和的暖黄色灯光' in scene.prompt
+    assert scene.prompt_params.get('blocking_map') == existing_map.model_dump()
+    assert scene.prompt_params.get('rendering_version') is None
+    await handmade.refresh_from_db()
+    assert handmade.prompt == '雨夜站台近景，柔和暖黄灯光落在黑色雨伞边缘，雨水顺伞骨滑落。'
+    assert handmade.prompt_params.get('rendering_version') is None
 
 
 @pytest.mark.asyncio
