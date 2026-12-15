@@ -31,6 +31,11 @@ class CreationOperations:
         await self.service.checked(kind, object_id, self.created, write=False)
         return object_id
 
+    async def link_ref(self, value, kind: str):
+        object_id = self.service.resolve(value, self.refs, kind)
+        await self.service.creative_target(kind, object_id)
+        return object_id
+
     async def chapters(self, chapter_ids: list[int] | None):
         ids = chapter_ids if chapter_ids is not None else [self.service.request.chapter_id]
         if not ids or None in ids or len(ids) != len(set(ids)):
@@ -64,6 +69,20 @@ class CreationOperations:
         self.service.rules[(kind, target.id)] = deepcopy(rules)
         return item
 
+    async def _fresh_observed_scene_ids(self, chapter_id: int) -> set[int]:
+        ids = set()
+        for scene in await Scene.filter(chapter_id=chapter_id):
+            key = ('scene', scene.id)
+            if key in self.service.observed and self.service.observed[key] == await object_version(scene):
+                ids.add(scene.id)
+        return ids
+
+    async def _refresh_observed_scenes(self, chapter_id: int, fresh_ids: set[int]) -> None:
+        if not fresh_ids:
+            return
+        for scene in await Scene.filter(chapter_id=chapter_id, id__in=fresh_ids):
+            self.service.observed[('scene', scene.id)] = await object_version(scene)
+
     async def execute(self, operation) -> list[dict]:
         if isinstance(operation, CreateSetting):
             return [await self.create_setting(operation)]
@@ -78,8 +97,14 @@ class CreationOperations:
             before = await object_state(target)
             label = await object_label(target)
             order = await self.service._order(target.chapter_id) if isinstance(target, Scene) else None
+            fresh_siblings = (
+                await self._fresh_observed_scene_ids(target.chapter_id) - {target.id}
+                if isinstance(target, Scene)
+                else set()
+            )
             recovery = await self.objects.archive(operation.target.kind, target.id)
             if order is not None:
+                await self._refresh_observed_scenes(target.chapter_id, fresh_siblings)
                 recovery.update(order_before=order, order_after=await self.service._order(target.chapter_id))
             item = await self.record(operation.target.kind, target, 'delete', before, recovery)
             item['target_label'] = label
@@ -119,7 +144,7 @@ class CreationOperations:
         return await self.record(operation.kind, target, 'create', {})
 
     async def bindings(self, scene: Scene, assets, variant_refs):
-        asset_ids = [await self.ref(value, 'asset') for value in assets] if assets is not None else (
+        asset_ids = [await self.link_ref(value, 'asset') for value in assets] if assets is not None else (
             await scene.assets.all().values_list('id', flat=True))
         await self.objects.active_assets(asset_ids)
         bindings = {str(key): value for key, value in ((scene.metadata or {}).get('asset_variant_ids') or {}).items()
@@ -127,13 +152,33 @@ class CreationOperations:
         if variant_refs is not None:
             bindings = {}
             for value in variant_refs:
-                variant_id = await self.ref(value, 'variant')
+                variant_id = await self.link_ref(value, 'variant')
                 variant = await self.objects.get('variant', variant_id)
                 if variant.asset_id not in asset_ids:
                     raise ValueError(localized_message('形态必须属于出镜设定'))
                 from services.video.asset_resolver import add_variant_binding
                 add_variant_binding(bindings, variant.asset_id, variant.id)
         return {'asset_ids': asset_ids, 'variant_bindings': bindings}
+
+    @staticmethod
+    def _preserve_media_markers(rendered: str, scene: Scene, previous: Scene | None = None) -> str:
+        raw_media = (scene.metadata or {}).get('video_reference_media')
+        if not isinstance(raw_media, list) or not raw_media:
+            return rendered
+        from prompts.experience import with_references
+        from services.video.reference_media import REFERENCE_MENTION_PATTERN, reference_mention_syntax
+
+        active = {
+            reference_mention_syntax(item['type'], str(item.get('mention_url') or item['url']))
+            for item in raw_media
+            if isinstance(item, dict) and item.get('type') in {'image', 'video'} and item.get('url')
+        }
+        if not active:
+            return rendered
+        source_text = ((previous.prompt if previous is not None else scene.prompt) or '')
+        bound = [marker for marker in REFERENCE_MENTION_PATTERN.findall(source_text) if marker in active]
+        missing = [marker for marker in dict.fromkeys(bound) if marker not in rendered]
+        return with_references(rendered, missing)
 
     async def scene_prompt(self, scene: Scene, *, prompt=None, structure=None, visual=None, previous=None):
         from services.creation_agent.skill_execution import current_execution
@@ -179,7 +224,7 @@ class CreationOperations:
             output = prepare_skill_storyboard(StructuredSkillStoryboard.model_validate({'shots': [data]}),
                 execution.snapshot, language, entities, strategy.key).shots[0]
             validate_prompt_dependencies(output.prompt, entities)
-            await write_fields(self.objects, scene, {'prompt': output.prompt,
+            await write_fields(self.objects, scene, {'prompt': self._preserve_media_markers(output.prompt, scene, previous),
                 'prompt_params': {**output.model_dump(exclude={'sequence','description','duration','prompt'}),
                     'prompt_language': language, 'rendering_version': 'agent-skills-v1',
                     'prompt_contract_version': json.loads(execution.snapshot.read('storyboard_contract'))['version']}})
@@ -190,7 +235,7 @@ class CreationOperations:
                 raise ValueError(localized_message('技能分镜必须提供完整 prompt，结构字段不能替代实际生成提示词'))
             validate_prompt_dependencies(rendered, entities)
             self.validate_timing(rendered, scene.duration)
-            await write_fields(self.objects, scene, {'prompt': rendered,
+            await write_fields(self.objects, scene, {'prompt': self._preserve_media_markers(rendered, scene, previous),
                 'prompt_params': {**candidate.model_dump(exclude={'sequence','description','duration','prompt'}),
                     'prompt_language': language, 'rendering_version': 'agent-skills-v1'}})
             return
@@ -215,11 +260,28 @@ class CreationOperations:
                 prompt=scene.prompt, params=scene.prompt_params or {}, sequence=scene.sequence,
                 description=scene.description, duration=scene.duration, entities=entities, strategy=strategy)
             self.validate_timing(values['prompt'], scene.duration)
+        if 'prompt' in values:
+            values['prompt'] = self._preserve_media_markers(values['prompt'], scene, previous)
         await write_fields(self.objects, scene, values)
 
-    @staticmethod
-    def validate_timing(prompt: str, duration: float):
-        intervals = re.findall(r'(\d+(?:\.\d+)?)\s*s?\s*[-–~]\s*(\d+(?:\.\d+)?)\s*s', prompt)
+    _TIMELINE_COLON_RE = re.compile(
+        r'(?m)(?:^|[;；]|(?:动作时间轴|人声时间轴|Action timeline|Voice timeline)\s*[:：])\s*'
+        r'(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*[:：])',
+        re.IGNORECASE,
+    )
+    _TIMELINE_RANGE_RE = re.compile(
+        r'(?:(?:时间范围|Time range)\s*[:：]\s*(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?![a-zA-Z0-9_])'
+        r'|(?:[\[【(（]|·)\s*(\d+(?:\.\d+)?)\s*s\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*(?:[\]】)）·]|$)))',
+        re.IGNORECASE,
+    )
+
+    @classmethod
+    def validate_timing(cls, prompt: str, duration: float):
+        intervals = list(cls._TIMELINE_COLON_RE.findall(prompt))
+        for m in cls._TIMELINE_RANGE_RE.finditer(prompt):
+            start = m.group(1) if m.group(1) is not None else m.group(3)
+            end = m.group(2) if m.group(2) is not None else m.group(4)
+            intervals.append((start, end))
         if any(float(start) < 0 or float(end) <= float(start) or float(end) > duration + .001 for start, end in intervals):
             raise ValueError(localized_message('提示词中的动作时间轴超出分镜时长，请同步调整时间轴'))
 
@@ -230,11 +292,13 @@ class CreationOperations:
         if operation.duration > project.shot_duration_max:
             raise ValueError(localized_message("镜头时长超过项目的单分镜最长时长"))
         await self.service._check_creation_context(chapter.id)
-        after = await self.ref(operation.after, 'scene') if operation.after else operation.after
+        after = await self.link_ref(operation.after, 'scene') if operation.after else operation.after
         await self.service.scope.creation(kind='scene', chapter_ids=[chapter.id], anchor_id=after)
         before_order = await self.service._order(chapter.id)
+        fresh_siblings = await self._fresh_observed_scene_ids(chapter.id)
         target = await self.objects.create_scene(chapter.id, after_id=after, values={
             'description': operation.description, 'duration': operation.duration, 'prompt': ''})
+        await self._refresh_observed_scenes(chapter.id, fresh_siblings)
         await write_fields(self.objects, target, await self.bindings(target, operation.assets, operation.variant_refs))
         await self.scene_prompt(target, prompt=operation.prompt, structure=operation.structure)
         self.refs[operation.client_ref] = ('scene', target.id)
@@ -268,9 +332,11 @@ class CreationOperations:
             await self.scene_prompt(target, prompt=fields.prompt, structure=old_structure, visual=fields.visual, previous=previous)
         recovery = {}
         if 'after' in fields.model_fields_set:
-            after = await self.ref(fields.after, 'scene') if fields.after else fields.after
+            after = await self.link_ref(fields.after, 'scene') if fields.after else fields.after
+            fresh_siblings = await self._fresh_observed_scene_ids(target.chapter_id) - {target.id}
             recovery['order_before'] = await self.service._order(target.chapter_id)
             await self.objects.move_scene(target, after_id=after)
+            await self._refresh_observed_scenes(target.chapter_id, fresh_siblings)
             recovery['order_after'] = await self.service._order(target.chapter_id)
         return await self.record('scene', target, 'update', before, recovery)
 

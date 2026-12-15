@@ -118,11 +118,16 @@ class CreationChanges:
                 return prior
             # Check every target before mutating any of them.
             from services.story_memory.context import verify_bindings
+            from services.creation_agent.prompt_edits import validate_prompt_dependencies
             await verify_bindings({'novel_id': self.novel_id, 'task_id': self.task_id})
             scenes = []
             for scene_id in prompts:
                 scene = await self.checked('scene', scene_id, set())
                 await self.objects.ensure_idle('scene', scene)
+                prompt_text = prompts[scene.id]
+                entities = await PromptEditService._entities(scene)
+                validate_prompt_dependencies(prompt_text, entities)
+                CreationOperations.validate_timing(prompt_text, scene.duration)
                 scenes.append(scene)
             records = []
             for scene in scenes:
@@ -135,14 +140,22 @@ class CreationChanges:
                 tool_call_id=tool_call_id, request_hash=digest, changes=records)
 
     async def prepare_context(self) -> dict:
-        """Resolve the frozen selection and its rules before asking the model."""
+        """Resolve the frozen selection, page focus and rules before asking the model."""
         await self.authorize()
         targets = await self.read(self.request.targets, use_cache=True) if self.request.targets else []
+        focus_slice = list(getattr(self.request, 'focus_targets', ()))[:self.max_batch_size]
+        focused = await self.read(focus_slice, use_cache=True) if focus_slice and not self.request.targets else []
         chapter_ids = {self.request.chapter_id} if self.request.chapter_id else set()
-        chapter_ids.update(item['chapter_id'] for item in targets if item.get('chapter_id'))
+        chapter_ids.update(item['chapter_id'] for item in [*targets, *focused] if item.get('chapter_id'))
         contexts = [await self.read_creation_context(chapter_id) for chapter_id in sorted(chapter_ids)]
-        return {'selected_objects': targets, 'creation_contexts': contexts,
-                'write_scope': self.request.write_scope}
+        result = {'selected_objects': targets, 'creation_contexts': contexts,
+                  'write_scope': self.request.write_scope}
+        if focused:
+            result['focused_objects'] = focused
+        ws_ctx = getattr(self.request, 'workspace_context', None)
+        if ws_ctx is not None:
+            result['workspace_context'] = ws_ctx if isinstance(ws_ctx, dict) else ws_ctx.model_dump()
+        return result
 
     async def recent_changes(self, source: AgentMessage | None, page: int) -> dict:
         """Durable receipts survive model-history compression; never echo prompts."""

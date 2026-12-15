@@ -226,15 +226,13 @@ describe('creation assistant panel', () => {
     const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3, selectedTargets: [{ kind: 'scene', id: 9 }] }, global: { plugins: [pinia] } })
     await flushPromises()
     await wrapper.get('button[aria-label="选择修改对象"]').trigger('click')
-    await wrapper.get('input[value="scene:9"]').setValue(false)
-    await wrapper.setProps({ selectedTargets: [{ kind: 'scene', id: 9 }] })
-    expect(wrapper.text()).toContain('指定对象')
     expect((wrapper.get('input[value="scene:9"]').element as HTMLInputElement).checked).toBe(false)
     await wrapper.get('input[value="scene:9"]').setValue(true)
+    expect(wrapper.text()).toContain('指定对象')
     await wrapper.setProps({ selectedTargets: [{ kind: 'scene', id: 10 }] })
     const send = vi.spyOn(useCreationAgentStore(pinia), 'send').mockResolvedValue(true)
     await wrapper.get('[data-testid="sender"]').trigger('click')
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ targets: [{ kind: 'scene', id: 9 }] }))
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ targets: [{ kind: 'scene', id: 9 }], write_scope: 'selected' }))
     wrapper.unmount()
   })
 
@@ -267,15 +265,23 @@ describe('creation assistant panel', () => {
     wrapper.unmount()
   })
 
-  it('uses selected scene context and does not ask users to edit raw prompts', async () => {
+  it('sends passive page focus as focus_targets while keeping chapter write_scope', async () => {
     const pinia = createPinia()
-    const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3, selectedTargets: [{ kind: 'scene', id: 9 }] }, global: { plugins: [pinia] } })
+    const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3, phase: 'storyboard', selectedTargets: [{ kind: 'scene', id: 9 }] }, global: { plugins: [pinia] } })
     await flushPromises()
-    expect(wrapper.text()).toContain('修改对象 · 1')
+    expect(wrapper.get('[aria-label="当前页面焦点"]').text()).toContain('夜晚车站')
     const store = useCreationAgentStore(pinia)
     const send = vi.spyOn(store, 'send').mockResolvedValue(true)
     await wrapper.get('[data-testid="sender"]').trigger('click')
-    expect(send).toHaveBeenCalledWith({ message: '灯光柔和一点', chapter_id: 3, model_config_id: 1, targets: [{ kind: 'scene', id: 9 }], write_scope: 'selected' })
+    expect(send).toHaveBeenCalledWith({
+      message: '灯光柔和一点',
+      chapter_id: 3,
+      model_config_id: null,
+      targets: [],
+      focus_targets: [{ kind: 'scene', id: 9 }],
+      workspace_context: { phase: 'storyboard' },
+      write_scope: 'chapter',
+    })
   })
 
   it('disables sending when no assistant model is available', async () => {
@@ -458,9 +464,10 @@ it('sends an explicit page selection even beyond the first catalog page', async 
 })
 
 it('filters the object picker without losing selected targets', async () => {
-  const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3, selectedTargets: [{ kind: 'scene', id: 9 }] }, global: { plugins: [createPinia()] } })
+  const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3 }, global: { plugins: [createPinia()] } })
   await flushPromises()
   await wrapper.get('button[aria-label="选择修改对象"]').trigger('click')
+  await wrapper.get('input[value="scene:9"]').setValue(true)
   await wrapper.get('[aria-label="搜索修改对象"]').setValue('不存在的角色')
   expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('修改对象 · 1')

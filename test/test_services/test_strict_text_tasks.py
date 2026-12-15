@@ -385,7 +385,7 @@ async def test_storyboard_sends_one_narrative_source_and_scene_grouping_rules(st
     shot.update(duration=4, visible_asset_names=[], actions=[{'start': 0, 'end': 4, 'text': '开门'}],
                visual_prose='木屋门开了。', dialogue=[], narration=[], blocking_map=None)
     requests = mock_model(monkeypatch, {'shots': [shot]})
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message

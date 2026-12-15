@@ -252,11 +252,13 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
                         raise HTTPException(409, localized_message("请等待当前任务完成后再切换模型"))
                     if video_model_config_id is not None and t.request_params.get("video_model_config_id") not in (None, video_model_config_id):
                         raise HTTPException(409, localized_message("请等待当前任务完成后再切换模型"))
-                    from services.user_skills import snapshot_method
+                    from services.user_skills import default_builtin_skill_id, snapshot_method
                     selected_method = await snapshot_method(user_id or 0, 'storyboard', skill_id,
                         blocking_maps=t.request_params.get('generate_blocking_maps', False))
                     previous_method = t.request_params.get('creative_method')
-                    if (previous_method and previous_method != selected_method) or (not previous_method and selected_method['id'] != 0):
+                    if (previous_method and previous_method != selected_method) or (
+                        not previous_method and selected_method['id'] != default_builtin_skill_id('storyboard')
+                    ):
                         raise HTTPException(409, localized_message('已有任务正在运行，请等待完成后再切换技能'))
                     return await bind_submission(t, {**request_params, "team_id": team_id, "user_id": user_id})
 

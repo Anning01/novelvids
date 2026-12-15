@@ -127,7 +127,7 @@ async def set_active(owner, identifier, body):
 async def snapshot_method(owner, task, identifier=None, *, blocking_maps=False):
     if identifier is None:
         preference = await TaskSkillPreference.get_or_none(owner_id=owner, task=task)
-        identifier = preference.skill_id if preference else 0
+        identifier = preference.skill_id if preference else default_builtin_skill_id(task)
     if identifier > 0:
         row = await get_skill(identifier, owner, task)
         if not row.is_active:

@@ -154,6 +154,8 @@ export interface AgentRunInput {
   chapter_id: number | null
   model_config_id: number | null
   targets: AgentTarget[]
+  focus_targets?: AgentTarget[]
+  workspace_context?: { phase: 'script' | 'settings' | 'storyboard' | 'video' } | null
   write_scope?: 'selected' | 'chapter' | 'project' | 'read_only'
 }
 

@@ -117,6 +117,11 @@ class PromptTargetStatusOut(AgentTarget):
     pending_constraints: list[PendingConstraintOut] = Field(default_factory=list)
 
 
+class WorkspaceContext(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    phase: Literal["script", "settings", "storyboard", "video"]
+
+
 class AgentRunRequest(BaseModel):
     resume_from_task_id: UUID | None = None
     plan_confirmation: PlanConfirmation | None = None
@@ -128,12 +133,16 @@ class AgentRunRequest(BaseModel):
     chapter_id: int | None = Field(None, gt=0)
     model_config_id: int | None = Field(None, gt=0)
     targets: list[AgentTarget] = Field(default_factory=list, max_length=100)
+    focus_targets: list[AgentTarget] = Field(default_factory=list, max_length=20)
+    workspace_context: WorkspaceContext | None = None
     # Missing on historical requests means the original selected-only contract.
     write_scope: Literal['selected', 'chapter', 'project', 'read_only'] = 'selected'
 
     @model_validator(mode="after")
     def unique_targets(self):
         if len({(target.kind, target.id) for target in self.targets}) != len(self.targets):
+            raise ValueError(localized_message('不能重复选择同一目标'))
+        if len({(target.kind, target.id) for target in self.focus_targets}) != len(self.focus_targets):
             raise ValueError(localized_message('不能重复选择同一目标'))
         return self
 

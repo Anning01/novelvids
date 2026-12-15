@@ -123,7 +123,7 @@ class AgentSessions:
     async def validate_scope(self, novel_id: int, request: AgentRunRequest | PromptStatusRequest) -> None:
         if request.chapter_id and not await Chapter.filter(id=request.chapter_id, novel_id=novel_id).exists():
             raise HTTPException(404, localized_message('章节不存在'))
-        for target in request.targets:
+        for target in [*request.targets, *getattr(request, "focus_targets", ())]:
             if target.kind == "scene":
                 query = Scene.filter(id=target.id, chapter__novel_id=novel_id)
             elif target.kind == "asset":
@@ -160,6 +160,10 @@ class AgentSessions:
             payload.pop('resume_from_task_id', None)
         if request.plan_confirmation is None:
             payload.pop('plan_confirmation', None)
+        if not request.focus_targets:
+            payload.pop('focus_targets', None)
+        if request.workspace_context is None:
+            payload.pop('workspace_context', None)
         if 'write_scope' not in request.model_fields_set:
             # Older clients retain their original selected-prompt contract.
             payload.pop('write_scope', None)

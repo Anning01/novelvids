@@ -117,6 +117,19 @@ class CreateScene(ChangeInput):
     prompt: str | None = Field(None, min_length=1, max_length=32000)
     structure: SoraScenePromptConfig | None = None
 
+    @model_validator(mode='before')
+    @classmethod
+    def fill_structure_header(cls, value):
+        if isinstance(value, dict) and isinstance(structure := value.get('structure'), dict):
+            filled = dict(structure)
+            filled.setdefault('sequence', 1)
+            if not filled.get('description') and isinstance(value.get('description'), str):
+                filled['description'] = value['description']
+            if not filled.get('duration') and isinstance(value.get('duration'), (int, float)) and not isinstance(value.get('duration'), bool):
+                filled['duration'] = f"{value['duration']:g}s"
+            return {**value, 'structure': filled}
+        return value
+
     @model_validator(mode='after')
     def one_prompt(self):
         if (self.prompt is None) == (self.structure is None):

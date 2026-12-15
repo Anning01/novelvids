@@ -6352,6 +6352,10 @@
     "暂未配置提示词助手模型": "No prompt assistant models configured",
     "提示词创作助手模型": "Prompt Assistant Model",
     "暂未配置可用的提示词助手模型，请先在模型配置中启用文本或视觉助手模型。": "No prompt assistant models are enabled yet. Please enable a text or vision assistant model in Model Config first.",
-    "请先选择提示词助手模型": "Please select a prompt assistant model first"
+    "请先选择提示词助手模型": "Please select a prompt assistant model first",
+    "查看创作技能": "Inspecting creative skills",
+    "正在查看创作技能": "Checking available creative skills",
+    "当前页面焦点": "Current page focus",
+    "当前焦点": "Current focus"
   }
 }

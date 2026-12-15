@@ -227,7 +227,7 @@ async def test_storyboard_request_and_saved_shots_share_the_memory_binding(autom
     shot.update(duration=4, visible_asset_names=[], actions=[{'start': 0, 'end': 4, 'text': '油灯照亮古城木门。'}],
         visual_prose='古城木门与油灯。', dialogue=[], narration=[], blocking_map=None)
     requests = mock_model(monkeypatch, {'shots': [shot]})
-    task = await scene_controller.generate(chapters[0].id)
+    task = await scene_controller.generate(chapters[0].id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message

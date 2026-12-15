@@ -77,21 +77,18 @@ const ready = computed(() => writable.value && Boolean(store.capabilities?.model
 const failedRequest = computed(() => store.currentRun?.status === 4
   ? store.messages.find(message => message.role === 'user' && message.task_id === store.currentRun?.task_id)?.content : undefined)
 const targets = computed(() => workspace.selection.map(option => option.target))
+const focusTargets = computed<AgentTarget[]>(() => targets.value.length ? [] : (props.selectedTargets ?? []))
+const focusOptions = computed<AgentTargetOption[]>(() => focusTargets.value.map(target => options.value.find(option => option.key === targetKey(target))
+  ?? { target, label: target.kind === 'scene' ? tr('当前分镜') : tr('当前图片设定') }))
 const allOptions = computed(() => [...new Map([
   ...workspace.selection.map(option => ({ ...option, key: targetKey(option.target) })), ...options.value,
 ].map(option => [option.key, option])).values()])
-const suggestions = computed(() => targets.value.length ? [
+const suggestions = computed(() => (targets.value.length || focusTargets.value.length) ? [
   tr('光线更柔和，保留人物外貌和服装。'),
   tr('画面更有电影感，每个分镜独立完整描述。'),
 ] : [tr('先聊聊这个故事适合怎样的画面风格。'), tr('帮我梳理人物与场景需要保持一致的设定。')])
 const welcomeHint = computed(() => targets.value.length ? tr('已指定操作对象，直接说出你希望的变化。')
   : tr('可以查找设定、新增分镜或调整画面。直接描述要求，助手会在当前范围内找到对象。'))
-
-function applyDefaults() {
-  if (workspace.scopeEdited || store.busy) return
-  workspace.select((props.selectedTargets ?? []).map(target => options.value.find(option => option.key === targetKey(target))
-    ?? { target, label: target.kind === 'scene' ? tr('当前分镜') : tr('当前图片设定') }), false)
-}
 
 function selectSuggestion(text: string) { draft.value = text; void nextTick(() => composer.value?.focus()) }
 function removeTarget(option: AgentTargetOption) {
@@ -160,7 +157,6 @@ async function loadTargets(more = false) {
     catalogPage.value = page
     hasMoreAssets.value = page < (assets?.data.pagination.pages ?? 0)
     hasMoreScenes.value = page < (scenes?.data.pagination.pages ?? 0)
-    if (!more) applyDefaults()
     await refreshTargetStatus()
   } catch (error) { notice.error(error instanceof Error ? error.message : tr('无法加载当前对象')) }
   finally { if (epoch === catalogEpoch) catalogLoading.value = false }
@@ -204,7 +200,6 @@ watch(() => [props.projectId, props.chapterId], () => {
 watch(() => store.capabilities?.models, models => {
   if (workspace.modelId && !models?.some(model => String(model.id) === workspace.modelId)) workspace.modelId = ''
 })
-watch(() => (props.selectedTargets ?? []).map(targetKey).join('|'), applyDefaults)
 watch(() => [ready.value, store.loading], () => {
   if (ready.value && !store.loading) void nextTick(() => { messageList.value?.scrollToBottom(false) })
 })
@@ -231,8 +226,15 @@ async function send(text: string) {
   const scope = writeScope.value === 'read_only' ? 'read_only' : targets.value.length ? 'selected' : effectiveWriteScope.value
   // For a chapter retry, the server can reuse the previous extraction model unless the user picked one.
   const requestedModel = scope === 'chapter' ? workspace.modelId : modelId.value
-  if (await store.send({ message: text.trim(), chapter_id: props.chapterId || null, model_config_id: Number(requestedModel) || null,
-    targets: targets.value, write_scope: scope })) {
+  if (await store.send({
+    message: text.trim(),
+    chapter_id: props.chapterId || null,
+    model_config_id: Number(requestedModel) || null,
+    targets: targets.value,
+    ...(focusTargets.value.length ? { focus_targets: focusTargets.value } : {}),
+    ...(props.phase ? { workspace_context: { phase: props.phase } } : {}),
+    write_scope: scope,
+  })) {
     workspace.drafts[key] = ''
     // The first accepted request creates a conversation with its own draft slot.
     workspace.drafts[draftKey.value] = ''
@@ -435,6 +437,9 @@ onMounted(() => {
             <span v-for="option in workspace.selection" :key="targetKey(option.target)" :title="option.label"><span class="creation-agent-panel__selected-label">{{ option.label.replace(/@\{([^{}]+)\}/g, '$1') }}</span><button type="button" :disabled="store.busy" :aria-label="tr('移除{p0}', { p0: option.label })" @click="removeTarget(option)"><X :size="12" /></button></span>
           </div>
           </AgentDisclosure>
+          <div v-else-if="focusOptions.length" class="creation-agent-panel__focus-hint" :aria-label="tr('当前页面焦点')">
+            <span>{{ tr('当前焦点') }}：{{ focusOptions.map(option => option.label.replace(/@\{([^{}]+)\}/g, '$1')).join('、') }}</span>
+          </div>
         </template>
         <template #tools>
           <AgentTargetPicker v-model="selected" v-model:open="pickerOpen" :options="allOptions" :limit="store.capabilities?.max_targets || 1" :loading="catalogLoading" :has-more="hasMoreAssets || hasMoreScenes" :disabled="store.busy" :pending="pendingConstraints" @refresh="loadTargets()" @more="loadTargets(true)" @done="nextTick(() => composer?.focus())" />
@@ -483,6 +488,7 @@ onMounted(() => {
 .creation-agent-panel__constraint-notice button { color: inherit; background: transparent; font: inherit; cursor: pointer; }.creation-agent-panel__constraint-notice button span { color: var(--app-accent); margin-left: 6px; }
 .creation-agent-panel__boundary { display: flex; justify-content: space-between; gap: 6px; margin: 5px 2px 0; font-size: 10px; color: var(--app-text-muted); }
 .creation-agent-panel__references { padding: 2px 8px 0; box-sizing: border-box; }
+.creation-agent-panel__focus-hint { padding: 3px 10px 0; color: var(--app-text-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .creation-agent-panel__run-details { margin-bottom: 4px; }
 .creation-agent-panel__pending-chip { padding: 3px 6px; flex-shrink: 0; border-radius: 5px; color: var(--app-text-secondary); background: var(--app-surface-muted); font: inherit; font-size: 10px; cursor: pointer; }
 .creation-agent-panel__pending-chip:hover { color: var(--app-accent); background: var(--app-accent-soft); }

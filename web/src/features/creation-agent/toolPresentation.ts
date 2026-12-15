@@ -10,6 +10,7 @@ const TOOL_LABELS: Record<string, { operation: string; progress: string }> = {
   revise_episode_script: {operation:'保存本集剧本',progress:'正在保存本集剧本'},
   read_file: { operation: '读取创作资料', progress: '正在读取创作资料' },
   read_skill: { operation: '读取创作规范', progress: '正在读取创作规范' },
+  list_available_skills: { operation: '查看创作技能', progress: '正在查看创作技能' },
   get_production_context: { operation: '查看生成能力和进度', progress: '正在查看生成能力和进度' },
   submit_production: { operation: '提交生成任务', progress: '正在提交生成任务' },
   read_creation_history: { operation: '回查对话历史', progress: '正在回查对话历史' },

@@ -299,7 +299,9 @@ const assistantTargets = computed<AgentTarget[]>(() => {
     }
     return targets
   }
-  return []
+  return activeSceneId.value && scenes.value.some(scene => scene.id === activeSceneId.value)
+    ? [{ kind: 'scene', id: activeSceneId.value }]
+    : []
 })
 
 async function refreshAgentChanges(changes: AgentChange[]) {

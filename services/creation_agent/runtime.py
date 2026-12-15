@@ -271,10 +271,11 @@ async def get_creation_context(ctx: RunContext[CreationAgentDeps], chapter_offse
         service = ctx.deps.changes
         await service.authorize()
         ctx.deps.enabled_capabilities.update(capabilities or [])
+        active_refs = service.request.targets or list(getattr(service.request, 'focus_targets', ()))[:service.max_batch_size]
         targets = project_read_items(
             ctx,
-            await service.read(service.request.targets, use_cache=True),
-        ) if include_targets and service.request.targets else []
+            await service.read(active_refs, use_cache=True),
+        ) if include_targets and active_refs else []
         prospective = (
             await service.read_creation_context(service.request.chapter_id)
             if include_creation_rules and service.request.chapter_id
@@ -284,6 +285,7 @@ async def get_creation_context(ctx: RunContext[CreationAgentDeps], chapter_offse
             ctx.deps.creation_rules_seen[service.request.chapter_id] = deepcopy(prospective['constraints_for_new_objects'])
         context = dict(ctx.deps.context)
         context.pop('selected_objects', None)
+        context.pop('focused_objects', None)
         context.pop('creation_contexts', None)
         if include_project:
             from models.novel import Novel
@@ -298,7 +300,14 @@ async def get_creation_context(ctx: RunContext[CreationAgentDeps], chapter_offse
             obj = await service.creative_target(ref.kind, ref.id)
             from services.creation_agent.object_state import object_label
             selected.append({**ref.model_dump(), 'name': await object_label(obj)})
-        return {'context': context, 'selected_targets': selected, 'targets': targets,
+        focused = []
+        for ref in getattr(service.request, 'focus_targets', ()):
+            obj = await service.creative_target(ref.kind, ref.id)
+            from services.creation_agent.object_state import object_label
+            focused.append({**ref.model_dump(), 'name': await object_label(obj)})
+        return {'context': context, 'selected_targets': selected,
+                **({'focused_targets': focused} if focused else {}),
+                'targets': targets,
                 'write_scope': service.request.write_scope,
                 'catalog': await service.catalog.search(CreationObjectQuery()) if include_catalog and service.request.chapter_id else None,
                 'recent_changes': await service.recent_changes(ctx.deps.source_message, changes_page) if include_changes or changes_page > 1 else None,
@@ -494,17 +503,18 @@ async def read_creation_history(ctx: RunContext[CreationAgentDeps], query: Annot
 
 @creation_agent.tool(sequential=True)
 async def revise_creation_object(ctx: RunContext[CreationAgentDeps], target: AgentTarget,
-                                 instructions: Annotated[str, Field(min_length=1, max_length=4000)]) -> dict:
-    """修改单个分镜提示词（包括局部调整）或重写设定。只传对象与要求；服务端读取完整内容、生成并保存，无需先读取分镜。"""
+                                 instructions: Annotated[str, Field(min_length=1, max_length=4000)],
+                                 skill_id: int | None = None) -> dict:
+    """修改单个分镜提示词（包括局部调整或指定 skill_id 按特定分镜技能改写）或重写设定。只传对象与要求；服务端读取完整内容、生成并保存，无需先读取分镜。"""
     from services.creation_agent.skill_execution import current_execution
     from services.creation_agent.object_drafts import revise_object
     execution = current_execution.get()
     if execution is None:
         raise ModelRetry(localized_message('此历史任务没有技能快照'))
     try:
-        return change_receipt(await revise_object(crud_service(ctx), execution, target, instructions, ctx.tool_call_id or ''))
+        return change_receipt(await revise_object(crud_service(ctx), execution, target, instructions, ctx.tool_call_id or '', skill_id=skill_id))
     except ValueError as error:
-        if target.kind == 'scene':
+        if target.kind == 'scene' and skill_id is None:
             raise RuntimeError('分镜提示词修改失败：' + str(error)) from error
         raise ModelRetry(str(error)) from None
 

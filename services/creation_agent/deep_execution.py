@@ -50,8 +50,15 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
         settings=model_settings)
     path = Path(settings.CREATION_AGENT_CHECKPOINT_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    scope = {'write_scope': request.write_scope, 'chapter_id': request.chapter_id,
-             'selected_targets': [target.model_dump() for target in request.targets]}
+    ws_ctx = getattr(request, 'workspace_context', None)
+    ws_phase = ws_ctx.get('phase') if isinstance(ws_ctx, dict) else getattr(ws_ctx, 'phase', None)
+    scope = {
+        'write_scope': request.write_scope,
+        'chapter_id': request.chapter_id,
+        'selected_targets': [target.model_dump() for target in request.targets],
+        **({'focused_targets': [target.model_dump() for target in request.focus_targets]} if getattr(request, 'focus_targets', None) else {}),
+        **({'workspace_phase': ws_phase} if ws_phase else {}),
+    }
     turn_ids = await AgentMessage.filter(conversation_id=conversation.id, role='user', id__lt=assistant.id).exclude(task_id=assistant.task_id).order_by('-id').limit(deps.limits.history_runs).values_list('task_id', flat=True)
     recent = await AgentMessage.filter(conversation_id=conversation.id, role='assistant', task_id__in=turn_ids).order_by('-id').select_related('task')
     lifecycle = [{'run_id': str(item.task_id), 'status': TaskStatusEnum(item.task.status).name}
