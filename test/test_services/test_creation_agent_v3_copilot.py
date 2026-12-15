@@ -465,14 +465,18 @@ async def test_list_available_skills_and_revise_creation_object_with_skill_id(mo
     assert task.status == 3, task.error_message
 
     summary_payload = json.loads(observed_tool_payloads[0]) if isinstance(observed_tool_payloads[0], str) else observed_tool_payloads[0]
-    skill_ids = [item['id'] for item in summary_payload['skills']['storyboard']['items']]
-    assert -1 in skill_ids and 0 in skill_ids and custom['id'] in skill_ids
-    assert foreign['id'] not in skill_ids
+    items_by_id = {item['id']: item for item in summary_payload['skills']['storyboard']['items']}
+    assert -1 in items_by_id and 0 in items_by_id and custom['id'] in items_by_id
+    assert items_by_id[-1]['entry_path'] == '/skills/novelvids-storyboard-v15/SKILL.md'
+    assert items_by_id[0]['entry_path'] == '/skills/novelvids-storyboard/SKILL.md'
+    assert items_by_id[custom['id']]['entry_path'] == f"/user_skills/skill-{custom['id']}/SKILL.md"
+    assert foreign['id'] not in items_by_id
     assert summary_payload['current_video_model']['name'] == 'HappyWan 2.6'
     assert summary_payload['current_video_model']['optimizer_skill'] == 'happywan-pe'
 
     detail_payload = json.loads(observed_tool_payloads[1]) if isinstance(observed_tool_payloads[1], str) else observed_tool_payloads[1]
     assert '局部遮挡物' in detail_payload['skill']['instructions']
+    assert detail_payload['skill']['entry_path'] == f"/user_skills/skill-{custom['id']}/SKILL.md"
 
     # Verify strict call received the custom skill instructions
     assert len(strict_calls) == 1
@@ -840,3 +844,70 @@ async def test_compacted_apply_creation_changes_schema_and_legacy_structured_vis
         current_execution.reset(token)
     await scene.refresh_from_db()
     assert '柔和的暖黄色灯光' in scene.prompt
+
+
+@pytest.mark.asyncio
+async def test_wrong_read_file_path_does_not_consume_repair_allowance_before_write_validation_error(monkeypatch, tmp_path):
+    from models.agent_operation import AgentOperation
+    from models.config import GeneralConfig
+
+    await GeneralConfig.update_or_create(id=1, defaults={'prompt_language': 'zh'})
+    conversation, request, _ = await session_fixture(runtime='deepagents')
+    monkeypatch.setattr(settings, 'CREATION_AGENT_CHECKPOINT_PATH', str(tmp_path / 'repair_isolation.db'))
+    scene = await Scene.get(chapter_id=request.chapter_id)
+    scene.duration = 6
+    scene.prompt = '空站台远景。'
+    await scene.save()
+
+    step = 0
+
+    async def respond(messages, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            # 1) Misspelled skill path -> plain error, MUST NOT claim repair
+            yield {0: DeltaToolCall(name='read_file', tool_call_id='bad-path', json_args=json.dumps({
+                'file_path': '/skills/novelvids-screenboard/SKILL.md',
+            }))}
+        elif step == 2:
+            # 2) Read real mounted 1.5 entry_path
+            yield {0: DeltaToolCall(name='read_file', tool_call_id='good-v15-path', json_args=json.dumps({
+                'file_path': '/skills/novelvids-storyboard-v15/SKILL.md',
+            }))}
+        elif step == 3:
+            from pydantic_ai.messages import ToolReturnPart
+            returns = [str(p.content) for m in messages for p in m.parts if isinstance(p, ToolReturnPart)]
+            assert any('not found' in r.lower() for r in returns)
+            assert any('novelvids-storyboard-v15' in r for r in returns)
+            # 3) Hit one write parameter validation error (timeline 9s > scene duration 6s) -> consumes the 1 repair allowance
+            yield {0: DeltaToolCall(name='apply_creation_changes', tool_call_id='bad-write', json_args=json.dumps({
+                'operations': [{'operation': 'update_scene', 'scene_id': scene.id, 'fields': {'prompt': '0s-9s: 暖黄灯光洒在空站台。'}}],
+            }))}
+        elif step == 4:
+            # 4) Repair write succeeds cleanly because step 1 did not waste the repair allowance
+            yield {0: DeltaToolCall(name='apply_creation_changes', tool_call_id='fixed-write', json_args=json.dumps({
+                'operations': [{'operation': 'update_scene', 'scene_id': scene.id, 'fields': {'prompt': '0s-6s: 暖黄灯光洒在空站台。'}}],
+            }))}
+        else:
+            yield '已完成暖黄灯光调整。'
+
+    monkeypatch.setattr('services.creation_agent.handler.configured_model', lambda *a, **kw: FunctionModel(stream_function=respond))
+    req = request.model_copy(update={
+        'request_id': uuid4(),
+        'targets': [],
+        'focus_targets': [AgentTarget(kind='scene', id=scene.id)],
+        'workspace_context': WorkspaceContext(phase='storyboard'),
+        'write_scope': 'chapter',
+        'message': '把这一镜光线改成暖黄灯光',
+    })
+    task = await agent_sessions.submit(conversation, req, AuthContext())
+    executor = AiTaskExecutor()
+    executor.register(AiTaskTypeEnum.creation_agent, CreationAgentTaskHandler())
+    await executor.run(task)
+    await task.refresh_from_db()
+    assert task.status == 3, task.error_message
+    assert step == 5
+    assert (await Scene.get(id=scene.id)).prompt == '0s-6s: 暖黄灯光洒在空站台。'
+    repairs = await AgentOperation.filter(task_id=task.id, key='recovery:repair', state='completed')
+    assert len(repairs) == 1
+    assert repairs[0].result['issues'][0]['tool'] == 'apply_creation_changes'

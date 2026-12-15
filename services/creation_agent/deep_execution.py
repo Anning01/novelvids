@@ -40,6 +40,23 @@ def skill_files(snapshot):
     return files
 
 
+async def runtime_extra_skill_files(user_id: int) -> dict:
+    from models.user_skill import UserSkill
+    from prompts.skill_packages import builtin_package, legacy_package
+
+    extra = {}
+    v15_pkg = builtin_package('storyboard', folder_override='storyboard-presets/novelvids-storyboard-v15')
+    for file in v15_pkg.files:
+        if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
+            extra[f"/skills/novelvids-storyboard-v15/{file['path']}"] = create_file_data(file['content'])
+    for row in await UserSkill.filter(owner_id=user_id, is_active=True):
+        pkg_files = row.files or legacy_package(row.task, row.instructions, row.references, row.description).files
+        for file in pkg_files:
+            if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
+                extra[f"/user_skills/skill-{row.id}/{file['path']}"] = create_file_data(file['content'])
+    return extra
+
+
 async def stream_deep_agent(*, request, conversation, assistant, deps, recorded, execution, before_request, model_settings):
     await before_request()
     facts, manifest = await load_project_facts(novel_id=conversation.novel_id, chapter_id=request.chapter_id,
@@ -90,8 +107,9 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
             previous = await AgentMessage.filter(conversation_id=conversation.id, id__lt=assistant.id).exclude(task_id=assistant.task_id).order_by('id')
             history = [(HumanMessage if item.role == 'user' else AIMessage)(content=item.content)
                        for item in previous if item.content and not (item.run_input or {}).get('internal_production_step')]
+        extra_skills = await runtime_extra_skill_files(execution.params.get('user_id') or 0)
         inputs = {'messages': [*history, HumanMessage(content=user_request(request.message, scope))],
-                  'files': {**skill_files(execution.snapshot),
+                  'files': {**skill_files(execution.snapshot), **extra_skills,
                     **{f'/skills/{optimizer["skill"]}/{name}': create_file_data(content) for name, content in optimizer.get('files', {}).items()}, CATALOG_PATH: create_file_data(manifest)}}
         try:
             async for event in public_events(graph, inputs, thread_id=thread_id, run_id=str(assistant.task_id)):

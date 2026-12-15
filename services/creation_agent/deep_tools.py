@@ -78,6 +78,14 @@ async def revise_episode_script(ctx: RunContext, chapter_id: Annotated[int, Fiel
     return runtime.change_receipt(await ctx.deps.changes.revise_episode_script(chapter_id, content, name, ctx.tool_call_id))
 
 
+def _skill_entry_path(task: str, entry: dict) -> str:
+    if entry.get('builtin'):
+        if task == 'storyboard' and entry.get('id') == -1:
+            return '/skills/novelvids-storyboard-v15/SKILL.md'
+        return f'/skills/novelvids-{task}/SKILL.md'
+    return f"/user_skills/skill-{entry['id']}/SKILL.md"
+
+
 async def list_available_skills(
     ctx: RunContext,
     task: Literal['storyboard', 'screenplay', 'assets', 'story'] | None = None,
@@ -131,9 +139,12 @@ async def list_available_skills(
             raise ValueError(str(error.detail)) from None
         return {
             'skill': {
-                key: detail[key]
-                for key in ('id', 'task', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile', 'instructions', 'references')
-                if key in detail
+                **{
+                    key: detail[key]
+                    for key in ('id', 'task', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile', 'instructions', 'references')
+                    if key in detail
+                },
+                'entry_path': _skill_entry_path(target_task, detail),
             },
             'current_video_model': current_video_model,
         }
@@ -146,9 +157,12 @@ async def list_available_skills(
             'default_skill_id': listing['default_skill_id'],
             'items': [
                 {
-                    key: entry[key]
-                    for key in ('id', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile')
-                    if key in entry
+                    **{
+                        key: entry[key]
+                        for key in ('id', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile')
+                        if key in entry
+                    },
+                    'entry_path': _skill_entry_path(item_task, entry),
                 }
                 for entry in listing['items']
                 if entry.get('is_active', True)
