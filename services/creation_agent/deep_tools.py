@@ -1,6 +1,7 @@
 """Expose the existing validated business tools to Deep Agents without duplicating writers."""
 
 import asyncio
+from copy import deepcopy
 from typing import Annotated, Literal
 
 from langchain_core.tools import StructuredTool, ToolException
@@ -159,6 +160,52 @@ async def list_available_skills(
 list_available_skills.__doc__ = LIST_AVAILABLE_SKILLS_DESCRIPTION
 
 
+def _compact_tool_schema(schema: dict, *, is_batch: bool = False) -> dict:
+    """Trim redundant JSON Schema metadata and unused 2D map definitions from wire tool schemas."""
+    compacted = deepcopy(schema)
+    if is_batch:
+        drop_defs = {'BlockingMap', 'SceneLayout', 'PlanAsset', 'PlanCamera', 'PlanFeature', 'PlanPoint'}
+        for name in list(compacted.get('$defs', {})):
+            if name in drop_defs:
+                compacted['$defs'].pop(name, None)
+                continue
+            defn = compacted['$defs'][name]
+            props = defn.get('properties', {})
+            for unused in ('blocking_map', 'duration_split_part', 'source_scene_number', 'visible_asset_names'):
+                props.pop(unused, None)
+            if name == 'SoraScenePromptConfig':
+                for header_dup in ('prompt', 'sequence', 'description', 'duration'):
+                    props.pop(header_dup, None)
+                if 'required' in defn:
+                    defn['required'] = [req for req in defn['required'] if req in props]
+    noisy_keys = {'title', 'minLength', 'maxLength', 'minItems', 'maxItems', 'exclusiveMinimum', 'discriminator', 'pattern'}
+    if is_batch:
+        noisy_keys = noisy_keys | {'description'}
+
+    def simplify(node):
+        if isinstance(node, dict):
+            for key in noisy_keys:
+                node.pop(key, None)
+            if node.get('default') is None or node.get('default') == []:
+                node.pop('default', None)
+            any_of = node.get('anyOf')
+            if isinstance(any_of, list):
+                non_null = [item for item in any_of if item != {'type': 'null'}]
+                if len(non_null) == 1 and isinstance(non_null[0], dict):
+                    node.pop('anyOf')
+                    node.update(non_null[0])
+                elif len(non_null) < len(any_of):
+                    node['anyOf'] = non_null
+            for child in list(node.values()):
+                simplify(child)
+        elif isinstance(node, list):
+            for item in node:
+                simplify(item)
+
+    simplify(compacted)
+    return compacted
+
+
 async def business_tools(deps, model, before_request):
     names = (
         'get_creation_context', 'query_creation_objects', 'get_creation_prompt_rules',
@@ -211,11 +258,12 @@ async def business_tools(deps, model, before_request):
                     active = False
                     skill_event_sink.reset(token)
 
-        args_schema = (
+        raw_schema = (
             original.tool_def.parameters_json_schema
             if definition.name == 'apply_creation_changes'
             else definition.parameters_json_schema
         )
+        args_schema = _compact_tool_schema(raw_schema, is_batch=definition.name == 'apply_creation_changes')
         return StructuredTool(name=definition.name, description=definition.description or definition.name,
             coroutine=invoke, args_schema=args_schema, handle_tool_error=True)
 

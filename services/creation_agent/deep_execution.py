@@ -65,7 +65,13 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
     lifecycle = [{'run_id': str(item.task_id), 'status': TaskStatusEnum(item.task.status).name}
                  for item in recent if not (item.run_input or {}).get('internal_production_step')]
     optimizer = execution.params.get('video_optimizer', {})
-    context = {**deps.context, 'video_optimizer': {key: value for key, value in optimizer.items() if key != 'files'}, 'project_facts': facts,
+    base_context = dict(deps.context)
+    if base_context.get('focused_objects'):
+        base_context['focused_objects'] = [
+            {k: v for k, v in item.items() if k not in {'entities', 'references'}}
+            for item in base_context['focused_objects']
+        ]
+    context = {**base_context, 'video_optimizer': {key: value for key, value in optimizer.items() if key != 'files'}, 'project_facts': facts,
         'current_turn': {'run_id': str(assistant.task_id), 'user_request': request.message, 'authorized_scope': scope},
         'recent_run_states': lifecycle}
     async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:

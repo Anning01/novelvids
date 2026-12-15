@@ -773,3 +773,70 @@ async def test_storyboard_and_video_proposal_parameters_require_confirmation_san
             )
     finally:
         current_execution.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_compacted_apply_creation_changes_schema_and_legacy_structured_visual_edit():
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+
+    conversation, request, _ = await session_fixture(runtime='deepagents')
+    req = request.model_copy(update={'targets': [], 'write_scope': 'chapter'})
+    task = await agent_sessions.submit(conversation, req, AuthContext())
+    task.status = 2
+    await task.save(update_fields=['status'])
+    changes = CreationChanges(novel_id=conversation.novel_id, task_id=task.id, request=req, max_batch_size=8)
+    legacy = PromptEditService(novel_id=conversation.novel_id, task_id=task.id, allowed_targets=set(), max_batch_size=8)
+    deps = CreationAgentDeps(service=legacy, changes=changes, context={})
+
+    async def noop():
+        return None
+
+    tools = await business_tools(deps, FunctionModel(stream_function=lambda m, i: iter(())), noop)
+    batch_tool = next(t for t in tools if t.name == 'apply_creation_changes')
+    oai_json = json.dumps(convert_to_openai_tool(batch_tool), ensure_ascii=False)
+    assert len(oai_json) < 10000
+    assert 'BlockingMap' not in oai_json
+
+    # Pre-agent-skills-v1 structured scene can update fields.visual under SkillExecution without reformatting untouched legacy narration/dialogue
+    from unittest.mock import AsyncMock
+    from prompts.storyboard import format_storyboard_prompt
+    from services.creation_agent.skill_execution import SkillExecution, current_execution, prepare_workflow
+    from test.test_services.test_storyboard_prompts import _shot
+    shot_cfg = _shot(1, '空站台远景。').model_copy(update={
+        'duration': '4s',
+        'description': '第一镜',
+        'spatial_relationships': '站台空旷。',
+        'visual_prose': '空站台远景。',
+        'actions': ['0s-4s: 雨水落下。'],
+        'narration': ['远处传来列车的声音。'],
+        'dialogue': [],
+    })
+    scene = await Scene.get(chapter_id=request.chapter_id)
+    await scene.fetch_related('chapter__novel')
+    strategy = scene.chapter.novel.storyboard_strategy
+    from services.storyboard.strategies import storyboard_strategy_factory
+    resolved_strategy = storyboard_strategy_factory.resolve(strategy)
+    scene.duration = 4
+    scene.description = '第一镜'
+    scene.prompt = format_storyboard_prompt(shot_cfg, 'zh', entities=[], strategy=resolved_strategy)
+    scene.prompt_params = {**shot_cfg.model_dump(exclude={'sequence', 'description', 'duration'}), 'prompt_language': 'zh'}
+    await scene.save()
+
+    workflow = await prepare_workflow({'novel_id': conversation.novel_id, 'prompt_language': 'zh'})
+    token = current_execution.set(SkillExecution({**workflow, 'task_id': str(task.id)}, None, AsyncMock()))
+    try:
+        await changes.read([AgentTarget(kind='scene', id=scene.id)])
+        await changes.apply(
+            CreationChangeSet.model_validate({
+                'operations': [{
+                    'operation': 'update_scene',
+                    'scene_id': scene.id,
+                    'fields': {'visual': {'lighting_and_atmosphere': '柔和的暖黄色灯光'}},
+                }],
+            }),
+            tool_call_id='legacy-visual-tweak',
+        )
+    finally:
+        current_execution.reset(token)
+    await scene.refresh_from_db()
+    assert '柔和的暖黄色灯光' in scene.prompt

@@ -211,7 +211,8 @@ class CreationOperations:
                     raise ValueError(localized_message('当前为手工文本或引用已变化，请提交完整 prompt 保留当前画面'))
         else:
             candidate = None
-        if execution and candidate and prompt is None and "storyboard_contract" in execution.snapshot.contents:
+        use_skill_contract = previous is None or legacy_params.get('rendering_version') == 'agent-skills-v1'
+        if use_skill_contract and execution and candidate and prompt is None and "storyboard_contract" in execution.snapshot.contents:
             from schemas.agent_workflow import StructuredSkillStoryboard
             from services.storyboard.validation import prepare_skill_storyboard
             import json
@@ -229,7 +230,7 @@ class CreationOperations:
                     'prompt_language': language, 'rendering_version': 'agent-skills-v1',
                     'prompt_contract_version': json.loads(execution.snapshot.read('storyboard_contract'))['version']}})
             return
-        if execution and candidate:
+        if use_skill_contract and execution and candidate:
             rendered = prompt or candidate.prompt
             if not rendered:
                 raise ValueError(localized_message('技能分镜必须提供完整 prompt，结构字段不能替代实际生成提示词'))
