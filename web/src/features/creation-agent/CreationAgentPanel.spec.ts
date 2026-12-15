@@ -694,7 +694,7 @@ it('orders receipt-only progress before history has loaded its child messages', 
   wrapper.unmount()
 })
 
-it('gives proposal parameters priority over videoDefaults and forwards storyboard_options intact', async () => {
+it('gives proposal parameters priority over videoDefaults on same model and never mixes defaults into a different model', async () => {
   const pinia = createPinia()
   const references = [{ type: 'image' as const, url: '/media/reference.png' }]
   const wrapper = mount(CreationAgentPanel, {
@@ -730,7 +730,8 @@ it('gives proposal parameters priority over videoDefaults and forwards storyboar
       message: '确认执行所列生成任务',
       labels: [
         { operation: 'storyboard', target_label: '第1章 · 分镜解析 1.5 · ≤10s' },
-        { operation: 'video', target_label: '第1镜 · HappyWan · 2K' },
+        { operation: 'video', target_label: '第1镜 · 默认模型 · 2K' },
+        { operation: 'video', target_label: '第2镜 · HappyWan · 1080p' },
       ],
       intents: [
         {
@@ -743,9 +744,15 @@ it('gives proposal parameters priority over videoDefaults and forwards storyboar
         {
           operation: 'video',
           target_id: 9,
-          request_id: 'intent-vid',
-          media_model_config_id: 33,
+          request_id: 'intent-vid-same',
           video_options: { resolution: '2K' },
+        },
+        {
+          operation: 'video',
+          target_id: 10,
+          request_id: 'intent-vid-other-model',
+          media_model_config_id: 33,
+          video_options: { resolution: '1080p' },
         },
       ],
       chapter_id: 3,
@@ -768,8 +775,8 @@ it('gives proposal parameters priority over videoDefaults and forwards storyboar
       {
         operation: 'video',
         target_id: 9,
-        request_id: 'intent-vid',
-        media_model_config_id: 33,
+        request_id: 'intent-vid-same',
+        media_model_config_id: 22,
         video_options: expect.objectContaining({
           resolution: '2K',
           aspect_ratio: '9:16',
@@ -778,6 +785,13 @@ it('gives proposal parameters priority over videoDefaults and forwards storyboar
           return_last_frame: true,
           reference_media: references,
         }),
+      },
+      {
+        operation: 'video',
+        target_id: 10,
+        request_id: 'intent-vid-other-model',
+        media_model_config_id: 33,
+        video_options: { resolution: '1080p' },
       },
     ],
   }))

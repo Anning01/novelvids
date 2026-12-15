@@ -1,7 +1,10 @@
 """Free text proposes production; only exact commands or UI actions grant execution."""
 
+import logging
 import re
 from uuid import UUID, uuid5
+
+logger = logging.getLogger(__name__)
 
 from schemas.agent_workflow import (
     ProductionAuthorization,
@@ -329,8 +332,12 @@ async def _production_proposal_detail(message, task):
                             task.request_params.get("user_id") or 0, "storyboard", sb.skill_id
                         )
                         label += " · " + detail["name"]
-                    except Exception:
-                        pass
+                    except Exception as error:
+                        logger.warning(
+                            "Failed to load storyboard skill %s for proposal label: %s",
+                            sb.skill_id,
+                            type(error).__name__,
+                        )
                 if sb.shot_duration_max is not None:
                     label += f" · ≤{sb.shot_duration_max}s"
                 if sb.video_model_config_id is not None:

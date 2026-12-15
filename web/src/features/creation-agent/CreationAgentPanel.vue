@@ -258,7 +258,8 @@ async function confirmProduction(pending: import('./types').PendingProduction) {
     return
   }
   const productionIntents = pending.intents.map(intent => {
-    if (intent.operation !== 'video' || !props.videoDefaults) return intent
+    if (intent.operation !== 'video' || !props.videoDefaults ||
+      (intent.media_model_config_id && intent.media_model_config_id !== props.videoDefaults.model_config_id)) return intent
     const { model_config_id, ...options } = props.videoDefaults
     const overrides = Object.fromEntries(Object.entries(intent.video_options ?? {}).filter(([key, value]) =>
       value != null && !(key === 'reference_media' && Array.isArray(value) && !value.length)))
