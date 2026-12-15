@@ -798,11 +798,13 @@ it('gives proposal parameters priority over videoDefaults on same model and neve
   wrapper.unmount()
 })
 
-it.each(['light', 'dark'])('renders compact TaskSkillPicker capsule above composer and persists skill selection (%s)', async theme => {
+it.each(['light', 'dark'])('renders compact default skill capsule across loading, success, error, disabled and bilingual states (%s)', async theme => {
   document.documentElement.dataset.appTheme = theme
   const host = document.createElement('div')
   host.dataset.appTheme = theme
   document.body.append(host)
+  let resolveList!: (val: Awaited<ReturnType<typeof skillsApi.list>>) => void
+  vi.mocked(skillsApi.list).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve }))
   const pinia = createPinia()
   const wrapper = mount(CreationAgentPanel, {
     attachTo: host,
@@ -812,18 +814,63 @@ it.each(['light', 'dark'])('renders compact TaskSkillPicker capsule above compos
   try {
     await flushPromises()
     const capsule = wrapper.get('.creation-agent-panel__skill-capsule .task-skill-picker.is-capsule')
-    expect(capsule.text()).toContain('分镜生成技能')
+    expect(capsule.text()).toContain('默认分镜技能')
     expect(capsule.text()).not.toContain('复制并编辑')
-    const trigger = capsule.get('button[aria-label="分镜生成技能"]')
+    // 1. Loading state: trigger disabled & shows loading placeholder
+    const trigger = capsule.get('button[aria-label="默认分镜技能"]')
+    expect(trigger.attributes('disabled')).toBeDefined()
+    expect(trigger.text()).toContain('正在读取技能…')
+
+    resolveList({
+      code: 0,
+      message: '',
+      data: {
+        default_skill_id: -1,
+        items: [
+          { id: -1, task: 'storyboard', name: '分镜解析 1.5', description: '', instructions: '', references: [], builtin: true, is_active: true },
+          { id: 0, task: 'storyboard', name: '分镜解析 1.0', description: '', instructions: '', references: [], builtin: true, is_active: true },
+        ],
+      },
+    })
+    await flushPromises()
+    expect(trigger.attributes('disabled')).toBeUndefined()
     expect(trigger.text()).toContain('分镜解析 1.5')
+
+    // 2. Success switch: shows light hint "已设为默认，分镜页生成也将使用该技能"
     await trigger.trigger('keydown', { key: 'ArrowDown' })
-    const menu = document.querySelector('[role="listbox"][aria-label="分镜生成技能"]')!
+    const menu = document.querySelector('[role="listbox"][aria-label="默认分镜技能"]')!
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options).toHaveLength(2)
     options[1]!.click()
     await flushPromises()
     expect(skillsApi.setDefault).toHaveBeenCalledWith('storyboard', 0)
+    expect(capsule.get('[role="status"]').text()).toBe('已设为默认，分镜页生成也将使用该技能')
+
+    // 3. Failure switch: displays alert error and rolls back selection
+    vi.mocked(skillsApi.setDefault).mockRejectedValueOnce(new Error('服务繁忙，请稍后重试'))
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    const retryMenu = document.querySelector('[role="listbox"][aria-label="默认分镜技能"]')!
+    const retryOptions = [...retryMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    retryOptions[0]!.click()
+    await flushPromises()
+    expect(capsule.get('[role="alert"]').text()).toContain('服务繁忙，请稍后重试')
+    expect(trigger.text()).toContain('分镜解析 1.0')
+
+    // 4. Disabled state (suspended) & phase labels + English locale
+    await wrapper.setProps({ suspended: true })
+    expect(trigger.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ suspended: false, phase: 'script' })
+    await flushPromises()
+    expect(capsule.text()).toContain('默认剧本技能')
+    await wrapper.setProps({ phase: 'settings' })
+    await flushPromises()
+    expect(capsule.text()).toContain('默认资产技能')
+    applySavedLocale('en')
+    await wrapper.setProps({ phase: 'storyboard' })
+    await flushPromises()
+    expect(capsule.text()).toContain('Default Storyboard Skill')
   } finally {
+    applySavedLocale('zh')
     wrapper.unmount()
     host.remove()
   }

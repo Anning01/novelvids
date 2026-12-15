@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import SkillEditorDialog from './SkillEditorDialog.vue'
 import { tr } from '@/i18n'
+import { notice } from '@/shared/notice'
 import AppButton from '@/components/AppButton.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import { skillsApi, type CreativeSkill, type TextTask } from './skillsApi'
@@ -18,7 +19,16 @@ const defaultId = ref(0)
 const editor = ref(false)
 const copyEditor = ref(false)
 const selected = computed(() => skills.value.find(skill => skill.id === props.modelValue))
-const title = computed(() => tr({ story: '故事分析技能', screenplay: '剧本改编技能', assets: '资产提取技能', storyboard: '分镜生成技能' }[props.task]))
+const title = computed(() => tr(props.capsule
+  ? { story: '默认故事技能', screenplay: '默认剧本技能', assets: '默认资产技能', storyboard: '默认分镜技能' }[props.task]
+  : { story: '故事分析技能', screenplay: '剧本改编技能', assets: '资产提取技能', storyboard: '分镜生成技能' }[props.task]))
+const capsuleSavedHint = computed(() => tr({
+  storyboard: '已设为默认，分镜页生成也将使用该技能',
+  screenplay: '已设为默认，剧本页生成也将使用该技能',
+  assets: '已设为默认，资产页提取也将使用该技能',
+  story: '已设为默认，故事分析也将使用该技能',
+}[props.task]))
+let statusTimer: ReturnType<typeof setTimeout> | undefined
 const builtinCount = computed(() => skills.value.filter(skill => skill.builtin).length)
 const options = computed(() => loading.value
   ? [{ value: '', label: tr('正在读取技能…') }]
@@ -39,20 +49,35 @@ async function load() {
   finally { loading.value = false }
 }
 onMounted(load)
-watch(() => props.task, () => { void load() })
-onBeforeUnmount(() => emit('editing-change', false))
+watch(() => props.task, () => {
+  status.value = ''
+  clearTimeout(statusTimer)
+  void load()
+})
+onBeforeUnmount(() => {
+  clearTimeout(statusTimer)
+  emit('editing-change', false)
+})
 
 async function onSelect(rawValue: string) {
   const nextId = Number(rawValue)
+  const previousDefault = defaultId.value
   emit('update:modelValue', nextId)
-  if (props.capsule && nextId !== defaultId.value && !saving.value) {
+  if (props.capsule && nextId !== previousDefault && !saving.value) {
     saving.value = true
     error.value = ''
+    status.value = ''
+    clearTimeout(statusTimer)
     try {
       await skillsApi.setDefault(props.task, nextId)
       defaultId.value = nextId
+      const hint = capsuleSavedHint.value
+      status.value = hint
+      notice.success(hint)
+      statusTimer = setTimeout(() => { status.value = '' }, 3500)
     } catch (caught) {
-      error.value = (caught as Error).message
+      emit('update:modelValue', previousDefault)
+      error.value = (caught as Error).message || tr('切换默认技能失败')
     } finally {
       saving.value = false
     }
@@ -90,7 +115,7 @@ async function setDefault() {
 </script>
 
 <template>
-  <div class="task-skill-picker" :class="{ 'is-capsule': capsule }">
+  <div class="task-skill-picker" :class="{ 'is-capsule': capsule, 'is-busy': loading || saving, 'is-disabled': disabled, 'is-error': Boolean(error && !editor) }">
     <div class="skill-controls">
       <span :id="`${id}-label`" class="skill-label">{{ title }}</span>
       <AppSelect :model-value="modelValue === undefined ? '' : String(modelValue)" :options="options" :ariaLabel="title" density="compact"
@@ -109,8 +134,8 @@ async function setDefault() {
       </template>
     </div>
     <SkillEditorDialog v-if="editor && !capsule" :task="task" :source="selected" :copy="copyEditor" :disabled="disabled" @close="finishClose" @saved="saved" />
-    <p v-if="error && !editor" class="skill-error" role="alert">{{ error }} <AppButton type="button" variant="ghost" size="sm" :disabled="loading" @click="load">{{ tr('重试') }}</AppButton></p>
-    <p v-if="status && !capsule" role="status">{{ status }}</p>
+    <p v-if="error && !editor" class="skill-error" role="alert"><span>{{ error }}</span> <AppButton type="button" variant="ghost" size="xs" :disabled="loading" @click="load">{{ tr('重试') }}</AppButton></p>
+    <p v-if="status" class="skill-status" role="status">{{ status }}</p>
   </div>
 </template>
 
@@ -119,9 +144,14 @@ async function setDefault() {
 .skill-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .skill-label { font-size: 11px; color: var(--app-text-secondary); white-space: nowrap; }
 .skill-controls > .app-select { min-inline-size: 0; max-inline-size: min(22rem, 100%); }
-.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 6px; padding: 2px 6px; border-radius: 8px; background: var(--app-surface-muted); border: 1px solid var(--app-border); width: fit-content; max-width: 100%; }
+.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 6px; padding: 2px 6px; border-radius: 8px; background: var(--app-surface-muted); border: 1px solid var(--app-border); width: fit-content; max-width: 100%; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
+.task-skill-picker.is-capsule:not(.is-disabled):not(.is-busy) .skill-controls:hover { border-color: var(--app-border-strong); background: var(--app-surface-hover); }
+.task-skill-picker.is-capsule .skill-controls:focus-within { border-color: var(--app-accent); }
+.task-skill-picker.is-capsule.is-error .skill-controls { border-color: color-mix(in srgb, var(--creation-danger, #b33645) 55%, var(--app-border)); }
+.task-skill-picker.is-capsule.is-disabled .skill-controls { opacity: .72; }
 .task-skill-picker.is-capsule .skill-controls > .app-select { max-inline-size: 13.5rem; }
-.task-skill-picker.is-capsule .skill-error { margin: 4px 0 0; font-size: 11px; }
-.skill-error { color: var(--app-danger, #b33645); }
+.task-skill-picker.is-capsule .skill-error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 2px 0; font-size: 11px; line-height: 1.4; }
+.task-skill-picker.is-capsule .skill-status { margin: 3px 2px 0; font-size: 11px; line-height: 1.4; color: var(--app-accent); }
+.skill-error { color: var(--creation-danger, #b33645); }
 @media (pointer: coarse) { .task-skill-picker:not(.is-capsule) .skill-controls :deep(button) { min-height: 48px; font-size: 1rem; } }
 </style>

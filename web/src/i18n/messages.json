@@ -6356,6 +6356,15 @@
     "查看创作技能": "Inspecting creative skills",
     "正在查看创作技能": "Checking available creative skills",
     "当前页面焦点": "Current page focus",
-    "当前焦点": "Current focus"
+    "当前焦点": "Current focus",
+    "默认分镜技能": "Default Storyboard Skill",
+    "默认剧本技能": "Default Screenplay Skill",
+    "默认资产技能": "Default Asset Skill",
+    "默认故事技能": "Default Story Skill",
+    "已设为默认，分镜页生成也将使用该技能": "Set as default. Storyboard page generation will also use this skill.",
+    "已设为默认，剧本页生成也将使用该技能": "Set as default. Screenplay page generation will also use this skill.",
+    "已设为默认，资产页提取也将使用该技能": "Set as default. Asset page extraction will also use this skill.",
+    "已设为默认，故事分析也将使用该技能": "Set as default. Story analysis will also use this skill.",
+    "切换默认技能失败": "Failed to switch default skill"
   }
 }
