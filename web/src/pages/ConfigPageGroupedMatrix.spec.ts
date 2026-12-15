@@ -1,0 +1,484 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import AppButton from '@/components/AppButton.vue'
+import AppSelect from '@/components/AppSelect.vue'
+import ConfigPage from './ConfigPage.vue'
+import { api } from '@/api'
+import { useAuthStore } from '@/features/auth/authStore'
+import { formatGroupRateBadge, toGroupedSelectOption } from '@/shared/groupedModelOptions'
+import { notice } from '@/shared/notice'
+import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
+
+vi.mock('@/shared/notice', () => ({ notice: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+
+describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.restoreAllMocks()
+  })
+
+  it('renders 2-pane channel group sidebar, multi-line group banner, whole-group toggle, search, and default star pinning', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 4, label: '视频生成' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+
+    const items = [
+      {
+        id: 101,
+        name: '即梦 SD 2.5 视频',
+        model: 'jm8-sd-2.5',
+        scope: 'studio_platform',
+        task_type: 4,
+        task_types: [4],
+        api_protocol: 'novelvids',
+        is_active: true,
+        is_default: true,
+        concurrency: 3,
+        group_id: 29,
+        group_key: 'grp-29',
+        group_name: '即梦 JM SD 2.5 / Flash 视频 · 按秒（官方1.8折）',
+        group_multiplier: 0.18,
+        group_description: '【按秒计费 · 官方约1.8折】\n• 720p ¥0.25/秒\n• 1080p ¥0.70/秒',
+        pricing: { type: 'video', currency: 'CNY', billing_unit: 'second', prices: { '720p': 0.25, '1080p': 0.7 } },
+      },
+      {
+        id: 102,
+        name: 'HappyWan 万相 2.6',
+        model: 'happywan-2.6-i2v',
+        scope: 'studio_platform',
+        task_type: 4,
+        task_types: [4],
+        api_protocol: 'novelvids',
+        is_active: true,
+        is_default: false,
+        concurrency: 3,
+        group_id: 30,
+        group_key: 'grp-30',
+        group_name: 'HappyWan 万相视频 · 按秒（官方3折）',
+        group_multiplier: 0.3,
+        group_description: '【按秒计费 · 官方约3折】\n• 720p ¥0.20/秒',
+        pricing: { type: 'video', currency: 'CNY', billing_unit: 'second', prices: { '720p': 0.2 } },
+      },
+    ]
+    vi.spyOn(api, 'configs').mockResolvedValue({ data: { items } } as never)
+    const setDefaultSpy = vi.spyOn(api, 'setDefaultConfig').mockResolvedValue({ data: { ...items[1], is_default: true } } as never)
+    const toggleGroupSpy = vi.spyOn(api, 'toggleConfigGroup').mockResolvedValue({ data: { group_key: 'grp-29', updated: 1, is_active: false } } as never)
+    const syncSpy = vi.spyOn(api, 'syncStudioPlatform')
+
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: ConfigPage }] })
+    const wrapper = mount(ConfigPage, { global: { plugins: [pinia, router], components: { AppButton } } })
+    await flushPromises()
+
+    // Should NOT auto-fire blocking sync when synced models already exist
+    expect(syncSpy).not.toHaveBeenCalled()
+
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await flushPromises()
+
+    // 2-pane sidebar shows 2 channel groups
+    expect(wrapper.find('.group-sidebar').exists()).toBe(true)
+    expect(wrapper.findAll('.group-nav-item')).toHaveLength(3) // 全部 + 2 groups
+    expect(wrapper.findAll('.model-config-card')).toHaveLength(2)
+    expect(wrapper.text()).toContain('720p ¥0.25/秒')
+
+    // Pin HappyWan as default
+    await wrapper.get('[aria-label="设为默认 HappyWan 万相 2.6"]').trigger('click')
+    await flushPromises()
+    expect(setDefaultSpy).toHaveBeenCalledWith(102)
+    expect(wrapper.findAll('.model-config-card')[0]!.text()).toContain('HappyWan 万相 2.6')
+    expect(wrapper.findAll('.model-config-card')[0]!.text()).toContain('默认首选')
+
+    // Filter by group #29 and toggle whole group off
+    const grp29Btn = wrapper.findAll('.group-nav-item').find(btn => btn.text().includes('即梦 JM SD 2.5'))!
+    await grp29Btn.trigger('click')
+    expect(wrapper.find('.group-detail-banner').exists()).toBe(true)
+    expect(wrapper.get('.group-detail-banner__desc').text()).toContain('720p ¥0.25/秒')
+    expect(wrapper.findAll('.model-config-card')).toHaveLength(1)
+
+    const disableGroupBtn = wrapper.findAll('.group-detail-banner button').find(btn => btn.text().includes('停用整组'))!
+    await disableGroupBtn.trigger('click')
+    await flushPromises()
+    expect(toggleGroupSpy).toHaveBeenCalledWith('grp-29', false)
+
+    wrapper.unmount()
+  })
+
+  it('filters grouped AppSelect options by group pill and displays exact 0.075x / 0.33x multipliers', async () => {
+    expect(formatGroupRateBadge('ChatGPT 对话 · 原生特惠不降智', 0.075)).toBe('0.075x 倍率')
+    expect(formatGroupRateBadge('Gemini 4 Ultra 对话 · 正价高稳', 1.125)).toBe('1.125x 倍率')
+    expect(formatGroupRateBadge('即梦 JM SD 2.5 / Flash 视频 · 按秒（官方1.8折）', 0.18)).toBe('0.18x 倍率')
+
+    const options = [
+      toGroupedSelectOption({
+        id: 1,
+        name: 'gpt-6.1-sol',
+        model: 'gpt-6.1-sol',
+        group_key: 'grp-4',
+        group_name: 'ChatGPT 对话 · 原生特惠不降智',
+        group_multiplier: 0.075,
+        is_default: true,
+        pricing: { type: 'text', input_price_per_1m: 0.15, output_price_per_1m: 0.75 },
+      }),
+      toGroupedSelectOption({
+        id: 2,
+        name: 'gpt-6.1-sol',
+        model: 'gpt-6.1-sol',
+        group_key: 'grp-15',
+        group_name: 'ChatGPT 对话 · 官方直转高稳',
+        group_multiplier: 0.33,
+        pricing: { type: 'text', input_price_per_1m: 0.66, output_price_per_1m: 3.3 },
+      }),
+    ]
+    const wrapper = mount(AppSelect, {
+      attachTo: document.body,
+      props: { modelValue: '1', options, ariaLabel: '助手模型', searchable: true },
+      global: { components: { AppButton } },
+    })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    const menu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="助手模型"]')!
+    expect(menu.style.width).toBe('460px')
+    expect(wrapper.get('button').text()).toBe('gpt-6.1-sol')
+
+    const pills = document.querySelectorAll<HTMLButtonElement>('.app-select__group-pill')
+    expect(pills.length).toBe(3) // 全部 + 2 groups
+    expect(pills[1]!.textContent).toContain('0.075x')
+    expect(pills[1]!.textContent).not.toContain('0.75折')
+    expect(pills[2]!.textContent).toContain('0.33x')
+    pills[2]!.click()
+    await flushPromises()
+
+    const visible = document.querySelectorAll('[role="listbox"][aria-label="助手模型"] [role="option"]')
+    expect(visible).toHaveLength(1)
+    expect(visible[0]!.textContent).toContain('0.33x 倍率')
+    expect(visible[0]!.textContent).toContain('按Token')
+    expect(visible[0]!.textContent).toContain('ChatGPT 对话 · 官方直转高稳')
+    expect(visible[0]!.textContent).toContain('¥0.66')
+
+    wrapper.unmount()
+  })
+
+  it('renders Sub2API-style multi-tier pricing, official benchmark comparison, and discount sorting', async () => {
+    const options = [
+      toGroupedSelectOption({
+        id: 306,
+        name: 'Seedream 5.0 Pro 官方生图',
+        model: 'doubao-seedream-5-0-pro-260628',
+        group_key: 'grp-31',
+        group_name: 'Seedream 5.0 / 5.5 官方生图 · 按张（官方6折）',
+        group_multiplier: 0.6,
+        group_description: '• 5.0 Pro：1K / 1.5K ¥0.18/张 (官价¥0.30) ｜ 2K ¥0.36/张 (官价¥0.60)',
+        is_default: true,
+        pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.18, '1.5K': 0.18, '2K': 0.36 } },
+      }),
+      toGroupedSelectOption({
+        id: 269,
+        name: 'gpt-image-2.6',
+        model: 'gpt-image-2.6',
+        group_key: 'grp-23',
+        group_name: 'GPT Image 2 / 2.5 / 2.6 生图 · 按张（官方1折）',
+        group_multiplier: 0.1,
+        group_description: '• 现价：1K / 2K ¥0.024/张 (官价¥0.24) ｜ 4K ¥0.048/张 (官价¥0.48)\n• 特性：支持文生图与多图参考编辑，前9张参考图免费',
+        pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.024, '2K': 0.024, '4K': 0.048 } },
+      }),
+    ]
+    const wrapper = mount(AppSelect, {
+      attachTo: document.body,
+      props: { modelValue: '306', options, ariaLabel: '生成模型', searchable: true, menuWidth: 236 },
+      global: { components: { AppButton } },
+    })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    // Even when a caller passes a narrow trigger menuWidth (e.g. 236px on ShortDramaStoryboardPage), grouped menus stay at 460px
+    const genMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="生成模型"]')!
+    expect(genMenu.style.width).toBe('460px')
+
+    const initialRows = document.querySelectorAll('[role="listbox"][aria-label="生成模型"] [role="option"]')
+    expect(initialRows).toHaveLength(2)
+    // Raw internal slug should not clutter visible text
+    expect(initialRows[0]!.textContent).not.toContain('doubao-seedream-5-0-pro-260628')
+    expect(initialRows[0]!.textContent).toContain('官方6折')
+    expect(initialRows[0]!.textContent).toContain('按张计费')
+    expect(initialRows[0]!.textContent).toContain('1K/1.5K ¥0.18/张 (官价¥0.30) ｜ 2K ¥0.36/张 (官价¥0.60)')
+
+    expect(initialRows[1]!.textContent).toContain('官方1折')
+    expect(initialRows[1]!.textContent).toContain('1K/2K ¥0.024/张 (官价¥0.24) ｜ 4K ¥0.048/张 (官价¥0.48)')
+    expect(initialRows[1]!.textContent).toContain('前9张参考图免费')
+
+    // Click 折扣优先 -> gpt-image-2.6 (官方1折) moves above Seedream (官方6折)
+    const sortBtn = document.querySelector<HTMLButtonElement>('.app-select__sort-toggle')!
+    sortBtn.click()
+    await flushPromises()
+
+    const sortedRows = document.querySelectorAll('[role="listbox"][aria-label="生成模型"] [role="option"]')
+    expect(sortedRows[0]!.textContent).toContain('gpt-image-2.6')
+    expect(sortedRows[0]!.textContent).toContain('官方1折')
+    expect(sortedRows[1]!.textContent).toContain('Seedream 5.0 Pro 官方生图')
+
+    // Simulate horizontal overflow on .app-select__group-pills and verify left/right nav controls
+    const pillsTrack = document.querySelector<HTMLElement>('.app-select__group-pills')!
+    Object.defineProperty(pillsTrack, 'clientWidth', { configurable: true, value: 300 })
+    Object.defineProperty(pillsTrack, 'scrollWidth', { configurable: true, value: 640 })
+    pillsTrack.scrollLeft = 0
+    pillsTrack.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+
+    const prevBtn = document.querySelector<HTMLButtonElement>('.app-select__pills-nav--prev')!
+    const nextBtn = document.querySelector<HTMLButtonElement>('.app-select__pills-nav--next')!
+    expect(prevBtn).not.toBeNull()
+    expect(nextBtn).not.toBeNull()
+    expect(prevBtn.disabled).toBe(true)
+    expect(nextBtn.disabled).toBe(false)
+
+    nextBtn.click()
+    await flushPromises()
+    expect(pillsTrack.scrollLeft).toBeGreaterThan(0)
+    expect(prevBtn.disabled).toBe(false)
+
+    prevBtn.click()
+    await flushPromises()
+    expect(pillsTrack.scrollLeft).toBe(0)
+    expect(prevBtn.disabled).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('exposes one-click Cat API authorization ONLY to super-admins and hides platform controls from team admins', async () => {
+    const makeTestRouter = () => createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    })
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 4, label: '视频生成' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generalConfig').mockResolvedValue({ code: 0, message: '', data: { id: 1, prompt_language: 'zh', created_at: '', updated_at: '' } })
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { items: [], pagination: { total: 0, page: 1, page_size: 1000, pages: 1 } },
+    })
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { connected: false, key_management_url: 'http://127.0.0.1:8080/v1/cat/studio-entry?action=keys' },
+    })
+
+    // 1. Team admin (non-super-admin) cannot see ANY Cat API connection / one-click auth button
+    const teamPinia = createPinia()
+    setActivePinia(teamPinia)
+    const teamAuth = useAuthStore(teamPinia)
+    teamAuth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      activeTeamId: 1,
+      memberships: [{ team_id: 1, team_name: 'Team', role: 'admin' }],
+      user: { id: 2, username: 'team_admin', nickname: 'TeamAdmin', avatar_url: '', is_super_admin: false },
+    })
+    const teamWrapper = mount(ConfigPage, {
+      global: { plugins: [teamPinia, makeTestRouter()] },
+    })
+    await flushPromises()
+    expect(teamWrapper.find('[data-test="one-click-platform-auth"]').exists()).toBe(false)
+    expect(teamWrapper.text()).not.toContain('一键授权连接')
+    expect(teamWrapper.text()).not.toContain('连接开放平台')
+    teamWrapper.unmount()
+
+    // 2. Super-admin sees One-Click Connect, redirects in current tab (NEVER a detached popup browser window), and auto-consumes return callback
+    const startSpy = vi.spyOn(api, 'startStudioPlatformAuth').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: {
+        session_id: 'sess-demo-12345',
+        authorize_url: 'http://localhost:3100/authorize-studio?return_to=http%3A%2F%2Flocalhost%3A3000%2F%23%2Fsettings&session=sess-demo-12345',
+        expires_in: 600,
+      },
+    })
+    const pollSpy = vi.spyOn(api, 'pollStudioPlatformAuth').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: { status: 'connected', synced: 232, groups: 28, key_name: '猫影工作台（一键授权）' },
+    })
+    const openSpy = vi.spyOn(window, 'open')
+    const redirectSpy = vi.spyOn(platformAuthNavigation, 'redirectTo').mockImplementation(() => {})
+
+    const superRouter = makeTestRouter()
+    await superRouter.push('/settings')
+    await superRouter.isReady()
+
+    const superPinia = createPinia()
+    setActivePinia(superPinia)
+    const superAuth = useAuthStore(superPinia)
+    superAuth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'super_admin', nickname: 'SuperAdmin', avatar_url: '', is_super_admin: true },
+    })
+    const superWrapper = mount(ConfigPage, {
+      attachTo: document.body,
+      global: { plugins: [superPinia, superRouter] },
+    })
+    await flushPromises()
+
+    const authBtn = superWrapper.find('[data-test="one-click-platform-auth"]')
+    expect(authBtn.exists()).toBe(true)
+    await authBtn.trigger('click')
+    await flushPromises()
+
+    expect(startSpy).toHaveBeenCalledOnce()
+    expect(startSpy.mock.calls[0]?.[0]).toContain('#/settings')
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(redirectSpy).toHaveBeenCalledWith(
+      'http://localhost:3100/authorize-studio?return_to=http%3A%2F%2Flocalhost%3A3000%2F%23%2Fsettings&session=sess-demo-12345',
+    )
+
+    // 3. Simulate Cat API redirecting back (回跳) to /#/settings?cat_auth_session=sess-demo-12345
+    await superRouter.push({ path: '/settings', query: { cat_auth_session: 'sess-demo-12345' } })
+    await flushPromises()
+
+    expect(pollSpy).toHaveBeenCalledWith('sess-demo-12345')
+    expect(superRouter.currentRoute.value.query.cat_auth_session).toBeUndefined()
+    expect(notice.success).toHaveBeenCalledWith('已完成一键授权并同步 232 个平台模型')
+    superWrapper.unmount()
+  })
+
+  it('supports token-billed image pricing, flexible video reference image/video pricing, and restoring synced platform prices', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/models', component: ConfigPage }] })
+    await router.push('/models')
+    await router.isReady()
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 2, label: '生图' }, { value: 4, label: '视频' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+
+    const syncedItems: any[] = [
+      {
+        id: 501,
+        name: 'Gemini Nano Banana 生图',
+        model: 'gemini-3-pro-image-preview',
+        scope: 'studio_platform',
+        task_type: 2,
+        task_types: [2],
+        image_model_type: 'nano_banana_pro',
+        api_protocol: 'novelvids',
+        is_active: true,
+        local_pricing_override: true,
+        concurrency: 5,
+        group_id: 24,
+        group_key: 'grp-24',
+        group_name: 'Gemini 原生4K生图',
+        platform_pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.225, '4K': 0.225 } },
+        pricing: { type: 'image', currency: 'CNY', prices: { '1K': 0.25, '4K': 0.35 }, discount: 1.2 },
+      },
+      {
+        id: 502,
+        name: 'Seedance 2.5 视频',
+        model: 'doubao-seedance-2-5',
+        scope: 'studio_platform',
+        task_type: 4,
+        task_types: [4],
+        video_model_type: 'seedance_2_5',
+        api_protocol: 'novelvids',
+        is_active: true,
+        concurrency: 3,
+        group_id: 32,
+        group_key: 'grp-32',
+        group_name: 'Seedance 2.5 视频',
+        pricing: { type: 'video', currency: 'CNY', billing_unit: 'token', prices: { '720p': 12, '1080p': 16 }, discount: 1 },
+      },
+    ]
+    vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: syncedItems } } as never)
+    const updateSpy = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: syncedItems[0] } as never)
+    const resetSpy = vi.spyOn(api, 'resetPlatformModelPricing').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: { ...syncedItems[0], local_pricing_override: false, pricing: syncedItems[0].platform_pricing },
+    })
+
+    const wrapper = mount(ConfigPage, { attachTo: document.body, global: { plugins: [pinia, router], components: { AppButton } } })
+    await flushPromises()
+
+    // 1. Switch to Image category -> switch synced image model to Token billing & verify Restore Platform Price button
+    await wrapper.get('.model-category-card.is-image').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('本地定价')
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('平台同步基准价：')
+    expect(wrapper.find('[data-test="restore-platform-pricing"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="image-mode-token"]').trigger('click')
+    await wrapper.get('input[name="image-token-input-price"]').setValue('1.5')
+    await wrapper.get('input[name="image-token-output-price"]').setValue('12')
+    await wrapper.get('input[name="billing-multiplier"]').setValue('1.25')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+
+    expect(updateSpy).toHaveBeenLastCalledWith(501, {
+      pricing: expect.objectContaining({
+        type: 'image',
+        billing_unit: 'token',
+        input_price_per_1m: 1.5,
+        output_price_per_1m: 12,
+        discount: 1.25,
+      }),
+    })
+
+    // Reopen & test Restore Platform Pricing
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await wrapper.get('[data-test="restore-platform-pricing"]').trigger('click')
+    await flushPromises()
+    expect(resetSpy).toHaveBeenCalledWith(501)
+    await wrapper.get('form.model-modal header button').trigger('click')
+
+    // 2. Switch to Video category -> expand Reference Video & Reference Image pricing on a token-billed video model
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(btn => btn.text() === '编辑本地价格')!.trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-test="enable-video-ref-pricing"]').trigger('click')
+    await wrapper.get('[data-test="enable-video-image-pricing"]').trigger('click')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+
+    expect(updateSpy).toHaveBeenLastCalledWith(502, {
+      pricing: expect.objectContaining({
+        type: 'video',
+        billing_unit: 'token',
+        prices: { '720p': 12, '1080p': 16 },
+        video_reference_prices: { '720p': 12, '1080p': 16 },
+        input_image: { first_free: 1, price_per_image: 0 },
+      }),
+    })
+
+    wrapper.unmount()
+  })
+})

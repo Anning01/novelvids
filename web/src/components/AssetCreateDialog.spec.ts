@@ -1368,3 +1368,180 @@ it.each([
     }
   },
 )
+
+it.each(['light', 'dark'])('switches scene prompt between four-view and single-scene and persists layout (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const fourViewPrompt =
+    '生成四宫格画面，展示同一个空场景的四个环境机位，画幅 16:9。左上平视正面，右上高位俯瞰整体布局，左下移到空间另一端朝相反方向回看，右下从侧面呈现纵深。四格均使用透视，保持建筑、固定陈设、材料和尺度一致。只绘制静态环境，四格均无人物、动物、群像或临时道具。禁止生成任何文字、标签、Logo 或水印。\n\n' +
+    '场景描述:\n\n' +
+    '天衍宗宫殿内部是一处宽阔而幽静的东方修真宗门上位者寝殿，硬木雕花床榻与高脚青铜烛台。\n\n' +
+    '四格都是空场景：只保留环境与固定陈设。包括远景、门窗及反射在内，画面中没有人物、动物、剪影或角色倒影。'
+  const sceneAsset: Asset = {
+    ...editedAsset,
+    id: 95,
+    asset_type: AssetTypeEnum.SCENE,
+    canonical_name: '天衍宗宫殿',
+    description: '宗门寝殿',
+    base_traits: fourViewPrompt,
+    metadata: { aspect_ratio: '16:9' },
+  }
+  const empty = { code: 0, message: '', data: { items: [], pagination: { page: 1, pages: 0, page_size: 24, total: 0 } } }
+  const baseModel = imageModel(12, '场景模型')
+  const sceneModel: ImageGenerationModel = {
+    ...baseModel,
+    capabilities: { ...baseModel.capabilities, aspect_ratios: ['16:9', '1:1'], default_aspect_ratio: '16:9' },
+  }
+  vi.mocked(api.assetLibrary).mockResolvedValue(empty)
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: '', data: [sceneModel] })
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: '', data: sceneAsset })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: '', data: { prompt: fourViewPrompt, prompt_language: 'zh' } })
+  vi.mocked(api.updateAsset).mockImplementation(async (_id, payload) => ({ code: 0, message: '', data: { ...sceneAsset, ...payload } as Asset }))
+  vi.mocked(api.generateAsset).mockResolvedValue({ code: 0, message: '', data: { id: 'scene-task', task_type: 2, status: TaskStatusEnum.COMPLETED, created_at: '' } })
+
+  // Character drawer must NOT render scene layout switcher
+  const charWrapper = mount(AssetCreateDialog, {
+    props: { open: true, kind: 'character', novelId: 9 },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  await flushPromises()
+  expect(charWrapper.find('[data-test="scene-layout-switch"]').exists()).toBe(false)
+  charWrapper.unmount()
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: { open: true, kind: 'scene', novelId: 9, asset: sceneAsset },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    const fourBtn = wrapper.get('[data-test="scene-layout-four"]')
+    const singleBtn = wrapper.get('[data-test="scene-layout-single"]')
+    expect(fourBtn.attributes('aria-pressed')).toBe('true')
+    expect(fourBtn.classes()).toContain('is-active')
+    expect(singleBtn.attributes('aria-pressed')).toBe('false')
+
+    await singleBtn.trigger('click')
+    await flushPromises()
+    expect(singleBtn.attributes('aria-pressed')).toBe('true')
+    expect(singleBtn.classes()).toContain('is-active')
+    const singlePrompt = wrapper.getComponent(MaterialMentionInput).props('modelValue')
+    expect(singlePrompt).toContain('生成单幅空场景画面，画幅 16:9。')
+    expect(singlePrompt).not.toContain('四宫格')
+    expect(singlePrompt).not.toContain('四格')
+    expect(singlePrompt).toContain('天衍宗宫殿内部是一处宽阔而幽静的东方修真宗门上位者寝殿')
+
+    // Round-trip back to four-view and then back to single-scene before submitting
+    await fourBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.getComponent(MaterialMentionInput).props('modelValue')).toBe(fourViewPrompt)
+
+    await singleBtn.trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.asset-dialog__footer button').find(btn => btn.text().includes('生成图片'))!.trigger('click')
+    await flushPromises()
+
+    expect(api.updateAsset).toHaveBeenCalledWith(
+      95,
+      expect.objectContaining({
+        base_traits: expect.stringContaining('生成单幅空场景画面，画幅 16:9。'),
+        metadata: expect.objectContaining({ reference_layout: 'scene_single_view' }),
+      }),
+      expect.anything(),
+    )
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each(['light', 'dark'] as const)('renders inline in panel mode without backdrop, emits prev/next navigation, and flushes pending auto-save when switching assets (%s)', async (theme) => {
+  document.documentElement.dataset.appTheme = theme
+  document.body.style.overflow = ''
+  const firstAsset: Asset = {
+    id: 101,
+    novel_id: 9,
+    asset_type: AssetTypeEnum.PERSON,
+    canonical_name: '林月儿',
+    description: '天衍宗弟子',
+    main_image: '/media/lin.png',
+    metadata: { gender: '女', age_group: '青年' },
+    created_at: '',
+    updated_at: '',
+  }
+  const secondAsset: Asset = {
+    id: 102,
+    novel_id: 9,
+    asset_type: AssetTypeEnum.PERSON,
+    canonical_name: '苏玄',
+    description: '杂役弟子',
+    main_image: '/media/su.png',
+    metadata: { gender: '男', age_group: '青年' },
+    created_at: '',
+    updated_at: '',
+  }
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: '', data: [] })
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({
+    code: 0,
+    message: '',
+    data: { items: [], pagination: { page: 1, pages: 0, page_size: 24, total: 0 } },
+  })
+  vi.mocked(api.asset).mockImplementation(async id => ({
+    code: 0,
+    message: '',
+    data: id === 102 ? secondAsset : firstAsset,
+  }))
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({
+    code: 0,
+    message: '',
+    data: { prompt: '角色四视图设定', prompt_language: 'zh' },
+  })
+  vi.mocked(api.updateAsset).mockImplementation(async (id, payload) => ({
+    code: 0,
+    message: '',
+    data: { ...(id === 102 ? secondAsset : firstAsset), canonical_name: payload.canonical_name || '林月儿' },
+  }))
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: {
+      presentation: 'panel',
+      open: true,
+      kind: 'character',
+      novelId: 9,
+      asset: firstAsset,
+      canPrevAsset: true,
+      canNextAsset: true,
+    },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find('.asset-dialog.is-panel').exists()).toBe(true)
+    expect(wrapper.find('.asset-dialog-backdrop').exists()).toBe(false)
+    expect(document.body.style.overflow).toBe('')
+    expect(wrapper.get('.asset-dialog__header.is-panel-header h2').text()).toBe('林月儿')
+    expect(wrapper.find('.asset-dialog__body .asset-variant-strip').exists()).toBe(true)
+
+    await wrapper.get('.asset-stage-nav.is-prev').trigger('click')
+    await wrapper.get('.asset-stage-nav.is-next').trigger('click')
+    expect(wrapper.emitted('prev-asset')).toHaveLength(1)
+    expect(wrapper.emitted('next-asset')).toHaveLength(1)
+
+    // Modify firstAsset name to queue debounced auto-save, then switch to secondAsset immediately
+    vi.mocked(api.updateAsset).mockClear()
+    const nameInput = wrapper.get('.asset-form-grid input[type="text"], .asset-form-grid input:not([type])')
+    await nameInput.setValue('林月儿·内门')
+    await wrapper.setProps({ asset: secondAsset })
+    await flushPromises()
+
+    expect(api.updateAsset).toHaveBeenCalledTimes(1)
+    expect(api.updateAsset).toHaveBeenCalledWith(
+      101,
+      expect.objectContaining({ canonical_name: '林月儿·内门' }),
+      null,
+    )
+    expect(wrapper.get('.asset-dialog__header.is-panel-header h2').text()).toBe('苏玄')
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})

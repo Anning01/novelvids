@@ -56,16 +56,28 @@ async def _load(projects: list[Novel], *, public: bool = False) -> list[WorkDeta
             row.id: row.nickname or row.username for row in
             await User.filter(id__in=list(user_ids)).only('id', 'nickname', 'username')
         }
+    from models.visual_style import CustomVisualStyle
+    from services.visual_styles import parse_custom_style_id
+    custom_ids = [cid for project in projects if (cid := parse_custom_style_id(project.style_key)) is not None]
+    custom_labels = (
+        {f"custom:{row.id}": row.name for row in await CustomVisualStyle.filter(id__in=custom_ids).only("id", "name")}
+        if custom_ids
+        else {}
+    )
     results = []
     for project in projects:
         episodes = sorted(by_project[project.id], key=lambda episode: (episode.number, episode.chapter_id))
         if episodes:
-            results.append(_describe(project, archives.get(project.id), episodes, producers, public=public))
+            results.append(_describe(project, archives.get(project.id), episodes, producers, public=public, custom_labels=custom_labels))
     return results
 
 
-def _work_category(project: Novel, archive: PortfolioWork | None) -> str:
+def _work_category(project: Novel, archive: PortfolioWork | None, custom_labels: dict[str, str] | None = None) -> str:
     if project.custom_style_prompt and project.custom_style_prompt.strip():
+        return '自定义风格'
+    if project.style_key and custom_labels and project.style_key in custom_labels:
+        return custom_labels[project.style_key]
+    if project.style_key and project.style_key.startswith('custom:'):
         return '自定义风格'
     style = get_style(project.style_key)
     if style:
@@ -78,7 +90,7 @@ def _work_category(project: Novel, archive: PortfolioWork | None) -> str:
 
 
 def _describe(project: Novel, archive: PortfolioWork | None, episodes: list[WorkEpisode],
-              producers: dict[int, str], *, public: bool) -> WorkDetail:
+              producers: dict[int, str], *, public: bool, custom_labels: dict[str, str] | None = None) -> WorkDetail:
     cover = next((episode for episode in episodes if archive and episode.chapter_id == archive.cover_chapter_id), episodes[0])
     durations = [episode.version.duration for episode in episodes]
     heights = {
@@ -92,7 +104,7 @@ def _describe(project: Novel, archive: PortfolioWork | None, episodes: list[Work
     if not public and project.created_at and latest_saved >= project.created_at:
         production_seconds = int((latest_saved - project.created_at).total_seconds())
     tags = archive.tags if archive else project.tags or []
-    category = _work_category(project, archive)
+    category = _work_category(project, archive, custom_labels)
     return WorkDetail(
         project_id=project.id, title=archive.title if archive else project.name,
         description=archive.description if archive else project.description or '',

@@ -83,5 +83,16 @@
       "万相 3.0"
     ],
     "source": "wan3-pe/SKILL.md"
+  },
+  "happywan": {
+    "skill": "happywan-pe",
+    "aliases": [
+      "HappyWan",
+      "HappyWan 2.6",
+      "happywan-2.6",
+      "happywan-2.6-i2v",
+      "happywan-video"
+    ],
+    "source": "https://www.happywan.cn/"
   }
 }

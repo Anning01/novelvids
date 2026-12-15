@@ -1,9 +1,17 @@
 """Free text proposes production; only exact commands or UI actions grant execution."""
 
+import logging
 import re
 from uuid import UUID, uuid5
 
-from schemas.agent_workflow import ProductionAuthorization, ProductionIntent
+logger = logging.getLogger(__name__)
+
+from schemas.agent_workflow import (
+    ProductionAuthorization,
+    ProductionIntent,
+    StoryboardProductionOptions,
+)
+from schemas.video import VideoGenerationOptions
 from services.creation_agent.skill_execution import current_execution
 
 INTERNAL_INPUT_KEYS = {"resolved_production_intents", "production_proposals"}
@@ -50,6 +58,38 @@ def direct_operation(message: str):
     )
 
 
+def _serialize_intent(intent: ProductionIntent) -> dict:
+    data = intent.model_dump(mode="json")
+    if intent.video_options is not None:
+        data["video_options"] = intent.video_options.model_dump(mode="json", exclude_unset=True)
+    return data
+
+
+async def _resolve_target_entries(raw_targets) -> list[dict]:
+    from models.asset import Asset
+    from models.asset_variant import AssetVariant
+    from models.scene import Scene
+
+    entries = []
+    for target in raw_targets or ():
+        model = {"asset": Asset, "scene": Scene, "variant": AssetVariant}.get(target.kind)
+        if model is None:
+            continue
+        row = await model.get_or_none(id=target.id)
+        if row:
+            entries.append(
+                {
+                    "kind": target.kind,
+                    "id": target.id,
+                    "asset_id": row.asset_id if target.kind == "variant" else None,
+                    "name": getattr(row, "canonical_name", None)
+                    or getattr(row, "name", None)
+                    or getattr(row, "description", ""),
+                }
+            )
+    return entries
+
+
 async def resolve_production_intents(request, novel_id, user_message):
     execution = current_execution.get()
     if request.write_scope == "read_only":
@@ -63,38 +103,29 @@ async def resolve_production_intents(request, novel_id, user_message):
                 ]
             }
         )
-    from models.asset import Asset
-    from models.scene import Scene
-    from models.asset_variant import AssetVariant
+    from config import settings
     from models.remake_source import RemakeSource
+    from services import user_skills
+    from services.model_resolution import resolve_scope_configs
+    from utils.enums import AiTaskTypeEnum
 
-    targets = []
-    for target in request.targets:
-        model = {"asset": Asset, "scene": Scene, "variant": AssetVariant}[target.kind]
-        row = await model.get_or_none(id=target.id)
-        if row:
-            targets.append(
-                {
-                    "kind": target.kind,
-                    "id": target.id,
-                    "asset_id": row.asset_id if target.kind == "variant" else None,
-                    "name": getattr(row, "canonical_name", None)
-                    or getattr(row, "name", None)
-                    or getattr(row, "description", ""),
-                }
-            )
+    targets = await _resolve_target_entries(request.targets)
+    focused_targets = await _resolve_target_entries(getattr(request, "focus_targets", ()))
+    direct_candidates = targets or focused_targets
     operation = direct_operation(request.message)
     specifications = []
     if operation in {"image", "video"}:
-        for target in targets:
+        for target in direct_candidates:
             if operation == "image" and target["kind"] in {"asset", "variant"}:
                 specifications.append(
                     {
                         "operation": operation,
                         "target_id": target["asset_id"] or target["id"],
-                        "variant_id": target["id"]
-                        if target["kind"] == "variant"
-                        else None,
+                        **(
+                            {"variant_id": target["id"]}
+                            if target["kind"] == "variant"
+                            else {}
+                        ),
                     }
                 )
             elif operation == "video" and target["kind"] == "scene":
@@ -113,31 +144,92 @@ async def resolve_production_intents(request, novel_id, user_message):
     if specifications:
         granted = True
     else:
-        # This classifier can suggest targets, but its output can never authorize
-        # media calls, even if it misreads negation, quotations or hypotheticals.
+        # This classifier can suggest targets and explicit parameters, but its output
+        # can never authorize media calls without explicit UI confirmation.
         sources = await RemakeSource.filter(novel_id=novel_id).values(
             "id", "chapter_id", "episode_number", "media_status"
         )
         from models.chapter_export import ChapterExport
-        exports = await ChapterExport.filter(novel_id=novel_id, parent_export_id__isnull=True,source_sha256__not_isnull=True).order_by('-id').limit(20).values('id','chapter_id','source_sha256')
+        exports = await ChapterExport.filter(
+            novel_id=novel_id, parent_export_id__isnull=True, source_sha256__not_isnull=True
+        ).order_by('-id').limit(20).values('id', 'chapter_id', 'source_sha256')
+        user_id = (execution.params.get("user_id") if execution else None) or 0
+        team_id = (execution.params.get("team_id") if execution and settings.AUTH_ENABLED else None)
+        skill_listing = await user_skills.list_skills(user_id, "storyboard")
+        storyboard_skills = [
+            {
+                "id": entry["id"],
+                "name": entry["name"],
+                "version_label": entry.get("version_label"),
+            }
+            for entry in skill_listing.get("items", [])
+            if entry.get("is_active", True)
+        ]
+        video_models = [
+            {"id": cfg.id, "name": cfg.name, "model": cfg.model}
+            for cfg in await resolve_scope_configs(AiTaskTypeEnum.video.value, team_id)
+        ]
+        image_models = [
+            {"id": cfg.id, "name": cfg.name, "model": cfg.model}
+            for cfg in await resolve_scope_configs(AiTaskTypeEnum.reference_image.value, team_id)
+        ]
+        valid_skill_ids = {entry["id"] for entry in storyboard_skills}
+        valid_video_ids = {entry["id"] for entry in video_models}
+        valid_image_ids = {entry["id"] for entry in image_models}
+
         result = await execution.generate(
             "authorization",
             {
                 "user_message": request.message,
                 "selected_targets": targets,
+                "focused_targets": focused_targets,
                 "chapter_id": request.chapter_id,
                 "project_id": novel_id,
                 "remake_sources": sources,
-                'chapter_exports': exports,
+                "chapter_exports": exports,
+                "storyboard_skills": storyboard_skills,
+                "video_models": video_models,
+                "image_models": image_models,
                 "write_scope": request.write_scope,
             },
             ProductionAuthorization,
         )
-        specifications = [
-            item.model_dump(exclude={"source_quote"})
-            for item in result.intents
-            if item.source_quote in request.message
-        ]
+        specifications = []
+        for item in result.intents:
+            if item.source_quote not in request.message:
+                continue
+            spec: dict = {"operation": item.operation, "target_id": item.target_id}
+            if item.operation == "image":
+                if item.variant_id is not None:
+                    spec["variant_id"] = item.variant_id
+                if item.media_model_config_id in valid_image_ids:
+                    spec["media_model_config_id"] = item.media_model_config_id
+            elif item.operation == "video":
+                if item.media_model_config_id in valid_video_ids:
+                    spec["media_model_config_id"] = item.media_model_config_id
+                if item.video_options is not None:
+                    v_opts = item.video_options.model_dump(exclude_none=True)
+                    if v_opts:
+                        spec["video_options"] = VideoGenerationOptions(**v_opts)
+            elif item.operation == "storyboard":
+                if item.replace_existing:
+                    spec["replace_existing"] = True
+                if item.storyboard_options is not None:
+                    raw_sb = item.storyboard_options
+                    clean_sb = {
+                        key: val
+                        for key, val in (
+                            ("skill_id", raw_sb.skill_id if raw_sb.skill_id in valid_skill_ids else None),
+                            ("shot_duration_max", raw_sb.shot_duration_max),
+                            ("video_model_config_id", raw_sb.video_model_config_id if raw_sb.video_model_config_id in valid_video_ids else None),
+                            ("generate_blocking_maps", raw_sb.generate_blocking_maps),
+                            ("sheet_model_config_id", raw_sb.sheet_model_config_id if raw_sb.sheet_model_config_id in valid_image_ids else None),
+                        )
+                        if val is not None
+                    }
+                    if clean_sb:
+                        spec["storyboard_options"] = StoryboardProductionOptions(**clean_sb)
+            specifications.append(spec)
         granted = False
     intents = [
         ProductionIntent(
@@ -171,11 +263,11 @@ async def resolve_production_intents(request, novel_id, user_message):
     user_message.run_input = {
         **user_message.run_input,
         "resolved_production_intents": [
-            item.model_dump(mode="json") for item in checked
+            _serialize_intent(item) for item in checked
         ]
         if granted
         else [],
-        "production_proposals": [item.model_dump(mode="json") for item in checked]
+        "production_proposals": [_serialize_intent(item) for item in checked]
         if not granted
         else [],
     }
@@ -225,6 +317,49 @@ async def _production_proposal_detail(message, task):
                 id=intent.variant_id, asset_id=intent.target_id
             )
             label += " / " + (variant.name if variant else str(intent.variant_id))
+        if intent.operation == "storyboard":
+            from models.config import AiModelConfig
+            from services import user_skills
+
+            lang = task.request_params.get("prompt_language", "en")
+            if intent.replace_existing:
+                label += " · " + localized_message("覆盖重拆", _language=lang)
+            if intent.storyboard_options:
+                sb = intent.storyboard_options
+                if sb.skill_id is not None:
+                    try:
+                        detail = await user_skills.detail_skill(
+                            task.request_params.get("user_id") or 0, "storyboard", sb.skill_id
+                        )
+                        label += " · " + detail["name"]
+                    except Exception as error:
+                        logger.warning(
+                            "Failed to load storyboard skill %s for proposal label: %s",
+                            sb.skill_id,
+                            type(error).__name__,
+                        )
+                if sb.shot_duration_max is not None:
+                    label += f" · ≤{sb.shot_duration_max}s"
+                if sb.video_model_config_id is not None:
+                    cfg = await AiModelConfig.get_or_none(id=sb.video_model_config_id)
+                    if cfg:
+                        label += f" · {cfg.name}"
+                if sb.generate_blocking_maps is True:
+                    label += " · " + localized_message("空间定位图", _language=lang)
+        elif intent.operation in {"video", "image"}:
+            from models.config import AiModelConfig
+
+            if intent.media_model_config_id:
+                cfg = await AiModelConfig.get_or_none(id=intent.media_model_config_id)
+                if cfg:
+                    label += f" · {cfg.name}"
+            if intent.operation == "video" and intent.video_options:
+                raw_opts = intent.video_options.model_dump(exclude_unset=True)
+                for key in ("resolution", "aspect_ratio"):
+                    if raw_opts.get(key):
+                        label += f" · {raw_opts[key]}"
+                if raw_opts.get("duration"):
+                    label += f" · {raw_opts['duration']}s"
         if intent.operation == 'enhance_export' and intent.enhancement:
             from controllers.chapter_export import chapter_exports
             from services.creation_agent.handler import authorize_run

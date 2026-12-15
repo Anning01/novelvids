@@ -39,24 +39,100 @@ def render_skill_markdown(markdown: str, variables: dict) -> str:
     return _PLACEHOLDER.sub(replace, markdown)
 
 
-def builtin_method(task: str, *, include_files=True, blocking_maps=False) -> dict:
+STORYBOARD_BUILTIN_PRESETS = (
+    {
+        'id': -1,
+        'version_label': '1.5',
+        'name': '分镜解析 1.5',
+        'description': '新增导演级分镜规划，优化角色站位和动作情绪，丰富镜头内容表达和提升分镜连贯',
+        'package_folder': 'storyboard-presets/novelvids-storyboard-v15',
+        'resources': (
+            'references/director_planning.md',
+            'references/blocking_and_camera.md',
+            'references/shot_examples.md',
+        ),
+        'rendering_profile': 'director_1_5',
+    },
+    {
+        'id': 0,
+        'version_label': '1.0',
+        'name': '分镜解析 1.0',
+        'description': '官方标准分镜解析版本，忠实还原剧本场次、动作与对白时间轴',
+        'package_folder': 'novelvids-storyboard',
+        'resources': (
+            'references/continuity.md',
+            'references/storyboard.md',
+            'references/speech_pacing.md',
+            'references/video_presentation.md',
+        ),
+        'rendering_profile': 'classic_1_0',
+    },
+)
+
+
+def is_director_1_5_method(method: dict | None) -> bool:
+    if not isinstance(method, dict):
+        return False
+    if method.get('rendering_profile') == 'director_1_5':
+        return True
+    instructions = method.get('instructions')
+    if isinstance(instructions, str) and instructions.lstrip('\ufeff').startswith('---'):
+        from utils.skill_package import entry_metadata
+        try:
+            meta, _ = entry_metadata(instructions)
+            return meta.get('rendering_profile') == 'director_1_5'
+        except ValueError:
+            return False
+    return False
+
+
+def builtin_method(task: str, *, include_files=True, blocking_maps=False, identifier: int = 0) -> dict:
     names = {'story': '故事分析', 'screenplay': '剧本改编', 'assets': '资产提取', 'storyboard': '分镜生成'}
-    result = {'id': 0, 'task': task, 'name': names[task],
-            'description': '内置创作方法', 'instructions': '', 'references': [],
-            'is_active': True, 'builtin': True}
+    preset = None
+    if task == 'storyboard':
+        preset = next((item for item in STORYBOARD_BUILTIN_PRESETS if item['id'] == identifier), None)
+        if preset is None:
+            raise ValueError(f'Unknown builtin storyboard skill: {identifier}')
+    elif identifier != 0:
+        raise ValueError(f'Unknown builtin skill: {identifier}')
+    result = {
+        'id': preset['id'] if preset else 0,
+        'task': task,
+        'name': preset['name'] if preset else names[task],
+        'description': preset['description'] if preset else '内置创作方法',
+        'instructions': '',
+        'references': [],
+        'is_active': True,
+        'builtin': True,
+        **({'version_label': preset['version_label'], 'rendering_profile': preset['rendering_profile']} if preset else {}),
+    }
     if not include_files:
         return {**result, 'is_summary': True}
     from prompts.skill_packages import builtin_package
     from utils.skill_package import PACKAGE_LIMITS
-    package = builtin_package(task)
+    package = builtin_package(task, folder_override=preset['package_folder'] if preset else None)
     resources = None
     if task == 'storyboard':
         # Generation already supplies the selected style, strategy, assets and wire schema.
-        resources = ['references/continuity.md', 'references/storyboard.md',
-                     'references/speech_pacing.md', 'references/video_presentation.md']
+        resources = list(preset['resources']) if preset else [
+            'references/continuity.md', 'references/storyboard.md',
+            'references/speech_pacing.md', 'references/video_presentation.md',
+        ]
         if blocking_maps:
-            resources.append('references/blocking.md')
+            blocking_ref = (
+                'shared/novelvids-storyboard/references/blocking.md'
+                if preset and preset['package_folder'] != 'novelvids-storyboard'
+                else 'references/blocking.md'
+            )
+            resources.append(blocking_ref)
     return {**result, **package.as_method(resources), 'files': package.files, 'limits': PACKAGE_LIMITS}
+
+
+def builtin_methods(task: str, *, include_files=False) -> list[dict]:
+    if task == 'storyboard':
+        return [builtin_method(task, include_files=include_files, identifier=item['id'])
+                for item in STORYBOARD_BUILTIN_PRESETS]
+    return [builtin_method(task, include_files=include_files, identifier=0)]
 
 
 def render_text_task(*, language: str, skill: dict, context: dict, output_schema: dict | None = None) -> tuple[str, str]:

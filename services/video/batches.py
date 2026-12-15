@@ -79,13 +79,20 @@ class VideoBatchHandler:
             receipt = await AgentOperation.get_or_none(task_id=params['task_id'], key=key, state='completed')
             if receipt is None:
                 scene = await Scene.get(id=req.scene_id)
+                scene_meta = scene.metadata if isinstance(scene.metadata, dict) else {}
                 references = list(req.reference_media)
-                for item in (scene.metadata or {}).get('video_reference_media', []):
-                    if item.get('source') != 'previous_scene_last_frame':
+                if req.generation_mode == 'keyframes':
+                    stored_tail = scene_meta.get('previous_scene_last_frame_reference')
+                    if isinstance(stored_tail, dict) and isinstance(stored_tail.get('url'), str) and stored_tail['url']:
+                        if scene_meta.get('first_frame_source') != 'manual':
+                            req = req.model_copy(update={'first_frame_url': stored_tail['url']})
+                for item in scene_meta.get('video_reference_media', []):
+                    if not isinstance(item, dict) or item.get('source') != 'previous_scene_last_frame':
                         continue
                     reference = VideoReferenceMedia.model_validate({k:v for k,v in item.items() if k in VideoReferenceMedia.model_fields})
                     if req.generation_mode == 'keyframes':
-                        req = req.model_copy(update={'first_frame_url': reference.url})
+                        if scene_meta.get('first_frame_source') != 'manual':
+                            req = req.model_copy(update={'first_frame_url': reference.url})
                         continue
                     if not any((value.mention_url or value.url) == (reference.mention_url or reference.url) for value in references):
                         references.append(reference)

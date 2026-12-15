@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { XSender } from 'vue-element-plus-x'
@@ -90,7 +91,8 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
               class="agent-composer__model"
               density="compact"
               :model-value="modelId"
-              :options="models.length ? models.map(model => ({ value: String(model.id), label: model.name })) : [{ value: '', label: tr('尚无可用模型') }]"
+              :placeholder="tr('选择助手模型')"
+              :options="models.length ? models.map(model => toGroupedSelectOption(model)) : [{ value: '', label: tr('尚无可用模型') }]"
               :ariaLabel="tr('助手模型')"
               :disabled="busy || submitting || !models.length"
               @update:model-value="emit('update:modelId', $event)"

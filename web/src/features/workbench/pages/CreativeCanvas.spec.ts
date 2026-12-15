@@ -27,7 +27,7 @@ vi.mock('../runtime/workbenchFlowRuntime', async original => ({
 
 const Flow = defineComponent({
   props: { nodes: { type: Array as PropType<Node[]>, required: true } },
-  template: '<div/>',
+  template: '<div><slot/></div>',
 })
 async function openCanvas() {
   const pinia = createPinia()
@@ -217,4 +217,64 @@ it.each([
     await flushPromises()
     expect(store.nodeByKey(key)).toMatchObject({ kind, position: { x: 92, y: 134 } })
   } finally { wrapper.unmount() }
+})
+
+it('automatically groups characters, scenes, props on the left and shots on the right on initial workflow open and supports undoable auto-arrange', async () => {
+  const fitView = vi.fn()
+  Object.assign(screen, { fitView })
+  const { store, wrapper, flow } = await openCanvas()
+  try {
+    store.chapter = { id: 4, novel_id: 1, number: 1, name: '断情绝义', created_at: '', updated_at: '' }
+    store.assets = [
+      { id: 1, novel_id: 1, asset_type: AssetTypeEnum.PERSON, canonical_name: '苏武', created_at: '', updated_at: '' },
+      { id: 2, novel_id: 1, asset_type: AssetTypeEnum.SCENE, canonical_name: '内殿', created_at: '', updated_at: '' },
+      { id: 3, novel_id: 1, asset_type: AssetTypeEnum.ITEM, canonical_name: '锦绣玉盒', created_at: '', updated_at: '' },
+    ]
+    store.scenes = [
+      { id: 21, chapter_id: 4, sequence: 1, prompt: '', asset_ids: [1, 2, 3], created_at: '', updated_at: '' },
+      { id: 22, chapter_id: 4, sequence: 2, prompt: '', asset_ids: [1], created_at: '', updated_at: '' },
+    ]
+    store.rebuildGraph()
+    store.loadSavedLayout(null)
+
+    flow.vm.$emit('nodes-initialized')
+    await flushPromises()
+
+    const characterGroup = store.nodeByKey('section-workflow-character')!
+    const sceneGroup = store.nodeByKey('section-workflow-scene')!
+    const itemGroup = store.nodeByKey('section-workflow-item')!
+    const shotGroup = store.nodeByKey('section-workflow-shot')!
+    expect(characterGroup.data.node_keys).toEqual(['asset-1'])
+    expect(sceneGroup.data.node_keys).toEqual(['asset-2'])
+    expect(itemGroup.data.node_keys).toEqual(['asset-3'])
+    expect(shotGroup.data.node_keys).toEqual(['shot-21', 'shot-22'])
+    expect(sceneGroup.position.x).toBe(characterGroup.position.x)
+    expect(itemGroup.position.x).toBe(characterGroup.position.x)
+    expect(shotGroup.position.x).toBeGreaterThan(characterGroup.position.x + characterGroup.size!.width)
+    expect(fitView).toHaveBeenCalled()
+    expect(JSON.parse(localStorage.getItem(store.layoutKey())!).autoGrouped).toBe(true)
+
+    // Live assistant refresh adds a new shot directly into the existing shot group
+    store.applyWorkbenchBootstrap({
+      chapter: store.chapter,
+      assets: store.assets,
+      scenes: [...store.scenes, { id: 23, chapter_id: 4, sequence: 3, prompt: '', asset_ids: [1], created_at: '', updated_at: '' }],
+      videos: {},
+    })
+    await flushPromises()
+    expect(store.nodeByKey('section-workflow-shot')?.data.node_keys).toEqual(['shot-21', 'shot-22', 'shot-23'])
+
+    // Dragging a shot out of alignment and running auto-arrange tidies it up and can be undone
+    const alignedPosition = { ...store.nodeByKey('shot-21')!.position }
+    store.updateNodeLayout('shot-21', { x: alignedPosition.x + 180, y: alignedPosition.y + 140 })
+    const toolbar = wrapper.getComponent({ name: 'WorkbenchToolbar' })
+    toolbar.vm.$emit('auto-arrange')
+    await flushPromises()
+    expect(store.nodeByKey('shot-21')?.position).toEqual(alignedPosition)
+    expect(store.undo()).toBe(true)
+    expect(store.nodeByKey('shot-21')?.position).toEqual({ x: alignedPosition.x + 180, y: alignedPosition.y + 140 })
+  } finally {
+    delete (screen as { fitView?: unknown }).fitView
+    wrapper.unmount()
+  }
 })

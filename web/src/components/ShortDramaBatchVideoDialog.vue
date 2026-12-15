@@ -6,11 +6,14 @@ import { tr } from '@/i18n'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Check, Link2, ListChecks, Sparkles, X } from 'lucide-vue-next'
+import InstantHelpTip from './InstantHelpTip.vue'
 import AppButton from '@/components/AppButton.vue'
 import AppScrollArea from '@/components/AppScrollArea.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppSwitch from '@/components/AppSwitch.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import type { VideoGenerationModel } from '@/types'
-import type { AutoEnhancement, VideoDefaults } from '@/types'
+import type { AutoAudioEnhancement, AutoEnhancement, SeedAudioModelOption, VideoDefaults } from '@/types'
 import type { EnhancementModel } from '@/features/video-export/api'
 import AutoEnhancementPicker from '@/components/AutoEnhancementPicker.vue'
 import { currentAutoEnhancement, autoEnhancementAvailable } from '@/shared/autoEnhancement'
@@ -32,8 +35,10 @@ export interface BatchVideoGenerationRequest {
   modelConfigId: number
   resolution: string
   aspectRatio: string
+  outputFormat?: string
   returnLastFrame: boolean
   autoEnhancement?: AutoEnhancement | null
+  autoAudioEnhancement?: AutoAudioEnhancement | null
 }
 
 const props = defineProps<{
@@ -43,9 +48,12 @@ const props = defineProps<{
   initialModelConfigId?: number
   initialResolution?: string
   initialAspectRatio?: string
+  initialOutputFormat?: string
   initialReturnLastFrame?: boolean
   initialAutoEnhancement?: AutoEnhancement | null
+  initialAutoAudioEnhancement?: AutoAudioEnhancement | null
   enhancementModels?: EnhancementModel[]
+  audioEnhancementModels?: SeedAudioModelOption[]
   parametersOnly?: boolean
   saving?: boolean
 }>()
@@ -61,12 +69,15 @@ const selectedIds = ref<number[]>([])
 const selectedModelId = ref('')
 const selectedResolution = ref('')
 const selectedAspectRatio = ref('')
+const selectedOutputFormat = ref('mp4')
 const returnLastFrame = ref(false)
 const autoEnhancement = ref<AutoEnhancement | null>(null)
+const autoAudioEnhancement = ref<AutoAudioEnhancement | null>(null)
 const rememberDefaults = ref(true)
+const supportedOutputFormats = computed(() => selectedModel.value?.capabilities.output_formats?.map(f => f.toLowerCase()) || ['mp4'])
 const autoInvalid = computed(() => !autoEnhancementAvailable(autoEnhancement.value, props.enhancementModels || [], selectedResolution.value))
 const selectedModel = computed(() => props.models.find(model => String(model.config_id) === selectedModelId.value) || null)
-const modelOptions = computed(() => props.models.map(model => ({ value: String(model.config_id), label: model.name })))
+const modelOptions = computed(() => props.models.map(model => toGroupedSelectOption(model)))
 const resolutionOptions = computed(() => selectedModel.value?.capabilities.resolutions || [])
 const parameterScenes = computed(() => {
   if (props.parametersOnly) return props.scenes
@@ -122,7 +133,15 @@ function submit() {
   const modelConfigId = Number(selectedModelId.value)
   if ((!props.parametersOnly && !selectedIds.value.length) || !modelConfigId || !selectedResolution.value || !selectedAspectRatio.value || autoInvalid.value) return
   if (props.parametersOnly) {
-    emit('applyDefaults', { model_config_id: modelConfigId, resolution: selectedResolution.value, aspect_ratio: selectedAspectRatio.value, return_last_frame: returnLastFrame.value, auto_enhancement: currentAutoEnhancement(autoEnhancement.value, props.enhancementModels || []) }, rememberDefaults.value)
+    emit('applyDefaults', {
+      model_config_id: modelConfigId,
+      resolution: selectedResolution.value,
+      aspect_ratio: selectedAspectRatio.value,
+      ...(selectedOutputFormat.value && selectedOutputFormat.value !== 'mp4' ? { output_format: selectedOutputFormat.value } : {}),
+      return_last_frame: returnLastFrame.value,
+      auto_enhancement: currentAutoEnhancement(autoEnhancement.value, props.enhancementModels || []),
+      ...(autoAudioEnhancement.value?.enabled ? { auto_audio_enhancement: autoAudioEnhancement.value } : {}),
+    }, rememberDefaults.value)
     return
   }
   emit('generate', {
@@ -130,8 +149,10 @@ function submit() {
     modelConfigId,
     resolution: selectedResolution.value,
     aspectRatio: selectedAspectRatio.value,
+    ...(selectedOutputFormat.value && selectedOutputFormat.value !== 'mp4' ? { outputFormat: selectedOutputFormat.value } : {}),
     returnLastFrame: returnLastFrame.value,
     ...(autoEnhancement.value ? { autoEnhancement: currentAutoEnhancement(autoEnhancement.value, props.enhancementModels || []) } : {}),
+    ...(autoAudioEnhancement.value?.enabled ? { autoAudioEnhancement: autoAudioEnhancement.value } : {}),
   })
 }
 
@@ -151,6 +172,9 @@ function normalizeParameters() {
         : aspectRatioOptions.value[0] || ''
   }
   if (!model.capabilities.supports_return_last_frame) returnLastFrame.value = false
+  if (!supportedOutputFormats.value.includes(selectedOutputFormat.value)) {
+    selectedOutputFormat.value = (model.capabilities.default_output_format || 'mp4').toLowerCase()
+  }
   const eligibleIds = new Set(eligibleScenes.value.map(scene => scene.id))
   const filteredIds = selectedIds.value.filter(id => eligibleIds.has(id))
   if (filteredIds.length !== selectedIds.value.length) selectedIds.value = filteredIds
@@ -167,6 +191,8 @@ watch(() => props.open, async open => {
   selectedIds.value = []
   returnLastFrame.value = props.initialReturnLastFrame === true
   autoEnhancement.value = props.initialAutoEnhancement || null
+  autoAudioEnhancement.value = props.initialAutoAudioEnhancement || null
+  selectedOutputFormat.value = (props.initialOutputFormat || 'mp4').toLowerCase()
   rememberDefaults.value = true
   selectedModelId.value = String(
     props.models.some(model => model.config_id === props.initialModelConfigId)
@@ -233,9 +259,54 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
               <i><Check v-if="returnLastFrame" :size="13" /></i>
             </button>
             <AutoEnhancementPicker class="batch-video-auto-enhancement" v-model="autoEnhancement" :models="enhancementModels || []" :duration="scenes.filter(scene => selectedIds.includes(scene.id)).reduce((sum, scene) => sum + scene.duration, 0)" :source-resolution="selectedResolution" />
+            <div class="batch-extra-row">
+              <div v-if="audioEnhancementModels !== undefined" class="batch-pill-group">
+                <span class="batch-pill-label">
+                  {{ tr('音频增强') }}
+                  <InstantHelpTip :size="12" :content="tr('调用 SeedAudio-1.5 模型增强视频音频，须额外增加 SeedAudio-1.5 费用消耗')" />
+                </span>
+                <div class="batch-pill-track">
+                  <button
+                    type="button"
+                    class="batch-pill-btn"
+                    :class="{ 'is-selected': Boolean(autoAudioEnhancement?.enabled) }"
+                    :disabled="!audioEnhancementModels?.length"
+                    @click="autoAudioEnhancement = { enabled: true, model_config_id: audioEnhancementModels?.[0]?.id ?? null, output_format: 'wav', sample_rate: 44100 }"
+                  >
+                    {{ tr('开启') }}
+                  </button>
+                  <button
+                    type="button"
+                    class="batch-pill-btn"
+                    :class="{ 'is-selected': !autoAudioEnhancement?.enabled }"
+                    @click="autoAudioEnhancement = null"
+                  >
+                    {{ tr('关闭') }}
+                  </button>
+                </div>
+              </div>
+              <div class="batch-pill-group">
+                <span class="batch-pill-label">{{ tr('视频格式') }}</span>
+                <div class="batch-pill-track">
+                  <button
+                    v-for="fmt in (['mp4', 'mov'] as const)"
+                    :key="fmt"
+                    type="button"
+                    class="batch-pill-btn"
+                    :class="{ 'is-selected': selectedOutputFormat === fmt }"
+                    :disabled="!supportedOutputFormats.includes(fmt)"
+                    @click="selectedOutputFormat = fmt"
+                  >
+                    {{ fmt }}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <label v-if="parametersOnly" class="batch-video-remember"><input v-model="rememberDefaults" type="checkbox" />{{ tr('保存为本项目后续章节的默认参数') }}</label>
+          <div v-if="parametersOnly" class="batch-video-remember">
+            <AppSwitch v-model="rememberDefaults" size="sm" :label="tr('保存为本项目后续章节的默认参数')" />
+          </div>
 
           <AppScrollArea v-if="!parametersOnly" class="batch-video-dialog__scroller" :aria-label="tr('可选择的分镜列表')">
             <div class="batch-video-dialog__grid">
@@ -340,7 +411,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
 .batch-video-dialog__settings > label { display: grid; min-width: 0; gap: 6px; color: var(--app-text-muted); font-size: 10px; font-weight: 650; }
 .batch-video-toggles { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 10px; padding: 12px 20px; }
 .batch-video-auto-enhancement { min-width: 0; margin-top: 0; }
-.batch-video-auto-enhancement :deep(.auto-enhancement-toggle) { min-height: 84px; border-radius: 11px; }
+.batch-extra-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.batch-pill-group { display: grid; gap: 6px; }
+.batch-pill-label { display: inline-flex; align-items: center; gap: 4px; color: var(--app-text-secondary); font-size: 12px; font-weight: 500; }
+.batch-help { display: inline-flex; align-items: center; color: var(--app-text-muted); cursor: help; }
+.batch-pill-track { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; padding: 4px; border-radius: 11px; background: var(--app-surface-muted); border: 1px solid var(--app-border); }
+.batch-pill-btn { min-height: 32px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--app-text-secondary); font-family: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.batch-pill-btn.is-selected { color: var(--app-text); font-weight: 600; background: var(--app-surface); border-color: var(--app-border); box-shadow: 0 2px 6px rgb(15 23 42 / 8%); }
+.batch-pill-btn:disabled { opacity: .4; cursor: not-allowed; }
 .batch-video-remember{display:flex;align-items:center;gap:8px;margin:0 20px 12px;color:var(--app-text-secondary);font-size:12px}.batch-video-dialog__body{min-height:0;overflow-y:auto}.batch-video-dialog.is-parameters .batch-video-dialog__footer{justify-content:flex-end}
 .batch-video-dialog__settings :deep(.app-select) { min-width: 0; }
 .batch-video-last-frame { display: grid; min-height: 84px; grid-template-columns: 17px minmax(0,1fr) 34px; align-items: center; gap: 10px; padding: 12px; border: 1px solid var(--app-border); border-radius: 11px; color: var(--app-text-secondary); background: var(--app-surface-muted); text-align: left; cursor: pointer; }

@@ -32,7 +32,7 @@ it('uploads locally with the captured destination and reports API errors', async
   vi.mocked(request).mockResolvedValueOnce({ data: { direct: false } })
   vi.mocked(uploadWithProgress).mockResolvedValueOnce({ status: 200, text: JSON.stringify({ code: 400, message: '文件过大' }) })
   await expect(libraryApi.upload(new File(['clip'], 'clip.mp4'), 6)).rejects.toThrow('文件过大')
-  const form = vi.mocked(uploadWithProgress).mock.calls[0]![1]
+  const form = vi.mocked(uploadWithProgress).mock.calls[0]![1] as FormData
   expect(form.get('folder_id')).toBe('6')
   expect(form.get('source')).toBe('false')
 })

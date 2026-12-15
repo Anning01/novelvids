@@ -131,7 +131,15 @@ export interface AgentCapabilities {
   enabled: boolean
   can_write: boolean
   max_targets: number
-  models: { id: number; name: string; model: string; concurrency: number }[]
+  models: { id: number; name: string; model: string; concurrency: number; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }[]
+}
+
+export interface StoryboardProductionOptions {
+  skill_id?: number | null
+  shot_duration_max?: number | null
+  video_model_config_id?: number | null
+  generate_blocking_maps?: boolean | null
+  sheet_model_config_id?: number | null
 }
 
 export interface ProductionIntent {
@@ -141,7 +149,8 @@ export interface ProductionIntent {
   request_id: string
   media_model_config_id?: number | null
   variant_id?: number | null
-  video_options?: VideoGenerationOptions | null
+  video_options?: Partial<VideoGenerationOptions> | null
+  storyboard_options?: StoryboardProductionOptions | null
   replace_existing?: boolean
 }
 
@@ -154,6 +163,8 @@ export interface AgentRunInput {
   chapter_id: number | null
   model_config_id: number | null
   targets: AgentTarget[]
+  focus_targets?: AgentTarget[]
+  workspace_context?: { phase: 'script' | 'settings' | 'storyboard' | 'video' } | null
   write_scope?: 'selected' | 'chapter' | 'project' | 'read_only'
 }
 

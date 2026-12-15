@@ -141,6 +141,12 @@ watch(() => props.asset.id, () => {
   void loadVariants()
 }, { immediate: true })
 
+watch(() => props.initialVariantId, (nextVariantId) => {
+  if (!nextVariantId) return
+  const target = variants.value.find(variant => variant.id === nextVariantId)
+  if (target && selectedVariantId.value !== target.id) selectVariant(target)
+})
+
 watch(() => props.draft, draft => {
   if (!draft) {
     editingId.value = null

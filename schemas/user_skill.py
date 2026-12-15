@@ -53,7 +53,7 @@ class UserSkillUpdate(UserSkillInput):
 
 class SkillPreferenceInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    skill_id: int = Field(ge=0)
+    skill_id: int = Field(ge=-10)
 
 
 class SkillStatusInput(BaseModel):

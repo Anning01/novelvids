@@ -55,7 +55,7 @@ def open_source(source):
         mime, file = source.content_type, BytesIO(source.content)
     elif isinstance(source, Path):
         # Internal callers may upload private exports without publishing them under /media/.
-        mime = mimetypes.guess_type(source.name)[0] or "application/octet-stream"
+        mime = "application/x-subrip" if source.suffix.lower() == ".srt" else (mimetypes.guess_type(source.name)[0] or "application/octet-stream")
         file = source.open("rb")
     elif source.startswith("data:"):
         header, separator, encoded = source.partition(",")
@@ -71,7 +71,7 @@ def open_source(source):
         path = (root / source.removeprefix("/media/")).resolve()
         if not source.startswith("/media/") or not path.is_relative_to(root) or not path.is_file():
             raise VideoProviderError("本地参考素材不存在")
-        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        mime = "application/x-subrip" if path.suffix.lower() == ".srt" else (mimetypes.guess_type(path.name)[0] or "application/octet-stream")
         file = path.open("rb")
     with file:
         yield mime, file
@@ -87,8 +87,8 @@ def inline_local_image(source):
 class OriginalWriter:
     def __init__(self, file, mime):
         mime = mime.partition(";")[0].strip().lower()
-        if mime.split("/", 1)[0] not in {"image", "video", "audio"}:
-            raise VideoProviderError("仅模型使用的图片、视频和音频可申请临时上传")
+        if mime.split("/", 1)[0] not in {"image", "video", "audio"} and mime not in {"application/x-subrip", "text/srt"}:
+            raise VideoProviderError("仅模型使用的图片、视频、音频和 SRT 字幕可申请临时上传")
         self.content_type = MIME_ALIASES.get(mime, mime)
         self.file = file
         self.digest = sha256()
@@ -166,12 +166,26 @@ async def file_chunks(path):
 
 def trusted_oss_upload(url, media_ref):
     parts = urlsplit(url)
-    return (
-        parts.scheme == "https" and parts.hostname
-        and re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname)
-        and parts.port in (443, None) and not parts.username and not parts.password and not parts.fragment
-        and parts.path == urlsplit(media_ref).path
-    )
+    ref_path = urlsplit(media_ref).path
+    if parts.username or parts.password or parts.fragment or not parts.hostname:
+        return False
+    if (
+        parts.scheme == "https"
+        and (
+            re.fullmatch(r"[a-z0-9-]+\.oss-[a-z0-9-]+\.aliyuncs\.com", parts.hostname)
+            or re.fullmatch(r"[a-z0-9.-]+\.r2\.cloudflarestorage\.com", parts.hostname)
+        )
+        and parts.port in (443, None)
+        and (parts.path == ref_path or parts.path.endswith(ref_path))
+    ):
+        return True
+    if (
+        parts.scheme == "http"
+        and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+        and parts.path.endswith(ref_path)
+    ):
+        return True
+    return False
 
 
 def cat_api_base_url(base_url: str) -> str:
@@ -261,7 +275,7 @@ class StudioMediaClient:
 def studio_client(team_id, *, base_url=None, api_key=None):
     if settings.DEPLOYMENT_ROLE != "studio":
         return None
-    if api_key and api_key.startswith("nv_") and base_url:
+    if api_key and api_key.startswith(("nv_", "sk-")) and base_url:
         return StudioMediaClient(base_url, api_key, team_id)
     if not base_url and not api_key and settings.STUDIO_PLATFORM_BASE_URL and settings.STUDIO_PLATFORM_API_KEY:
         return StudioMediaClient(settings.STUDIO_PLATFORM_BASE_URL, settings.STUDIO_PLATFORM_API_KEY, team_id)

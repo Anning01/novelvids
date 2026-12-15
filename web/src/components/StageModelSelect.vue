@@ -3,11 +3,12 @@ import { ref, watch } from 'vue'
 import AppSelect from './AppSelect.vue'
 import AppButton from './AppButton.vue'
 import { skillsApi } from '@/features/creation-agent/skillsApi'
+import { toGroupedSelectOption, type GroupedOptionMeta } from '@/shared/groupedModelOptions'
 import { tr } from '@/i18n'
 
 const props = defineProps<{ projectId: number; stage: 'assets' | 'storyboard'; label: string; disabled: boolean }>()
 const selected = defineModel<string>({ required: true })
-const options = ref<{ value: string; label: string }[]>([])
+const options = ref<GroupedOptionMeta[]>([])
 const error = ref('')
 const loading = ref(false)
 const retry = ref(0)
@@ -23,7 +24,7 @@ watch([() => props.projectId, retry], async (_, _previous, onCleanup) => {
   try {
     const { data } = await skillsApi.models()
     if (!current) return
-    options.value = data.map(model => ({value: String(model.id), label: model.name || model.model}))
+    options.value = data.map(model => toGroupedSelectOption(model))
     const saved = sessionStorage.getItem(preferenceKey())
     selected.value = options.value.find(option => option.value === saved)?.value ?? ''
   } catch (caught) {

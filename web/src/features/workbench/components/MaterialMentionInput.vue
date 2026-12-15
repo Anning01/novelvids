@@ -5,6 +5,7 @@ import type { MaterialMention, MaterialMentionOption } from './materialMentionTy
 import { AudioLines, Clock3, FileText, Film, Image as ImageIcon, Search } from 'lucide-vue-next';
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, render, watch } from 'vue';
 import { DURATION_MENTION_SOURCE, parseDurationMention } from '@/shared/durationMention';
+import { findPlainDirectorCutDuration, splitDirectorDialogueLine } from '@/shared/directorPromptTokens';
 
 const props = defineProps<{
   modelValue: string;
@@ -51,6 +52,14 @@ const menuStyle = ref<Record<string, string>>({});
 const activeIndex = ref(0);
 const focused = ref(false);
 const selectedMentionElement = ref<HTMLElement | null>(null);
+const durationAnchor = ref<HTMLElement | null>(null);
+const durationInput = ref<HTMLInputElement | null>(null);
+const durationEditorOpen = ref(false);
+const durationValue = ref<string | number>('');
+const durationPosition = ref({ left: 0, top: 0 });
+const durationStyle = computed(() => ({ left: `${durationPosition.value.left}px`, top: `${durationPosition.value.top}px` }));
+const durationNumber = computed(() => Number(durationValue.value));
+const durationIsValid = computed(() => Number.isFinite(durationNumber.value) && durationNumber.value > 0 && durationNumber.value <= 30);
 const failedPreviewUrls = ref(new Set<string>());
 const listboxId = `material-mentions-${Math.random().toString(36).slice(2, 9)}`;
 let applyingDom = false;
@@ -308,6 +317,46 @@ function createDurationElement(marker: string, seconds: number | null) {
   return token;
 }
 
+function appendSegmentWithMentions(target: HTMLElement, segment: string, pattern: RegExp | null) {
+  if (!segment)
+    return;
+  const plainDuration = findPlainDirectorCutDuration(segment);
+  let cursor = 0;
+  if (pattern) {
+    pattern.lastIndex = 0;
+    for (const match of segment.matchAll(pattern)) {
+      const index = match.index ?? 0;
+      if (plainDuration && plainDuration.index >= cursor && plainDuration.index < index) {
+        appendText(target, segment.slice(cursor, plainDuration.index));
+        target.append(createDurationElement(plainDuration.raw, plainDuration.seconds));
+        cursor = plainDuration.index + plainDuration.length;
+      }
+      if (index < cursor)
+        continue;
+      appendText(target, segment.slice(cursor, index));
+      const duration = parseDurationMention(match[0]);
+      const mention = props.mentions.find(item => item.syntax === match[0])
+        || props.mentions.find(item => item.name === markerName(match[0]));
+      if (duration) {
+        target.append(createDurationElement(match[0], duration.seconds));
+      }
+      else if (mention) {
+        target.append(createMentionElement(mention, match[0]));
+      }
+      else {
+        appendText(target, match[0]);
+      }
+      cursor = index + match[0].length;
+    }
+  }
+  if (plainDuration && plainDuration.index >= cursor) {
+    appendText(target, segment.slice(cursor, plainDuration.index));
+    target.append(createDurationElement(plainDuration.raw, plainDuration.seconds));
+    cursor = plainDuration.index + plainDuration.length;
+  }
+  appendText(target, segment.slice(cursor));
+}
+
 function syncEditor() {
   const root = editor.value;
   if (!root || (document.activeElement === root && serializeEditor() === props.modelValue))
@@ -317,27 +366,23 @@ function syncEditor() {
   clearDurationIcons();
   root.replaceChildren();
   const pattern = mentionPattern();
-  let cursor = 0;
-  if (pattern) {
-    for (const match of props.modelValue.matchAll(pattern)) {
-      const index = match.index ?? 0;
-      appendText(root, props.modelValue.slice(cursor, index));
-      const duration = parseDurationMention(match[0]);
-      const mention = props.mentions.find(item => item.syntax === match[0])
-        || props.mentions.find(item => item.name === markerName(match[0]));
-      if (duration) {
-        root.append(createDurationElement(match[0], duration.seconds));
-      }
-      else if (mention) {
-        root.append(createMentionElement(mention, match[0]));
-      }
-      else {
-        appendText(root, match[0]);
-      }
-      cursor = index + match[0].length;
+  const lines = props.modelValue.split('\n');
+  lines.forEach((line, lineIndex) => {
+    if (lineIndex > 0)
+      appendText(root, '\n');
+    const dialogue = splitDirectorDialogueLine(line);
+    if (dialogue) {
+      appendSegmentWithMentions(root, dialogue.prefix, pattern);
+      const pill = document.createElement('span');
+      pill.className = 'workbench-inline-dialogue';
+      pill.dataset.dialoguePill = 'true';
+      appendText(pill, dialogue.speech);
+      root.append(pill);
     }
-  }
-  appendText(root, props.modelValue.slice(cursor));
+    else {
+      appendSegmentWithMentions(root, line, pattern);
+    }
+  });
   applyingDom = false;
   if (preservedSelection) {
     placeSelectionAtOffsets(
@@ -713,12 +758,20 @@ function handleKeydown(event: KeyboardEvent) {
 }
 
 function handleCapturedKeydown(event: KeyboardEvent) {
+  if ((event.key === 'Escape' || event.key === 'Esc') && durationEditorOpen.value) {
+    event.preventDefault();
+    closeDurationEditor();
+    return;
+  }
   if ((event.key === 'Escape' || event.key === 'Esc') && menuOpen.value && document.activeElement === editor.value)
     cancelMentionSearch(event);
 }
 
 function handleCapturedPointerdown(event: PointerEvent) {
-  if (container.value?.contains(event.target as Node))
+  const target = event.target;
+  if (durationEditorOpen.value && target instanceof Element && !target.closest('.workbench-duration-editor') && !target.closest('.workbench-inline-mention.is-duration'))
+    closeDurationEditor();
+  if (container.value?.contains(target as Node))
     lastExternalPointerDownAt = 0;
   else
     lastExternalPointerDownAt = Date.now();
@@ -784,12 +837,69 @@ function chooseMaterial(material: MaterialMentionOption) {
   emit('add', material, nextPrompt);
 }
 
+function parseDurationMarkerSeconds(marker = '') {
+  const mention = parseDurationMention(marker);
+  if (mention?.seconds !== null && mention?.seconds !== undefined)
+    return String(mention.seconds);
+  const plain = /^(\d+(?:\.\d+)?)(?:s|秒)$/i.exec(marker.trim());
+  return plain ? plain[1]! : '';
+}
+
+function openDurationEditor(anchor: HTMLElement) {
+  durationAnchor.value = anchor;
+  durationValue.value = parseDurationMarkerSeconds(anchor.dataset.marker);
+  const rect = anchor.getBoundingClientRect();
+  const width = Math.min(236, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+  const desiredTop = rect.bottom + 8;
+  durationPosition.value = {
+    left,
+    top: desiredTop + 160 > window.innerHeight ? Math.max(12, rect.top - 168) : desiredTop,
+  };
+  durationEditorOpen.value = true;
+  trigger.value = null;
+  void nextTick(() => durationInput.value?.focus());
+}
+
+function closeDurationEditor() {
+  durationEditorOpen.value = false;
+  durationAnchor.value = null;
+}
+
+function confirmDuration() {
+  if (!durationIsValid.value || !durationAnchor.value)
+    return;
+  const anchor = durationAnchor.value;
+  const normalized = durationNumber.value;
+  const before = serializeEditor();
+  const plainSeconds = /^\d+(?:\.\d+)?(?:s|秒)$/i.test((anchor.dataset.marker || '').trim());
+  anchor.dataset.marker = plainSeconds ? `${normalized}s` : tr('@{镜头时长:{p0}s}', { p0: normalized });
+  const label = anchor.querySelector('.workbench-inline-mention__name');
+  if (label)
+    label.textContent = `${normalized}s`;
+  anchor.setAttribute('aria-label', tr('视频时长 {p0} 秒', { p0: normalized }));
+  anchor.title = anchor.getAttribute('aria-label')!;
+  const after = serializeEditor();
+  if (after !== before) {
+    recordMentionHistory({
+      before,
+      after,
+      undoCaretOffset: before.length,
+      redoCaretOffset: after.length,
+    });
+    emit('update:modelValue', after);
+  }
+  closeDurationEditor();
+}
+
 function handleEditorClick(event: MouseEvent) {
   const token = (event.target as HTMLElement).closest<HTMLElement>('.workbench-inline-mention');
   editor.value?.querySelectorAll('.workbench-inline-mention.is-selected').forEach(item => item.classList.remove('is-selected'));
   token?.classList.add('is-selected');
   selectedMentionElement.value = token ?? null;
   trigger.value = null;
+  if (token?.classList.contains('is-duration'))
+    openDurationEditor(token);
 }
 
 function closeAfterBlur() {
@@ -891,5 +1001,50 @@ defineExpose({ focus: () => editor.value?.focus(), insertMaterial });
       </div>
       <p v-else> {{ tr('没有可引用的素材') }} </p>
     </div>
+
+    <Teleport to="body">
+      <form
+        v-if="durationEditorOpen"
+        class="workbench-duration-editor"
+        :style="durationStyle"
+        @submit.prevent="confirmDuration"
+        @pointerdown.stop
+      >
+        <strong>{{ tr('更改时间') }}</strong>
+        <label>
+          <input
+            ref="durationInput"
+            v-model="durationValue"
+            type="number"
+            min="0.5"
+            max="30"
+            step="any"
+            inputmode="decimal"
+            :placeholder="tr('时长（秒）')"
+            :aria-label="tr('时长（秒）')"
+          >
+          <span>s</span>
+        </label>
+        <div class="workbench-duration-editor__actions">
+          <button type="button" class="workbench-duration-editor__btn" @click="closeDurationEditor">{{ tr('取消') }}</button>
+          <button type="submit" class="workbench-duration-editor__btn is-primary" :disabled="!durationIsValid">{{ tr('确认') }}</button>
+        </div>
+      </form>
+    </Teleport>
   </div>
 </template>
+
+<style scoped>
+.workbench-duration-editor { position: fixed; z-index: 1650; display: grid; width: min(236px, calc(100vw - 24px)); gap: 10px; padding: 13px; border: 1px solid var(--vf-border-subtle, var(--app-border, #e3e5ec)); border-radius: 13px; color: var(--vf-text-primary, var(--app-text, #303442)); background: var(--vf-bg-elevated, var(--app-surface-raised, #fff)); box-shadow: 0 14px 34px rgb(15 23 42 / 18%); }
+.workbench-duration-editor > strong { font-size: 12px; font-weight: 650; }
+.workbench-duration-editor > label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.workbench-duration-editor input { width: 100%; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--vf-border-subtle, var(--app-border, #e3e5ec)); border-radius: 8px; outline: 0; color: inherit; background: var(--vf-bg-muted, var(--app-surface, #f8f9fc)); font: inherit; font-size: 12px; }
+.workbench-duration-editor input:focus { border-color: var(--vf-accent, var(--app-accent, #5b5cf6)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--vf-accent, var(--app-accent, #5b5cf6)) 16%, transparent); }
+.workbench-duration-editor > label > span { color: var(--vf-text-secondary, var(--app-text-secondary, #656b7b)); font-size: 11px; font-weight: 650; }
+.workbench-duration-editor__actions { display: flex; justify-content: flex-end; gap: 8px; }
+.workbench-duration-editor__btn { height: 28px; padding: 0 11px; border: 1px solid var(--vf-border-subtle, var(--app-border, #e3e5ec)); border-radius: 7px; color: var(--vf-text-secondary, var(--app-text-secondary, #656b7b)); background: var(--vf-bg-muted, var(--app-surface-muted, #f2f3f7)); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.workbench-duration-editor__btn:hover:not(:disabled) { color: var(--vf-text-primary, var(--app-text, #303442)); border-color: var(--vf-border-strong, var(--app-border-strong, #d3d6e0)); }
+.workbench-duration-editor__btn.is-primary { border-color: var(--vf-accent, var(--app-accent, #5b5cf6)); color: #fff; background: var(--vf-accent, var(--app-accent, #5b5cf6)); }
+.workbench-duration-editor__btn:disabled { opacity: .5; cursor: not-allowed; }
+.workbench-duration-editor__btn:focus-visible { outline: 2px solid var(--vf-accent, var(--app-accent, #5b5cf6)); outline-offset: 1px; }
+</style>

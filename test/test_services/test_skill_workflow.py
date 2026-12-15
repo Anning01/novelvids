@@ -363,7 +363,7 @@ async def test_storyboard_replacement_keeps_original_until_candidate_saves_atomi
     wire.update(duration=float(candidate.duration.removesuffix('s')), visible_asset_names=[],
                 actions=[{'start': 0, 'end': 4, 'text': 'rain falls.'}])
     requests = mock_model(monkeypatch, {'shots': [wire]})
-    task = await scene_controller.generate(chapter.id, replace_existing=True)
+    task = await scene_controller.generate(chapter.id, replace_existing=True, skill_id=0)
     assert await Scene.filter(id=old.id).exists()
     await ai_task_executor.run(task)
     await task.refresh_from_db()

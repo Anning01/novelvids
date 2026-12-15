@@ -21,6 +21,8 @@ import AgentQueryResults from './AgentQueryResults.vue'
 import AgentComposer from './AgentComposer.vue'
 import AgentConversationMenu from './AgentConversationMenu.vue'
 import AgentTargetPicker from './AgentTargetPicker.vue'
+import TaskSkillPicker from './TaskSkillPicker.vue'
+import type { TextTask } from './skillsApi'
 import AgentSetupState from './AgentSetupState.vue'
 import AgentDisclosure from './AgentDisclosure.vue'
 import AgentActivity from './AgentActivity.vue'
@@ -54,6 +56,10 @@ const pickerOpen = ref(false)
 const writeScope = ref<'chapter' | 'project' | 'read_only'>('chapter')
 
 const effectiveWriteScope = computed(() => !props.chapterId && writeScope.value === 'chapter' ? 'project' : writeScope.value)
+const skillTask = computed<TextTask | null>(() =>
+  props.phase === 'storyboard' ? 'storyboard' : props.phase === 'script' ? 'screenplay' : props.phase === 'settings' ? 'assets' : null)
+const panelSkillId = ref<number | undefined>(undefined)
+watch(skillTask, () => { panelSkillId.value = undefined })
 
 function changeWriteScope(next: string) {
   if (next === writeScope.value) return
@@ -77,21 +83,18 @@ const ready = computed(() => writable.value && Boolean(store.capabilities?.model
 const failedRequest = computed(() => store.currentRun?.status === 4
   ? store.messages.find(message => message.role === 'user' && message.task_id === store.currentRun?.task_id)?.content : undefined)
 const targets = computed(() => workspace.selection.map(option => option.target))
+const focusTargets = computed<AgentTarget[]>(() => targets.value.length ? [] : (props.selectedTargets ?? []))
+const focusOptions = computed<AgentTargetOption[]>(() => focusTargets.value.map(target => options.value.find(option => option.key === targetKey(target))
+  ?? { target, label: target.kind === 'scene' ? tr('当前分镜') : tr('当前图片设定') }))
 const allOptions = computed(() => [...new Map([
   ...workspace.selection.map(option => ({ ...option, key: targetKey(option.target) })), ...options.value,
 ].map(option => [option.key, option])).values()])
-const suggestions = computed(() => targets.value.length ? [
+const suggestions = computed(() => (targets.value.length || focusTargets.value.length) ? [
   tr('光线更柔和，保留人物外貌和服装。'),
   tr('画面更有电影感，每个分镜独立完整描述。'),
 ] : [tr('先聊聊这个故事适合怎样的画面风格。'), tr('帮我梳理人物与场景需要保持一致的设定。')])
 const welcomeHint = computed(() => targets.value.length ? tr('已指定操作对象，直接说出你希望的变化。')
   : tr('可以查找设定、新增分镜或调整画面。直接描述要求，助手会在当前范围内找到对象。'))
-
-function applyDefaults() {
-  if (workspace.scopeEdited || store.busy) return
-  workspace.select((props.selectedTargets ?? []).map(target => options.value.find(option => option.key === targetKey(target))
-    ?? { target, label: target.kind === 'scene' ? tr('当前分镜') : tr('当前图片设定') }), false)
-}
 
 function selectSuggestion(text: string) { draft.value = text; void nextTick(() => composer.value?.focus()) }
 function removeTarget(option: AgentTargetOption) {
@@ -160,7 +163,6 @@ async function loadTargets(more = false) {
     catalogPage.value = page
     hasMoreAssets.value = page < (assets?.data.pagination.pages ?? 0)
     hasMoreScenes.value = page < (scenes?.data.pagination.pages ?? 0)
-    if (!more) applyDefaults()
     await refreshTargetStatus()
   } catch (error) { notice.error(error instanceof Error ? error.message : tr('无法加载当前对象')) }
   finally { if (epoch === catalogEpoch) catalogLoading.value = false }
@@ -204,7 +206,6 @@ watch(() => [props.projectId, props.chapterId], () => {
 watch(() => store.capabilities?.models, models => {
   if (workspace.modelId && !models?.some(model => String(model.id) === workspace.modelId)) workspace.modelId = ''
 })
-watch(() => (props.selectedTargets ?? []).map(targetKey).join('|'), applyDefaults)
 watch(() => [ready.value, store.loading], () => {
   if (ready.value && !store.loading) void nextTick(() => { messageList.value?.scrollToBottom(false) })
 })
@@ -231,8 +232,15 @@ async function send(text: string) {
   const scope = writeScope.value === 'read_only' ? 'read_only' : targets.value.length ? 'selected' : effectiveWriteScope.value
   // For a chapter retry, the server can reuse the previous extraction model unless the user picked one.
   const requestedModel = scope === 'chapter' ? workspace.modelId : modelId.value
-  if (await store.send({ message: text.trim(), chapter_id: props.chapterId || null, model_config_id: Number(requestedModel) || null,
-    targets: targets.value, write_scope: scope })) {
+  if (await store.send({
+    message: text.trim(),
+    chapter_id: props.chapterId || null,
+    model_config_id: Number(requestedModel) || null,
+    targets: targets.value,
+    ...(focusTargets.value.length ? { focus_targets: focusTargets.value } : {}),
+    ...(props.phase ? { workspace_context: { phase: props.phase } } : {}),
+    write_scope: scope,
+  })) {
     workspace.drafts[key] = ''
     // The first accepted request creates a conversation with its own draft slot.
     workspace.drafts[draftKey.value] = ''
@@ -255,7 +263,11 @@ async function confirmProduction(pending: import('./types').PendingProduction) {
     const { model_config_id, ...options } = props.videoDefaults
     const overrides = Object.fromEntries(Object.entries(intent.video_options ?? {}).filter(([key, value]) =>
       value != null && !(key === 'reference_media' && Array.isArray(value) && !value.length)))
-    return { ...intent, media_model_config_id: model_config_id, video_options: { ...options, ...overrides } }
+    return {
+      ...intent,
+      media_model_config_id: intent.media_model_config_id ?? model_config_id,
+      video_options: { ...options, ...overrides },
+    }
   })
   await store.send({ request_id: pending.confirmation_request_id, message: pending.message,
     chapter_id: pending.chapter_id, targets: pending.targets, write_scope: pending.write_scope,
@@ -423,18 +435,24 @@ onMounted(() => {
         <p class="creation-agent-panel__round-status">{{ tr('复用已完成步骤；已扣费但结果缺失的步骤直接重做，会产生新费用。执行中的请求不会重复提交。') }}</p>
       </template>
       <AppButton v-else-if="!store.busy && (store.currentRun?.usage.turn_limited || store.currentRun?.status === 4)" size="xs" @click="composer?.focus()">{{ tr('继续对话') }}</AppButton>
-      <p v-if="store.error" class="creation-agent-panel__error" role="alert">{{ store.error }}<template v-if="failedRequest"><AppButton size="xs" @click="editFailedRequest">{{ tr('编辑后重试') }}</AppButton><AppButton size="xs" @click="router.push('/settings')">{{ tr('查看设置') }}</AppButton></template><AppButton v-else-if="!store.busy" size="xs" @click="store.open(projectId)">{{ tr('重新连接') }}</AppButton></p>
+      <p v-if="store.error" class="creation-agent-panel__error" role="alert">{{ store.error }}<template v-if="failedRequest"><AppButton size="xs" @click="editFailedRequest">{{ tr('编辑后重试') }}</AppButton><AppButton size="xs" @click="router.push('/models')">{{ tr('查看设置') }}</AppButton></template><AppButton v-else-if="!store.busy" size="xs" @click="store.open(projectId)">{{ tr('重新连接') }}</AppButton></p>
       <AppButton v-if="store.currentRun && !store.streamConnected && store.busy && store.error" size="xs" @click="store.follow(store.currentRun.task_id)"><RefreshCw :size="13" />{{ tr('重新连接') }}</AppButton>
       <p v-if="pendingCount" class="creation-agent-panel__constraint-notice"><button type="button" @click="pickerOpen = true">{{ pendingCount }} {{ tr('个对象有新设定待应用') }} <span>{{ tr('查看') }}</span></button></p>
       <p v-if="statusError && (pickerOpen || targets.length)" class="creation-agent-panel__constraint-notice" role="status">{{ statusError }}</p>
       </AgentDisclosure>
       <AgentComposer ref="composer" v-model="draft" v-model:model-id="modelId" :models="store.capabilities?.models || []" :disabled="!ready || store.loading || store.sessionBusy || operationBusy || suspended" :busy="store.busy" :submitting="store.submitting" @submit="send" @stop="operation(store.stop)">
         <template #context>
+          <div v-if="skillTask && writable" class="creation-agent-panel__skill-capsule">
+            <TaskSkillPicker v-model="panelSkillId" :task="skillTask" :disabled="store.busy || store.submitting || suspended" capsule />
+          </div>
           <AgentDisclosure v-if="targets.length" class="creation-agent-panel__references" :title="tr('引用 {p0}', { p0: targets.length })" :summary="workspace.selection.map(option => option.label).join('、')">
           <div class="creation-agent-panel__selected" :aria-label="tr('已选修改对象')">
             <span v-for="option in workspace.selection" :key="targetKey(option.target)" :title="option.label"><span class="creation-agent-panel__selected-label">{{ option.label.replace(/@\{([^{}]+)\}/g, '$1') }}</span><button type="button" :disabled="store.busy" :aria-label="tr('移除{p0}', { p0: option.label })" @click="removeTarget(option)"><X :size="12" /></button></span>
           </div>
           </AgentDisclosure>
+          <div v-else-if="focusOptions.length" class="creation-agent-panel__focus-hint" :aria-label="tr('当前页面焦点')">
+            <span>{{ tr('当前焦点') }}：{{ focusOptions.map(option => option.label.replace(/@\{([^{}]+)\}/g, '$1')).join('、') }}</span>
+          </div>
         </template>
         <template #tools>
           <AgentTargetPicker v-model="selected" v-model:open="pickerOpen" :options="allOptions" :limit="store.capabilities?.max_targets || 1" :loading="catalogLoading" :has-more="hasMoreAssets || hasMoreScenes" :disabled="store.busy" :pending="pendingConstraints" @refresh="loadTargets()" @more="loadTargets(true)" @done="nextTick(() => composer?.focus())" />
@@ -482,7 +500,9 @@ onMounted(() => {
 .creation-agent-panel__status { color: var(--app-text-secondary); margin-bottom: 8px; font-size: 12px; }
 .creation-agent-panel__constraint-notice button { color: inherit; background: transparent; font: inherit; cursor: pointer; }.creation-agent-panel__constraint-notice button span { color: var(--app-accent); margin-left: 6px; }
 .creation-agent-panel__boundary { display: flex; justify-content: space-between; gap: 6px; margin: 5px 2px 0; font-size: 10px; color: var(--app-text-muted); }
+.creation-agent-panel__skill-capsule { padding: 6px 8px 0; min-width: 0; }
 .creation-agent-panel__references { padding: 2px 8px 0; box-sizing: border-box; }
+.creation-agent-panel__focus-hint { padding: 3px 10px 0; color: var(--app-text-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .creation-agent-panel__run-details { margin-bottom: 4px; }
 .creation-agent-panel__pending-chip { padding: 3px 6px; flex-shrink: 0; border-radius: 5px; color: var(--app-text-secondary); background: var(--app-surface-muted); font: inherit; font-size: 10px; cursor: pointer; }
 .creation-agent-panel__pending-chip:hover { color: var(--app-accent); background: var(--app-accent-soft); }

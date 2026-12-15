@@ -5,18 +5,22 @@ from pathlib import Path
 import httpx
 from fastapi import HTTPException
 
-from services.releases import LOCAL, REPO, TAG, version_key
+from services.releases import LOCAL as _DEFAULT_LOCAL, REPO, TAG, refresh_local_release, version_key
 
+LOCAL = _DEFAULT_LOCAL
 _latest = None
 _checked = 0.0
 _lock = asyncio.Lock()
 SOCKET = Path("/run/novelvids-update/control.sock")
 
 
-async def latest_release():
+async def latest_release(force: bool = False):
     global _latest, _checked
+    if LOCAL is _DEFAULT_LOCAL:
+        refresh_local_release()
     async with _lock:
-        if _checked and time.monotonic() - _checked < 300:
+        now = time.monotonic()
+        if _checked and (now - _checked < (3 if force else 300)):
             return _latest
         try:
             async with httpx.AsyncClient(timeout=5, follow_redirects=True) as client:
@@ -36,8 +40,15 @@ async def latest_release():
                     raise ValueError("Tag mismatch")
                 minimum = manifest["minimum"]
                 required = [key for key, value in minimum.items() if version_key(value) > version_key(LOCAL["version"])]
-                _latest = dict(version=tag[1:], required=required, summary=str(manifest["summary"])[:240],
-                               summary_en=str(manifest["summary_en"])[:240], online=manifest.get("update_format") == 1)
+                _latest = dict(
+                    version=tag[1:],
+                    required=required,
+                    summary=str(manifest["summary"])[:240],
+                    summary_en=str(manifest["summary_en"])[:240],
+                    online=manifest.get("update_format") == 1,
+                    published_at=str(release.get("published_at") or ""),
+                    html_url=str(release.get("html_url") or f"https://github.com/{REPO}/releases/tag/{tag}"),
+                )
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             pass  # Keep the last verified release when the feed is unavailable.
         _checked = time.monotonic()

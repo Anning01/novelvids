@@ -82,6 +82,9 @@ async def generate_scene(
         skill_id=generate_data.skill_id,
         sheet_model_config_id=generate_data.sheet_model_config_id,
         generate_blocking_maps=generate_data.generate_blocking_maps if 'generate_blocking_maps' in generate_data.model_fields_set else None,
+        video_model_config_id=generate_data.video_model_config_id,
+        shot_duration_max=generate_data.shot_duration_max,
+        auto_optimize_video_prompts=generate_data.auto_optimize_video_prompts,
         team_id=ctx.team_id,
         user_id=ctx.user.id if ctx.user else None,
     )

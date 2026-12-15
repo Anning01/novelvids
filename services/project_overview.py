@@ -70,48 +70,91 @@ async def project_overview(team_id: int | None = None) -> ProjectOverview:
     return await asyncio.shield(task)
 
 
-async def _clip_overviews(projects) -> dict[int, ClipOverview]:
-    ids = [p["id"] for p in projects if p["author"] == CLIP_AUTHOR]
-    if not ids:
-        return {}
+def _clip_overviews_from_rows(projects) -> dict[int, ClipOverview]:
     clips = {}
-    for key, raw in await Novel.filter(id__in=ids).values_list("id", "project_setting"):
+    for p in projects:
+        if p["author"] != CLIP_AUTHOR:
+            continue
+        raw = p.get("project_setting")
         try:
-            settings = _mapping(json.loads(raw or "{}"))
+            settings = _mapping(json.loads(raw or "{}")) if isinstance(raw, str) else _mapping(raw)
         except ValueError:
             settings = {}
         kind = settings.get("task_type")
         if kind == "image" and settings.get("output_format") == "gif":
             kind = "gif"
-        clips[key] = ClipOverview(kind=kind if kind in ("image", "gif", "video") else None,
-                                  resolution=settings.get("resolution") if isinstance(settings.get("resolution"), str) else None)
+        clips[p["id"]] = ClipOverview(
+            kind=kind if kind in ("image", "gif", "video") else None,
+            resolution=settings.get("resolution") if isinstance(settings.get("resolution"), str) else None,
+        )
     return clips
+
+
+async def _batch_super_admin_ids(voices) -> set[int]:
+    from config import settings as app_settings
+    if not app_settings.AUTH_ENABLED or not voices:
+        return set()
+    creator_ids = {v.created_by for v in voices if getattr(v, "created_by", None)}
+    if not creator_ids:
+        return set()
+    from auth.models import User
+    return set(await User.filter(id__in=list(creator_ids), is_super_admin=True).values_list("id", flat=True))
+
+
+def _voice_accessible_fast(voice: AudioReference, *, team_id: int | None, created_by: int | None, super_admin_ids: set[int]) -> bool:
+    if voice.source == "system" or voice.team_id == 0:
+        return True
+    if voice.created_by and voice.created_by in super_admin_ids:
+        return True
+    if voice.team_id is not None:
+        return voice.team_id == team_id
+    if created_by is not None:
+        return voice.created_by == created_by
+    return team_id is None and voice.created_by is None
 
 
 async def _load_project_overview(team_id: int | None) -> ProjectOverview:
     projects = await Novel.filter(**({"team_id": team_id} if team_id is not None else {})).values(
         "id", "name", "author", "description", "cover", "total_chapters", "workflow_kind",
-        "aspect_ratio", "resolution", "tags", "project_type", "created_at", "updated_at",
+        "aspect_ratio", "resolution", "tags", "project_type", "project_setting", "created_at", "updated_at",
         "narrator_audio_reference_id",
         "team_id", "created_by",
     )
     if not projects:
         return ProjectOverview(items=[], summary=ProjectOverviewSummary())
-    clips = await _clip_overviews(projects)
+    clips = _clip_overviews_from_rows(projects)
     ids = [project["id"] for project in projects]
-    chapters = await Chapter.filter(novel_id__in=ids).values("id", "novel_id", "number", "updated_at")
-    assets = await Asset.filter(novel_id__in=ids).values(
-        "id", "novel_id", "main_image", "angle_image_1", "angle_image_2", "metadata", "updated_at",
+    chapters, assets = await asyncio.gather(
+        Chapter.filter(novel_id__in=ids).values("id", "novel_id", "number", "updated_at"),
+        Asset.filter(novel_id__in=ids).values(
+            "id", "novel_id", "main_image", "angle_image_1", "angle_image_2", "metadata", "updated_at",
+        ),
     )
-    # Scope through active parents as well, so archived assets cannot contribute variants.
-    variants = await AssetVariant.filter(asset_id__in=[asset["id"] for asset in assets]).values(
-        "asset_id", "images", "metadata", "updated_at",
+    chapter_ids = [chapter["id"] for chapter in chapters]
+    asset_ids = [asset["id"] for asset in assets]
+    chapter_projects = {chapter["id"]: chapter["novel_id"] for chapter in chapters}
+    remake_ids = [p["id"] for p in projects if p["workflow_kind"] == "remake"]
+
+    async def _empty_list():
+        return []
+
+    variants, scenes, remake_sources, edit_rows = await asyncio.gather(
+        AssetVariant.filter(asset_id__in=asset_ids).values("asset_id", "images", "metadata", "updated_at")
+        if asset_ids else _empty_list(),
+        Scene.filter(chapter_id__in=chapter_ids).values("id", "chapter_id", "metadata", "updated_at")
+        if chapter_ids else _empty_list(),
+        RemakeSource.filter(novel_id__in=remake_ids, chapter_id__in=chapter_ids).order_by("episode_number", "id").values(
+            "novel_id", "media_status", "updated_at", "analysis_task__status", "analysis_task__updated_at",
+            "duration_seconds", "width", "height", "original_filename",
+        ) if (remake_ids and chapter_ids) else _empty_list(),
+        completed_edit_rows(chapter_projects) if chapter_projects else _empty_list(),
     )
-    scenes = await Scene.filter(chapter_id__in=[chapter["id"] for chapter in chapters]).values(
-        "id", "chapter_id", "metadata", "updated_at",
-    )
-    videos = await Video.filter(scene_id__in=[scene["id"] for scene in scenes]).order_by("-id").values(
-        "id", "scene_id", "status", "url", "metadata", "updated_at",
+    scene_ids = [scene["id"] for scene in scenes]
+    videos = (
+        await Video.filter(scene_id__in=scene_ids).order_by("-id").values(
+            "id", "scene_id", "status", "url", "metadata", "updated_at",
+        )
+        if scene_ids else []
     )
     media = {project["id"]: set() for project in projects}
     voice_ids = defaultdict(set)
@@ -135,21 +178,24 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
     def touch(project_id, value):
         metrics[project_id].latest_activity_at = max(metrics[project_id].latest_activity_at, value)
 
-    remakes = {p["id"]: RemakeOverview() for p in projects if p["workflow_kind"] == "remake"}
-    if remakes:
-        sources = await RemakeSource.filter(novel_id__in=list(remakes), chapter_id__in=[c["id"] for c in chapters]).values(
-            "novel_id", "media_status", "updated_at", "analysis_task__status", "analysis_task__updated_at",
+    remakes = {pid: RemakeOverview() for pid in remake_ids}
+    for source in remake_sources:
+        key = source["novel_id"]
+        remake = remakes[key]
+        remake.source_count += 1
+        remake.source_duration_seconds = round(
+            remake.source_duration_seconds + float(source.get("duration_seconds") or 0), 2
         )
-        for source in sources:
-            key = source["novel_id"]
-            remake = remakes[key]
-            remake.source_count += 1
-            status = source["analysis_task__status"]
-            if status == TaskStatusEnum.completed or (status is None and source["media_status"] == "completed"):
-                remake.analyzed_count += 1
-            touch(key, source["updated_at"])
-            if source["analysis_task__updated_at"]:
-                touch(key, source["analysis_task__updated_at"])
+        if not remake.source_resolution and source.get("width") and source.get("height"):
+            remake.source_resolution = f'{source["width"]}×{source["height"]}'
+        if not remake.source_filename and source.get("original_filename"):
+            remake.source_filename = source["original_filename"]
+        status = source["analysis_task__status"]
+        if status == TaskStatusEnum.completed or (status is None and source["media_status"] == "completed"):
+            remake.analyzed_count += 1
+        touch(key, source["updated_at"])
+        if source["analysis_task__updated_at"]:
+            touch(key, source["analysis_task__updated_at"])
 
     asset_projects = {asset["id"]: asset["novel_id"] for asset in assets}
     for project in projects:
@@ -176,11 +222,17 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
         for value in references:
             if (reference_id := _reference_id(value)) is not None:
                 voice_projects[reference_id].add(project_id)
-    voices = await AudioReference.filter(id__in=list(voice_projects), is_active=True)
+    voices = await AudioReference.filter(id__in=list(voice_projects), is_active=True) if voice_projects else []
+    super_admin_ids = await _batch_super_admin_ids(voices)
     for voice in voices:
         for project_id in voice_projects[voice.id]:
             project = project_by_id[project_id]
-            if await audio_reference_accessible(voice, team_id=project["team_id"], created_by=project["created_by"]):
+            if _voice_accessible_fast(
+                voice,
+                team_id=project["team_id"],
+                created_by=project["created_by"],
+                super_admin_ids=super_admin_ids,
+            ):
                 add_media(project_id, voice.audio_url)
 
     scenes_by_chapter = defaultdict(list)
@@ -189,7 +241,6 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
         scenes_by_chapter[scene["chapter_id"]].append(scene)
     for video in videos:
         videos_by_scene[video["scene_id"]].append(video)
-    chapter_projects = {chapter["id"]: chapter["novel_id"] for chapter in chapters}
     for scene in scenes:
         for video in videos_by_scene[scene["id"]]:
             touch(chapter_projects[scene["chapter_id"]], video["updated_at"])
@@ -235,7 +286,7 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
             ready_chapters.add(chapter["id"])
     completed_chapters = set()
     chapter_numbers = {chapter["id"]: chapter["number"] for chapter in chapters}
-    for row in await completed_edit_rows(chapter_projects):
+    for row in edit_rows:
         chapter_id = row['chapter_id']
         project_id = chapter_projects[chapter_id]
         if chapter_id in completed_chapters or row['novel_id'] != project_id:
@@ -282,7 +333,11 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
             elif clip.kind == "video" and metric.completed_shot_count:
                 metric.state = "ready"
         items.append(ProjectOverviewItem.model_validate({
-            **project, "tags": project["tags"] or [], "production": metric, "clip": clip, "remake": remake,
+            **project,
+            "tags": project["tags"] or [],
+            "production": metric,
+            "clip": clip,
+            "remake": remake,
         }))
     items.sort(key=lambda item: (item.production.latest_activity_at, item.id), reverse=True)
     return ProjectOverview(items=items, summary=ProjectOverviewSummary(

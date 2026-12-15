@@ -83,6 +83,24 @@ describe('SceneVideoGenerationHistory', () => {
     expect(wrapper.emitted('select')).toEqual([[previous]])
   })
 
+  it('labels audio-enhanced versions distinctly on the rail and lets user switch back to original', async () => {
+    const original = record({ id: 10, url: '/media/videos/10.mp4' })
+    const audioEnhanced = record({
+      id: 11,
+      url: '/media/seed-audio/enhanced/11.mp4',
+      metadata: { duration: 6, audio_enhanced: true, audio_enhancement_source_video_id: 10 },
+    })
+    const wrapper = mount(SceneVideoGenerationHistory, {
+      props: { records: [original, audioEnhanced], currentId: original.id },
+    })
+    expect(wrapper.text()).toContain('音频增强')
+    expect(wrapper.text()).toContain('音强')
+    const enhancedBtn = wrapper.findAll('.video-history__version').find(b => b.attributes('aria-label')?.includes('11'))
+    await enhancedBtn?.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([[audioEnhanced]])
+    wrapper.unmount()
+  })
+
   it('keeps failed reason hidden until requested and emits retry from the compact dialog', async () => {
     const failed = record({
       id: 4,

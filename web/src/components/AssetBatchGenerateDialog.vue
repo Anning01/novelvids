@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { ImageIcon, ListChecks, LoaderCircle, Sparkles, X } from 'lucide-vue-next'
@@ -12,6 +13,7 @@ import { api } from '@/api'
 import { notice } from '@/shared/notice'
 import { estimateAssetImageCost } from '@/shared/modelPricing'
 import { imageDependencyKeys, imageReferenceCount } from '@/shared/assetImageDependencies'
+import { SCENE_FOUR_VIEW, SCENE_SINGLE_VIEW, type SceneReferenceLayout } from '@/shared/sceneReferenceLayout'
 import { AssetTypeEnum, type Asset, type ImageGenerationModel } from '@/types'
 
 interface BatchGenerateOptions {
@@ -23,6 +25,7 @@ interface BatchGenerateOptions {
   ratio: string
   outputFormat: string
   generationCount: number
+  sceneReferenceLayout: SceneReferenceLayout
 }
 
 const props = defineProps<{
@@ -40,6 +43,7 @@ const emit = defineEmits<{ close: []; generate: [options: BatchGenerateOptions] 
 const models = ref<ImageGenerationModel[]>([])
 const modelId = ref('')
 const imageParameters = ref<ImageGenerationParameters>({ clarity: '1.5K', aspectRatio: '16:9', outputFormat: 'png', generationCount: 1 })
+const sceneReferenceLayout = ref<SceneReferenceLayout>(SCENE_FOUR_VIEW)
 const selectedIds = ref<string[]>([])
 const loadingModels = ref(false)
 
@@ -88,7 +92,7 @@ async function toggleTarget(key: string, event: Event) {
   await nextTick()
   input.checked = selectedTargets.value.some(target => target.key === key)
 }
-const modelOptions = computed(() => models.value.map(item => ({ value: String(item.config_id), label: item.name || item.model || tr('生图模型 {p0}', { p0: item.config_id }) })))
+const modelOptions = computed(() => models.value.map(item => toGroupedSelectOption(item, tr('生图模型 {p0}', { p0: item.config_id }))))
 const selectedModel = computed(() => models.value.find(item => String(item.config_id) === modelId.value) || null)
 const estimatedCost = computed(() => selectedTargets.value.reduce((sum, target) => {
   const asset = props.assets.find(item => item.id === target.assetId)!
@@ -101,6 +105,11 @@ const canGenerate = computed(() => selectedTargets.value.length > 0 && Boolean(m
 function reset() {
   selectedIds.value = []
   imageParameters.value = { clarity: '1.5K', aspectRatio: '16:9', outputFormat: 'png', generationCount: 1 }
+  sceneReferenceLayout.value = SCENE_FOUR_VIEW
+}
+
+function setSceneReferenceLayout(nextLayout: SceneReferenceLayout) {
+  sceneReferenceLayout.value = nextLayout
 }
 
 async function loadModels() {
@@ -166,6 +175,7 @@ function submit() {
     ratio: imageParameters.value.aspectRatio,
     outputFormat: imageParameters.value.outputFormat,
     generationCount: 1,
+    sceneReferenceLayout: sceneReferenceLayout.value,
   })
 }
 
@@ -250,6 +260,27 @@ watch(selectedModel, model => {
           <div class="batch-options">
             <AppSelect v-model="modelId" :options="modelOptions" :disabled="loadingModels" :ariaLabel="tr('选择生图模型')"><template #leading><Sparkles :size="14" /></template></AppSelect>
             <ImageGenerationParameterPanel v-model="imageParameters" :capabilities="selectedModel?.capabilities" />
+            <div class="batch-scene-layout" role="group" :aria-label="tr('场景参考图版式')" data-test="batch-scene-layout-switch">
+              <span class="batch-scene-layout__label">{{ tr('场景') }}</span>
+              <button
+                type="button"
+                class="batch-scene-layout__btn"
+                :class="{ 'is-active': sceneReferenceLayout === SCENE_FOUR_VIEW }"
+                :aria-pressed="sceneReferenceLayout === SCENE_FOUR_VIEW"
+                :disabled="submitting"
+                data-test="batch-scene-layout-four"
+                @click="setSceneReferenceLayout(SCENE_FOUR_VIEW)"
+              >{{ tr('四视图') }}</button>
+              <button
+                type="button"
+                class="batch-scene-layout__btn"
+                :class="{ 'is-active': sceneReferenceLayout === SCENE_SINGLE_VIEW }"
+                :aria-pressed="sceneReferenceLayout === SCENE_SINGLE_VIEW"
+                :disabled="submitting"
+                data-test="batch-scene-layout-single"
+                @click="setSceneReferenceLayout(SCENE_SINGLE_VIEW)"
+              >{{ tr('单场景') }}</button>
+            </div>
           </div>
           <div class="batch-actions">
             <AppButton type="button" variant="soft" :disabled="!eligibleAssets.length" @click="toggleAll">{{ allSelected ? tr('取消全选') : tr('全选') }}</AppButton>
@@ -264,7 +295,7 @@ watch(selectedModel, model => {
 
 <style scoped>
 .batch-dialog-backdrop { position: fixed; inset: 0; z-index: 125; display: grid; place-items: center; padding: 22px; background: rgb(30 33 46 / 54%); backdrop-filter: blur(8px); }
-.batch-dialog { display: grid; width: min(900px,100%); max-height: min(760px,calc(100dvh - 44px)); grid-template-rows: auto minmax(0,1fr) auto; color: var(--app-text); overflow: hidden; border-radius: 24px; background: var(--app-surface); box-shadow: 0 34px 110px rgb(19 22 34 / 32%); }
+.batch-dialog { display: grid; width: min(940px,100%); max-height: min(760px,calc(100dvh - 44px)); grid-template-rows: auto minmax(0,1fr) auto; color: var(--app-text); overflow: hidden; border-radius: 24px; background: var(--app-surface); box-shadow: 0 34px 110px rgb(19 22 34 / 32%); }
 .batch-dialog__header { display: grid; grid-template-columns: 44px 1fr 36px; align-items: center; gap: 12px; padding: 18px 22px; background: var(--app-surface-muted); }
 .batch-dialog__header > span { display: grid; width: 44px; height: 44px; place-items: center; border-radius: 14px; color: var(--app-accent); background: var(--app-surface); box-shadow: 0 8px 22px rgb(73 75 159 / 10%); }
 .batch-dialog__header h2 { margin: 2px 0 0; color: var(--app-text); font-size: 19px; }
@@ -294,8 +325,15 @@ watch(selectedModel, model => {
 .batch-status { white-space: nowrap; }
 .batch-status.is-running svg { animation: batch-spin .8s linear infinite; }
 .batch-dialog__footer { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 22px 18px; background: var(--app-surface-muted); box-shadow: 0 -10px 30px rgb(36 40 57 / 4%); }
-.batch-options,.batch-actions { display: flex; align-items: center; gap: 8px; }
-.batch-options :deep(.app-select:first-child) { width: 220px; }
+.batch-options,.batch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.batch-options :deep(.app-select:first-child) { width: 200px; }
+.batch-scene-layout { display: inline-flex; min-height: 38px; align-items: center; gap: 3px; padding: 3px 4px 3px 9px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface); box-shadow: 0 1px 2px rgb(32 36 49 / 3%); }
+.batch-scene-layout__label { margin-right: 3px; color: var(--app-text-muted); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.batch-scene-layout__btn { min-height: 30px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--app-text-secondary); font: inherit; font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer; transition: color .15s ease, background-color .15s ease, box-shadow .15s ease; }
+.batch-scene-layout__btn:hover:not(:disabled):not(.is-active) { color: var(--app-text); background: var(--app-surface-hover); }
+.batch-scene-layout__btn.is-active { color: var(--app-accent); background: var(--app-accent-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-accent) 28%, transparent); }
+.batch-scene-layout__btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+.batch-scene-layout__btn:disabled { opacity: .55; cursor: not-allowed; }
 @keyframes batch-spin { to { transform: rotate(360deg); } }
 @media (max-width: 760px) {
   .batch-dialog-backdrop { padding: 0; }

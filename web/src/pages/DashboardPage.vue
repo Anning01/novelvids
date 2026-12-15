@@ -1,13 +1,51 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowRight, BookOpen, Clapperboard, Clock3, Coins, Eraser, Film, FolderOpen, Image, Info, Plus, RotateCcw, Search, Sparkles, Upload, X } from 'lucide-vue-next'
+import {
+  AlertCircle,
+  ArrowRight,
+  BookOpen,
+  Clapperboard,
+  Clock3,
+  Coins,
+  Download,
+  Eraser,
+  Film,
+  FolderOpen,
+  Image,
+  Info,
+  Languages,
+  Plus,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Upload,
+} from 'lucide-vue-next'
 import { exportProject, importProject } from '@/features/project-transfer/transfer'
 import { api, ApiRequestError, exportDiagnostics } from '@/api'
 import { tr } from '@/i18n'
 import AppButton from '@/components/AppButton.vue'
+import AppEmptyState from '@/components/AppEmptyState.vue'
+import AppFilterPills, { type AppFilterPillItem } from '@/components/AppFilterPills.vue'
+import AppPageHeader from '@/components/AppPageHeader.vue'
 import AppPagination from '@/components/AppPagination.vue'
+import AppSearchInput from '@/components/AppSearchInput.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppStatRibbon, { type AppStatRibbonItem } from '@/components/AppStatRibbon.vue'
+import AppViewToggle from '@/components/AppViewToggle.vue'
 import ProjectOverviewCard from '@/components/ProjectOverviewCard.vue'
+import ProjectsTableView from '@/features/projects/ProjectsTableView.vue'
+import {
+  isDubbingTaskActive,
+  isErasureTaskActive,
+  matchesAspectFilter,
+  matchesProjectSearch,
+  resolveErasureAspectMeta,
+  resolveProjectAspectMeta,
+  type CreationViewMode,
+  type UnifiedWorkItem,
+} from '@/features/projects/projectDisplay'
+import DramaTranslationTaskCard from '@/features/drama-translation/DramaTranslationTaskCard.vue'
+import DramaTranslationTaskLibrary from '@/features/drama-translation/DramaTranslationTaskLibrary.vue'
 import ErasureTaskCard from '@/features/video-erasure/ErasureTaskCard.vue'
 import ErasureTaskLibrary from '@/features/video-erasure/ErasureTaskLibrary.vue'
 import { useAuthStore } from '@/features/auth/authStore'
@@ -16,7 +54,7 @@ import { appConfirm } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import { projectSource } from '@/shared/shortDramaProject'
 import { projectKind, projectNumber, projectRuntime, projectSourceLabel } from '@/shared/projectOverview'
-import type { ErasureKind, ErasureTaskItem, ProjectOverview, ProjectOverviewItem } from '@/types'
+import type { DubbingTaskItem, ErasureKind, ErasureTaskItem, ProjectOverview, ProjectOverviewItem } from '@/types'
 import { TaskStatusEnum } from '@/types'
 
 const auth = useAuthStore()
@@ -28,24 +66,39 @@ const pendingCosts = ref(new Map<number, number>())
 const costState = ref<'loading' | 'ready' | 'error'>('loading')
 const costError = ref('')
 const search = ref('')
-type SourceFilter = 'all' | ReturnType<typeof projectSource> | 'erasure'
+
+type SourceFilter = 'all' | ReturnType<typeof projectSource> | 'erasure' | 'dubbing'
 const sourceStorageKey = 'projects-source-filter'
+const viewModeStorageKey = 'projects-view-mode'
+
 function initialSource(): SourceFilter {
   const hashQuery = typeof window !== 'undefined' ? window.location.hash.split('?')[1] : ''
   const querySource = typeof window !== 'undefined' ? new URLSearchParams(hashQuery || window.location.search).get('source') : null
-  if (querySource === 'erasure') return 'erasure'
-  const savedSource = sessionStorage.getItem(sourceStorageKey)
-  return savedSource === 'series' || savedSource === 'clip' || savedSource === 'remake' || savedSource === 'erasure' ? savedSource : 'all'
+  if (querySource === 'erasure' || querySource === 'dubbing') return querySource
+  const savedSource = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(sourceStorageKey) : null
+  return savedSource === 'series' || savedSource === 'clip' || savedSource === 'remake' || savedSource === 'erasure' || savedSource === 'dubbing' ? savedSource : 'all'
 }
+
+function initialViewMode(): CreationViewMode {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(viewModeStorageKey) : null
+  return saved === 'table' ? 'table' : 'cards'
+}
+
 const sourceFilter = ref<SourceFilter>(initialSource())
-const sourceOptions = ['all', 'series', 'clip', 'remake', 'erasure'] as const
+const viewMode = ref<CreationViewMode>(initialViewMode())
 const erasureTasks = ref<ErasureTaskItem[]>([])
 const erasureLoading = ref(false)
 const erasureError = ref('')
 const erasureKindFilter = ref<'all' | ErasureKind>('all')
 const erasureStateFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
+const dubbingTasks = ref<DubbingTaskItem[]>([])
+const dubbingLoading = ref(false)
+const dubbingError = ref('')
+const dubbingLangFilter = ref('all')
+const dubbingStateFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
 const typeFilter = ref('all')
 const mediaFilter = ref('all')
+const aspectFilter = ref('all')
 const stateFilter = ref('all')
 const sort = ref('updated')
 const sortingByCost = computed(() => sort.value === 'cost_desc' || sort.value === 'cost_asc')
@@ -53,13 +106,24 @@ const page = ref(1)
 const pageSize = ref(12)
 const deletingIds = ref<Set<number>>(new Set())
 let requestRevision = 0
+
 const editable = computed(() => auth.enabled === false || ['admin', 'creator', 'super'].includes(auth.role ?? ''))
 const sourceItems = computed(() => (overview.value?.items ?? []).filter(project =>
   sourceFilter.value === 'all' || projectSource(project) === sourceFilter.value))
+
+function projectMatchesAspect(project: ProjectOverviewItem): boolean {
+  return matchesAspectFilter(aspectFilter.value, resolveProjectAspectMeta(project))
+}
+
+function erasureMatchesAspect(task: Pick<ErasureTaskItem | DubbingTaskItem, 'source_width' | 'source_height'>): boolean {
+  return matchesAspectFilter(aspectFilter.value, resolveErasureAspectMeta(task))
+}
+
 const filtered = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return sourceItems.value.filter(project => (
-    (!keyword || project.name.toLocaleLowerCase().includes(keyword))
+    matchesProjectSearch(project, keyword)
+    && projectMatchesAspect(project)
     && (sourceFilter.value !== 'clip' || mediaFilter.value === 'all' || project.clip?.kind === mediaFilter.value)
     && (sourceFilter.value === 'clip' || sourceFilter.value === 'remake' || typeFilter.value === 'all' || projectKind(project) === typeFilter.value)
     && (stateFilter.value === 'all' || project.production.state === stateFilter.value)
@@ -78,13 +142,8 @@ const filtered = computed(() => {
     return rightDate.localeCompare(leftDate) || right.id - left.id
   })
 })
-const visible = computed(() => unifiedEntries.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 
-type UnifiedWorkItem =
-  | { kind: 'project'; key: string; project: ProjectOverviewItem }
-  | { kind: 'erasure'; key: string; task: ErasureTaskItem }
-
-function erasureMatchesState(task: ErasureTaskItem, targetState: string): boolean {
+function erasureMatchesState(task: Pick<ErasureTaskItem | DubbingTaskItem, 'status'>, targetState: string): boolean {
   if (targetState === 'all') return true
   if (targetState === 'not_started') return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.QUEUED
   if (targetState === 'in_progress') return task.status === TaskStatusEnum.PROCESSING
@@ -97,8 +156,53 @@ const filteredAllErasureTasks = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return erasureTasks.value.filter(task => (
     (!keyword || task.source_filename.toLocaleLowerCase().includes(keyword))
+    && erasureMatchesAspect(task)
     && erasureMatchesState(task, stateFilter.value)
   ))
+})
+
+const filteredAllDubbingTasks = computed(() => {
+  if (sourceFilter.value !== 'all' || typeFilter.value !== 'all') return []
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return dubbingTasks.value.filter(task => {
+    const hay = `${task.source_filename} ${task.novel_name || ''} ${task.episode_title || ''} ${task.target_language_label}`.toLocaleLowerCase()
+    return (!keyword || hay.includes(keyword))
+      && erasureMatchesAspect(task)
+      && erasureMatchesState(task, stateFilter.value)
+  })
+})
+
+const filteredErasureTabEntries = computed<UnifiedWorkItem[]>(() => {
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return erasureTasks.value
+    .filter(item => {
+      if (!erasureMatchesAspect(item)) return false
+      if (erasureKindFilter.value !== 'all' && item.kind !== erasureKindFilter.value) return false
+      if (erasureStateFilter.value === 'active' && !isErasureTaskActive(item)) return false
+      if (erasureStateFilter.value === 'completed' && item.status !== TaskStatusEnum.COMPLETED) return false
+      if (erasureStateFilter.value === 'failed' && item.status !== TaskStatusEnum.FAILED) return false
+      if (keyword && !item.source_filename.toLocaleLowerCase().includes(keyword)) return false
+      return true
+    })
+    .map(task => ({ kind: 'erasure', key: `erasure-${task.id}`, task }))
+})
+
+const filteredDubbingTabEntries = computed<UnifiedWorkItem[]>(() => {
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return dubbingTasks.value
+    .filter(item => {
+      if (!erasureMatchesAspect(item)) return false
+      if (dubbingLangFilter.value !== 'all' && item.target_language !== dubbingLangFilter.value) return false
+      if (dubbingStateFilter.value === 'active' && !isDubbingTaskActive(item)) return false
+      if (dubbingStateFilter.value === 'completed' && item.status !== TaskStatusEnum.COMPLETED) return false
+      if (dubbingStateFilter.value === 'failed' && item.status !== TaskStatusEnum.FAILED && item.status !== TaskStatusEnum.CANCELLED) return false
+      if (keyword) {
+        const hay = `${item.source_filename} ${item.novel_name || ''} ${item.episode_title || ''} ${item.target_language_label}`.toLocaleLowerCase()
+        if (!hay.includes(keyword)) return false
+      }
+      return true
+    })
+    .map(task => ({ kind: 'dubbing', key: `dubbing-${task.id}`, task }))
 })
 
 function entryDate(entry: UnifiedWorkItem): string {
@@ -109,7 +213,9 @@ function entryDate(entry: UnifiedWorkItem): string {
 }
 
 function entryName(entry: UnifiedWorkItem): string {
-  return entry.kind === 'project' ? entry.project.name : entry.task.source_filename
+  if (entry.kind === 'project') return entry.project.name
+  if (entry.kind === 'dubbing' && entry.task.novel_name) return `${entry.task.novel_name} ${entry.task.source_filename}`
+  return entry.task.source_filename
 }
 
 function entryCost(entry: UnifiedWorkItem): number {
@@ -129,7 +235,12 @@ const unifiedEntries = computed<UnifiedWorkItem[]>(() => {
     key: `erasure-${task.id}`,
     task,
   }))
-  return [...projectEntries, ...erasureEntries].sort((left, right) => {
+  const dubbingEntries: UnifiedWorkItem[] = filteredAllDubbingTasks.value.map(task => ({
+    kind: 'dubbing',
+    key: `dubbing-${task.id}`,
+    task,
+  }))
+  return [...projectEntries, ...erasureEntries, ...dubbingEntries].sort((left, right) => {
     if (sortingByCost.value && auth.canAccessBilling && costState.value === 'ready') {
       const leftPending = left.kind === 'project' && pendingCosts.value.has(left.project.id)
       const rightPending = right.kind === 'project' && pendingCosts.value.has(right.project.id)
@@ -145,11 +256,27 @@ const unifiedEntries = computed<UnifiedWorkItem[]>(() => {
   })
 })
 
-const hasFilters = computed(() => Boolean(search.value.trim()) || sourceFilter.value !== 'all' || typeFilter.value !== 'all' || stateFilter.value !== 'all' || erasureKindFilter.value !== 'all' || erasureStateFilter.value !== 'all')
+const visible = computed(() => unifiedEntries.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+
+const hasFilters = computed(() =>
+  Boolean(search.value.trim())
+  || sourceFilter.value !== 'all'
+  || typeFilter.value !== 'all'
+  || mediaFilter.value !== 'all'
+  || aspectFilter.value !== 'all'
+  || stateFilter.value !== 'all'
+  || erasureKindFilter.value !== 'all'
+  || erasureStateFilter.value !== 'all'
+  || dubbingLangFilter.value !== 'all'
+  || dubbingStateFilter.value !== 'all',
+)
+
 const erasureKindOptions = computed(() => [
   { value: 'all', label: tr('全部类型') },
   { value: 'remove_watermark', label: tr('AI去水印') },
   { value: 'remove_subtitles', label: tr('AI去字幕') },
+  { value: 'enhance_video', label: tr('视频增强') },
+  { value: 'enhance_audio', label: tr('音频增强') },
 ])
 const erasureStateOptions = computed(() => [
   { value: 'all', label: tr('全部状态') },
@@ -157,8 +284,20 @@ const erasureStateOptions = computed(() => [
   { value: 'completed', label: tr('已完成') },
   { value: 'failed', label: tr('失败') },
 ])
-const erasureStats = computed(() => {
-  const activeCount = erasureTasks.value.filter(t => [TaskStatusEnum.PENDING, TaskStatusEnum.PROCESSING, TaskStatusEnum.QUEUED].includes(t.status)).length
+const dubbingLangOptions = computed(() => {
+  const seen = new Map<string, string>()
+  for (const item of dubbingTasks.value) {
+    if (!seen.has(item.target_language)) {
+      seen.set(item.target_language, item.target_language_label || item.target_language)
+    }
+  }
+  return [
+    { value: 'all', label: tr('全部语种') },
+    ...[...seen.entries()].map(([value, label]) => ({ value, label })),
+  ]
+})
+const erasureStats = computed<AppStatRibbonItem[]>(() => {
+  const activeCount = erasureTasks.value.filter(isErasureTaskActive).length
   const completedCount = erasureTasks.value.filter(t => t.status === TaskStatusEnum.COMPLETED).length
   const totalSpent = erasureTasks.value.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0) / 1_000_000
   return [
@@ -168,6 +307,18 @@ const erasureStats = computed(() => {
     { key: 'cost', label: tr('累计实扣费用'), value: money(totalSpent), icon: Coins },
   ]
 })
+const dubbingStats = computed<AppStatRibbonItem[]>(() => {
+  const activeCount = dubbingTasks.value.filter(isDubbingTaskActive).length
+  const completedCount = dubbingTasks.value.filter(t => t.status === TaskStatusEnum.COMPLETED).length
+  const totalSpent = dubbingTasks.value.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0) / 1_000_000
+  return [
+    { key: 'projects', label: tr('译制总数'), value: projectNumber(dubbingTasks.value.length), icon: Languages },
+    { key: 'chapters', label: tr('处理中'), value: projectNumber(activeCount), icon: Clock3 },
+    { key: 'assets', label: tr('已完成'), value: projectNumber(completedCount), icon: Clapperboard },
+    { key: 'cost', label: tr('累计实扣费用'), value: money(totalSpent), icon: Coins },
+  ]
+})
+
 const sourceCounts = computed<Record<SourceFilter, number>>(() => {
   const allItems = overview.value?.items ?? []
   let series = 0
@@ -180,8 +331,32 @@ const sourceCounts = computed<Record<SourceFilter, number>>(() => {
     else series++
   }
   const erasure = erasureTasks.value.length
-  return { all: allItems.length + erasure, series, clip, remake, erasure }
+  const dubbing = dubbingTasks.value.length
+  return { all: allItems.length + erasure + dubbing, series, clip, remake, erasure, dubbing }
 })
+
+const sourcePillItems = computed<AppFilterPillItem[]>(() => {
+  const defs: { value: SourceFilter; label: string; icon?: typeof Clapperboard }[] = [
+    { value: 'all', label: tr('全部') },
+    { value: 'series', label: projectSourceLabel('series'), icon: Clapperboard },
+    { value: 'clip', label: projectSourceLabel('clip'), icon: Sparkles },
+    { value: 'remake', label: projectSourceLabel('remake'), icon: Film },
+    { value: 'erasure', label: tr('视频编辑'), icon: Eraser },
+    { value: 'dubbing', label: tr('短剧出海'), icon: Languages },
+  ]
+  return defs.map(d => ({
+    value: d.value,
+    label: d.label,
+    icon: d.icon,
+    showCount: Boolean(
+      overview.value
+      || (d.value === 'erasure' && !erasureLoading.value)
+      || (d.value === 'dubbing' && !dubbingLoading.value),
+    ),
+    count: projectNumber(sourceCounts.value[d.value]),
+  }))
+})
+
 const seriesSummary = computed(() => {
   if (sourceFilter.value === 'all') return overview.value?.summary
   return sourceItems.value.reduce((totals, { production: p }) => ({
@@ -192,72 +367,123 @@ const seriesSummary = computed(() => {
     unknown_duration_count: totals.unknown_duration_count + p.unknown_duration_count,
   }), { chapter_count: 0, asset_count: 0, finished_seconds: 0, unknown_finished_duration_count: 0, unknown_duration_count: 0 })
 })
+
 const runtime = computed(() => projectRuntime(seriesSummary.value?.finished_seconds ?? 0, seriesSummary.value?.unknown_finished_duration_count ?? 0))
 const costHint = computed(() => auth.role === 'creator' ? tr('仅本人已入账费用') : tr('当前项目已入账费用'))
-type SummaryStat = { key: string; label: string; value: string; unit: string; icon: typeof Image; hint?: string; tooltip?: string }
-const stats = computed<SummaryStat[]>(() => {
+
+const stats = computed<AppStatRibbonItem[]>(() => {
   const items = sourceItems.value
   const remakes = items.filter(item => projectSource(item) === 'remake')
   const clips = items.filter(item => projectSource(item) === 'clip')
   const erasures = sourceFilter.value === 'all' ? erasureTasks.value : []
-  const count = (key: string, label: string, value: number, icon: typeof Image, tooltip = ''): SummaryStat => ({ key, label, value: projectNumber(value), unit: '', icon, tooltip })
-  const result: SummaryStat[] = [count('projects', tr('作品总数'), items.length + erasures.length, FolderOpen)]
+  const dubbings = sourceFilter.value === 'all' ? dubbingTasks.value : []
+  const count = (key: string, label: string, value: number, icon: typeof Image, tooltip = ''): AppStatRibbonItem => ({
+    key,
+    label,
+    value: projectNumber(value),
+    unit: '',
+    icon,
+    tooltip,
+  })
+  const result: AppStatRibbonItem[] = [count('projects', tr('作品总数'), items.length + erasures.length + dubbings.length, FolderOpen)]
   if (sourceFilter.value === 'clip') {
-    result.push(count('images', tr('图片'), clips.filter(p => p.clip?.kind === 'image' || p.clip?.kind === 'gif').length, Image, tr('含 GIF 动图')),
+    result.push(
+      count('images', tr('图片'), clips.filter(p => p.clip?.kind === 'image' || p.clip?.kind === 'gif').length, Image, tr('含 GIF 动图')),
       count('videos', tr('视频'), clips.filter(p => p.clip?.kind === 'video').length, Clapperboard),
-      count('ready', tr('已有结果'), clips.filter(p => p.production.state === 'ready').length, Sparkles))
+      count('ready', tr('已有结果'), clips.filter(p => p.production.state === 'ready').length, Sparkles),
+    )
   } else if (sourceFilter.value === 'remake') {
-    result.push(count('sources', tr('原片数量'), remakes.reduce((n, p) => n + (p.remake?.source_count ?? 0), 0), Film),
+    result.push(
+      count('sources', tr('原片数量'), remakes.reduce((n, p) => n + (p.remake?.source_count ?? 0), 0), Film),
       count('analyzed', tr('已拆解原片'), remakes.reduce((n, p) => n + (p.remake?.analyzed_count ?? 0), 0), Clapperboard),
-      count('shots', tr('分镜数'), remakes.reduce((n, p) => n + p.production.shot_count, 0), Image))
-  } else if (sourceFilter.value === 'all' && (clips.length || remakes.length || erasures.length)) {
-    const activeTotal = items.filter(p => p.production.state === 'in_progress').length + erasures.filter(isErasureActive).length
-    const readyTotal = items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length
+      count('shots', tr('分镜数'), remakes.reduce((n, p) => n + p.production.shot_count, 0), Image),
+    )
+  } else if (sourceFilter.value === 'all' && (clips.length || remakes.length || erasures.length || dubbings.length)) {
+    const activeTotal = items.filter(p => p.production.state === 'in_progress').length + erasures.filter(isErasureTaskActive).length + dubbings.filter(isDubbingTaskActive).length
+    const readyTotal = items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length + dubbings.filter(t => t.status === TaskStatusEnum.COMPLETED).length
     result.push(
       count('active', tr('制作中'), activeTotal, Clock3),
       count('ready', tr('已有结果'), readyTotal, Clapperboard),
     )
   } else {
-    result.push(count('chapters', tr('累计章节'), seriesSummary.value?.chapter_count ?? 0, BookOpen, tr('已有文字章节')),
+    result.push(
+      count('chapters', tr('累计章节'), seriesSummary.value?.chapter_count ?? 0, BookOpen, tr('已有文字章节')),
       count('assets', tr('累计资产'), seriesSummary.value?.asset_count ?? 0, Image, tr('项目内文件去重')),
-      { key: 'runtime', label: tr('累计成片时长'), value: runtime.value.value, unit: runtime.value.unit, tooltip: tr('已合成作品的实际时长'), icon: Clock3 })
+      {
+        key: 'runtime',
+        label: tr('累计成片时长'),
+        value: runtime.value.value,
+        unit: runtime.value.unit,
+        tooltip: tr('已合成作品的实际时长'),
+        icon: Clock3,
+        pending: runtime.value.incomplete && !runtime.value.unit,
+      },
+    )
   }
   if (auth.canAccessBilling) {
     const pendingRecords = items.reduce((sum, p) => sum + (pendingCosts.value.get(p.id) ?? 0), 0)
     const projectTotal = items.reduce((sum, p) => sum + Math.round((costs.value.get(p.id) ?? 0) * 1_000_000), 0)
     const erasureTotal = erasures.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0)
-    const total = (projectTotal + erasureTotal) / 1_000_000
+    // Project-linked dubbing tasks (`novel_id != null`) are already included in `api.billingProjects()` (`projectTotal`).
+    // Only add standalone uploaded dubbing tasks (`!t.novel_id`) so total spend is never double-counted.
+    const standaloneDubbingTotal = dubbings
+      .filter(t => !t.novel_id)
+      .reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0)
+    const total = (projectTotal + erasureTotal + standaloneDubbingTotal) / 1_000_000
     const showPendingPlaceholder = costState.value === 'ready' && total === 0 && pendingRecords > 0
     const tooltip = pendingRecords > 0
       ? `${costHint.value} · ${tr('{p0} 条调用费用待结算，实际成本会自动更新。', { p0: pendingRecords })}`
       : costHint.value
+    const costValue = costState.value === 'ready'
+      ? (showPendingPlaceholder ? tr('待结算') : money(total))
+      : costState.value === 'loading'
+        ? tr('正在读取…')
+        : tr('读取失败')
     result.push({
       key: 'cost',
       label: tr('累计已花费'),
-      value: costState.value === 'ready' ? (showPendingPlaceholder ? tr('待结算') : money(total)) : costState.value === 'loading' ? tr('正在读取…') : tr('读取失败'),
+      value: costValue,
       unit: '',
       hint: auth.role === 'creator' ? costHint.value : '',
       tooltip,
       icon: Coins,
+      pending: costState.value !== 'ready' || costValue === tr('待结算'),
     })
   }
   return result
 })
+
 const mediaOptions = computed(() => [
-  { value: 'all', label: tr('全部类型') }, { value: 'image', label: tr('图片') },
-  { value: 'video', label: tr('视频') }, { value: 'gif', label: tr('GIF 动图') },
+  { value: 'all', label: tr('全部类型') },
+  { value: 'image', label: tr('图片') },
+  { value: 'video', label: tr('视频') },
+  { value: 'gif', label: tr('GIF 动图') },
 ])
 const typeOptions = computed(() => [
-  { value: 'all', label: tr('全部类型') }, { value: 'agent', label: tr('AI 创作') },
+  { value: 'all', label: tr('全部类型') },
+  { value: 'agent', label: tr('AI 创作') },
   { value: 'manual', label: tr('手动创作') },
   { value: 'script', label: tr('小说 / 剧本') },
 ])
+const aspectOptions = computed(() => [
+  { value: 'all', label: tr('全部画幅') },
+  { value: '9:16', label: tr('9:16 竖屏') },
+  { value: '3:4', label: tr('3:4 竖版') },
+  { value: '1:1', label: tr('1:1 方屏') },
+  { value: '4:3', label: tr('4:3 标准') },
+  { value: '16:9', label: tr('16:9 宽屏') },
+  { value: '21:9', label: tr('21:9 超宽屏') },
+])
 const stateOptions = computed(() => [
-  { value: 'all', label: tr('全部状态') }, { value: 'not_started', label: tr('未开始') },
-  { value: 'in_progress', label: tr('制作中') }, { value: 'ready', label: sourceFilter.value === 'clip' ? tr('已有结果') : tr('已有作品') },
+  { value: 'all', label: tr('全部状态') },
+  { value: 'not_started', label: tr('未开始') },
+  { value: 'in_progress', label: tr('制作中') },
+  { value: 'ready', label: sourceFilter.value === 'clip' ? tr('已有结果') : tr('已有作品') },
 ])
 const sortOptions = computed(() => [
-  { value: 'updated', label: tr('最近更新') }, { value: 'created', label: tr('最近创建') }, { value: 'name', label: tr('按项目名称') },
+  { value: 'updated', label: tr('最近更新') },
+  { value: 'created', label: tr('最近创建') },
+  { value: 'name', label: tr('按项目名称') },
   ...(auth.canAccessBilling ? [
     { value: 'cost_desc', label: tr('高消费优先') },
     { value: 'cost_asc', label: tr('低消费优先') },
@@ -265,10 +491,6 @@ const sortOptions = computed(() => [
 ])
 
 let erasurePollTimer: ReturnType<typeof setInterval> | null = null
-
-function isErasureActive(task: ErasureTaskItem): boolean {
-  return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.PROCESSING || task.status === TaskStatusEnum.QUEUED
-}
 
 function stopErasurePolling() {
   if (erasurePollTimer !== null) {
@@ -278,7 +500,7 @@ function stopErasurePolling() {
 }
 
 async function pollActiveErasureTasks() {
-  const activeIds = erasureTasks.value.filter(isErasureActive).map(task => task.id)
+  const activeIds = erasureTasks.value.filter(isErasureTaskActive).map(task => task.id)
   if (!activeIds.length) {
     stopErasurePolling()
     return
@@ -296,7 +518,7 @@ async function pollActiveErasureTasks() {
 }
 
 watch(
-  () => erasureTasks.value.some(isErasureActive),
+  () => erasureTasks.value.some(isErasureTaskActive),
   hasActive => {
     if (hasActive && erasurePollTimer === null) {
       erasurePollTimer = setInterval(() => { void pollActiveErasureTasks() }, 2500)
@@ -311,14 +533,72 @@ function removeLocalErasureTask(taskId: string) {
   erasureTasks.value = erasureTasks.value.filter(task => task.id !== taskId)
 }
 
-async function loadErasure(revision: number) {
-  erasureLoading.value = true
+let dubbingPollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopDubbingPolling() {
+  if (dubbingPollTimer !== null) {
+    clearInterval(dubbingPollTimer)
+    dubbingPollTimer = null
+  }
+}
+
+async function pollActiveDubbingTasks() {
+  const activeIds = dubbingTasks.value.filter(isDubbingTaskActive).map(task => task.id)
+  if (!activeIds.length) {
+    stopDubbingPolling()
+    return
+  }
+  const results = await Promise.allSettled(activeIds.map(id => api.dubbingTask(id)))
+  const updates = new Map<string, DubbingTaskItem>()
+  for (const res of results) {
+    if (res.status === 'fulfilled' && res.value.data) {
+      updates.set(res.value.data.id, res.value.data)
+    }
+  }
+  if (updates.size) {
+    dubbingTasks.value = dubbingTasks.value.map(task => updates.get(task.id) ?? task)
+  }
+}
+
+watch(
+  () => dubbingTasks.value.some(isDubbingTaskActive),
+  hasActive => {
+    if (hasActive && dubbingPollTimer === null) {
+      dubbingPollTimer = setInterval(() => { void pollActiveDubbingTasks() }, 2500)
+    } else if (!hasActive) {
+      stopDubbingPolling()
+    }
+  },
+  { immediate: true },
+)
+
+function removeLocalDubbingTask(taskId: string) {
+  dubbingTasks.value = dubbingTasks.value.filter(task => task.id !== taskId)
+}
+
+async function loadDubbing(revision: number, background = false) {
+  if (!background || !dubbingTasks.value.length) dubbingLoading.value = true
+  dubbingError.value = ''
+  try {
+    const response = await api.dubbingTasks({ page: 1, page_size: 60 })
+    if (revision === requestRevision) dubbingTasks.value = response.data.items
+  } catch (error) {
+    if (revision === requestRevision && sourceFilter.value === 'dubbing' && !background) {
+      dubbingError.value = error instanceof Error ? error.message : tr('加载失败，请重试')
+    }
+  } finally {
+    if (revision === requestRevision) dubbingLoading.value = false
+  }
+}
+
+async function loadErasure(revision: number, background = false) {
+  if (!background || !erasureTasks.value.length) erasureLoading.value = true
   erasureError.value = ''
   try {
     const response = await api.erasureTasks('all', 1, 50)
     if (revision === requestRevision) erasureTasks.value = response.data.items
   } catch (error) {
-    if (revision === requestRevision && sourceFilter.value === 'erasure') {
+    if (revision === requestRevision && sourceFilter.value === 'erasure' && !background) {
       erasureError.value = error instanceof Error ? error.message : tr('加载失败，请重试')
     }
   } finally {
@@ -326,34 +606,42 @@ async function loadErasure(revision: number) {
   }
 }
 
-async function load() {
+async function load(options: { background?: boolean } = {}) {
+  const background = Boolean(options.background && overview.value !== null)
   const revision = ++requestRevision
-  loading.value = true
-  errorMessage.value = ''
-  void loadCosts(revision)
-  void loadErasure(revision)
+  if (!background) {
+    loading.value = true
+    errorMessage.value = ''
+  }
+  void loadCosts(revision, background)
+  void loadErasure(revision, background)
+  void loadDubbing(revision, background)
   try {
     const result = (await api.projectOverview()).data
-    if (revision === requestRevision) overview.value = result
+    if (revision === requestRevision) {
+      overview.value = result
+      errorMessage.value = ''
+    }
   } catch (error) {
-    if (revision === requestRevision) errorMessage.value = (error as Error).message
+    if (revision === requestRevision && !background) errorMessage.value = (error as Error).message
   } finally {
     if (revision === requestRevision) loading.value = false
   }
 }
 
-async function loadCosts(revision: number) {
-  costs.value = new Map()
-  pendingCosts.value = new Map()
-  costState.value = 'loading'
-  costError.value = ''
+async function loadCosts(revision: number, background = false) {
+  if (!background) {
+    costs.value = new Map()
+    pendingCosts.value = new Map()
+    costState.value = 'loading'
+    costError.value = ''
+  }
   if (!auth.canAccessBilling) return
   try {
     const values = new Map<number, number>()
     const pending = new Map<number, number>()
     let pages = 1
     for (let current = 1; current <= pages; current++) {
-      // Reuse the billing endpoint's server-side role, team and user scope.
       const { data } = await api.billingProjects(current, 100)
       if (revision !== requestRevision) return
       for (const item of data.items) {
@@ -365,10 +653,13 @@ async function loadCosts(revision: number) {
     pendingCosts.value = pending
     costs.value = values
     costState.value = 'ready'
+    costError.value = ''
   } catch (error) {
     if (revision !== requestRevision) return
-    costState.value = 'error'
-    costError.value = (error as Error).message
+    if (!background) {
+      costState.value = 'error'
+      costError.value = (error as Error).message
+    }
   }
 }
 
@@ -377,9 +668,12 @@ function resetFilters() {
   search.value = ''
   typeFilter.value = 'all'
   mediaFilter.value = 'all'
+  aspectFilter.value = 'all'
   stateFilter.value = 'all'
   erasureKindFilter.value = 'all'
   erasureStateFilter.value = 'all'
+  dubbingLangFilter.value = 'all'
+  dubbingStateFilter.value = 'all'
   sort.value = 'updated'
   page.value = 1
 }
@@ -405,7 +699,7 @@ function cancelDownload(projectId: number) {
 async function downloadProject(project: ProjectOverviewItem) {
   if (exportsByProject.value.has(project.id)) return
   const transfer = new AbortController()
-  const {signal} = transfer
+  const { signal } = transfer
   exportsByProject.value.set(project.id, transfer)
   try {
     const blob = await exportProject(project.id, signal)
@@ -428,15 +722,15 @@ async function uploadProject(event: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file || importing.value) return
-  const {signal} = importTransfer
+  const { signal } = importTransfer
   importing.value = true
   try {
-    const {data} = await importProject(file, signal)
+    const { data } = await importProject(file, signal)
     if (signal.aborted) return
     resetFilters()
     page.value = 1
     await load()
-    if (!signal.aborted) notice.success(tr('已导入作品「{p0}」', {p0:data.name}))
+    if (!signal.aborted) notice.success(tr('已导入作品「{p0}」', { p0: data.name }))
   } catch (error) {
     if (!signal.aborted) notice.error((error as Error).message)
   } finally { if (!signal.aborted) importing.value = false }
@@ -466,10 +760,16 @@ async function remove(project: ProjectOverviewItem) {
 watch(() => auth.canAccessBilling, allowed => {
   if (!allowed && sortingByCost.value) sort.value = 'updated'
 })
-watch(sourceFilter, value => { sessionStorage.setItem(sourceStorageKey, value) })
-watch([search, sourceFilter, typeFilter, mediaFilter, stateFilter, sort, pageSize], () => { page.value = 1 })
+watch(sourceFilter, value => {
+  if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(sourceStorageKey, value)
+})
+watch(viewMode, value => {
+  if (typeof localStorage !== 'undefined') localStorage.setItem(viewModeStorageKey, value)
+})
+watch([search, sourceFilter, typeFilter, mediaFilter, aspectFilter, stateFilter, sort, pageSize], () => { page.value = 1 })
 watch(() => unifiedEntries.value.length, total => { page.value = Math.max(1, Math.min(page.value, Math.ceil(total / pageSize.value))) })
 watch([() => auth.activeTeamId, () => auth.role, () => auth.enabled], () => { cancelTransfers(); overview.value = null; void load() })
+
 const exporting = ref(false)
 async function downloadDiagnostics() {
   if (exporting.value) return
@@ -480,63 +780,124 @@ async function downloadDiagnostics() {
   } catch (cause) { notice.error(cause instanceof Error ? cause.message : tr('文件下载失败，请稍后重试')) }
   finally { exporting.value = false }
 }
-function refreshOnFocus() { if (!loading.value) void load() }
+
+function refreshOnFocus() {
+  if (!loading.value) void load({ background: true })
+}
 onMounted(() => { void load(); window.addEventListener('focus', refreshOnFocus) })
-onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevision; window.removeEventListener('focus', refreshOnFocus) })
+onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPolling(); ++requestRevision; window.removeEventListener('focus', refreshOnFocus) })
 </script>
 
 <template>
   <main class="projects-page">
-    <header class="projects-page__header">
-      <div>
-        <h1>{{ auth.deploymentRole === 'platform' ? tr('作品迁移') : tr('我的项目') }}</h1>
-        <p v-if="editable && auth.deploymentRole === 'platform'" class="projects-page__migration-hint">{{ tr('下载作品包后，在本地猫影的项目列表中选择「导入作品」。') }}</p>
-      </div>
-      <div v-if="editable && auth.deploymentRole === 'studio'" class="projects-page__actions">
-        <input ref="filePicker" type="file" hidden accept=".zip,application/zip" @change="uploadProject">
-        <AppButton variant="secondary" size="sm" :loading="importing" @click="filePicker?.click()"><Upload v-if="!importing" :size="15" />{{ importing ? tr('正在导入') : tr('导入作品') }}</AppButton>
-        <RouterLink to="/create/short-drama" class="projects-page__create"><Plus :size="18" aria-hidden="true" />{{ tr('新建项目') }}</RouterLink>
-      </div>
-    </header>
+    <AppPageHeader
+      :title="auth.deploymentRole === 'platform' ? tr('作品迁移') : tr('我的项目')"
+      :subtitle="editable && auth.deploymentRole === 'platform'
+        ? tr('下载作品包后，在本地猫影的项目列表中选择「导入作品」。')
+        : tr('集中管理短剧剧集、视频重制、单次创作与去水印成片，支持卡片与表格双视图切换。')"
+    >
+      <template v-if="auth.deploymentRole === 'studio'" #actions>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :loading="exporting"
+          :title="tr('导出最近 100 条诊断日志')"
+          data-test="export-diagnostics-btn"
+          @click="downloadDiagnostics"
+        >
+          <Download v-if="!exporting" :size="15" />{{ tr('导出诊断日志') }}
+        </AppButton>
+        <template v-if="editable">
+          <input ref="filePicker" type="file" hidden accept=".zip,application/zip" @change="uploadProject">
+          <AppButton variant="secondary" size="sm" :loading="importing" @click="filePicker?.click()">
+            <Upload v-if="!importing" :size="15" />{{ importing ? tr('正在导入') : tr('导入作品') }}
+          </AppButton>
+          <RouterLink to="/create/short-drama" class="projects-page__create">
+            <Plus :size="17" aria-hidden="true" />{{ tr('新建项目') }}
+          </RouterLink>
+        </template>
+      </template>
+    </AppPageHeader>
 
+    <!-- Studio Control Toolbar (Source Tabs + Search / Filters / Sort / View Toggle) -->
     <div class="projects-library__toolbar">
-      <div class="project-sources" role="group" :aria-label="tr('作品来源')">
-        <button v-for="source in sourceOptions" :key="source" type="button" :aria-pressed="sourceFilter === source" @click="sourceFilter = source">
-          <Clapperboard v-if="source === 'series'" :size="15" aria-hidden="true" />
-          <Film v-if="source === 'remake'" :size="15" aria-hidden="true" />
-          <Sparkles v-if="source === 'clip'" :size="15" aria-hidden="true" />
-          <Eraser v-if="source === 'erasure'" :size="15" aria-hidden="true" />
-          <span class="project-sources__label">{{ source === 'all' ? tr('全部') : source === 'erasure' ? tr('去水印 / 去字幕') : projectSourceLabel(source) }}</span>
-          <span v-if="overview || (source === 'erasure' && !erasureLoading)" class="project-sources__count">{{ projectNumber(sourceCounts[source]) }}</span>
-        </button>
+      <div class="projects-library__toolbar-top">
+        <AppFilterPills
+          :model-value="sourceFilter"
+          :items="sourcePillItems"
+          :aria-label="tr('作品来源')"
+          label-class="project-sources__label"
+          count-class="project-sources__count"
+          @update:model-value="sourceFilter = $event as SourceFilter"
+        />
+        <AppViewToggle
+          v-model="viewMode"
+          :aria-label="tr('创作视图切换')"
+          data-test="projects-view-toggle"
+        />
       </div>
+
       <div class="projects-library__filters">
-        <label class="projects-search"><Search :size="17" aria-hidden="true" /><span class="projects-sr-only">{{ tr('搜索项目名称') }}</span><input v-model="search" type="search" :placeholder="sourceFilter === 'erasure' ? tr('搜索视频文件名') : tr('搜索项目名称')"><button v-if="search" type="button" :aria-label="tr('清空搜索')" @click="search = ''"><X :size="14" aria-hidden="true" /></button></label>
+        <AppSearchInput
+          v-model="search"
+          :aria-label="tr('搜索项目名称')"
+          :placeholder="sourceFilter === 'erasure' || sourceFilter === 'dubbing' ? tr('搜索视频文件名') : tr('搜索作品名称、标签、模式或画幅…')"
+        />
         <template v-if="sourceFilter === 'erasure'">
           <AppSelect v-model="erasureKindFilter" :options="erasureKindOptions" :ariaLabel="tr('处理类型')" />
+          <AppSelect v-model="aspectFilter" :options="aspectOptions" :ariaLabel="tr('画幅比例')" />
           <AppSelect v-model="erasureStateFilter" :options="erasureStateOptions" :ariaLabel="tr('创作状态')" />
+        </template>
+        <template v-else-if="sourceFilter === 'dubbing'">
+          <AppSelect v-model="dubbingLangFilter" :options="dubbingLangOptions" :ariaLabel="tr('目标语种')" />
+          <AppSelect v-model="aspectFilter" :options="aspectOptions" :ariaLabel="tr('画幅比例')" />
+          <AppSelect v-model="dubbingStateFilter" :options="erasureStateOptions" :ariaLabel="tr('创作状态')" />
         </template>
         <template v-else>
           <AppSelect v-if="sourceFilter === 'series' || sourceFilter === 'all'" v-model="typeFilter" :options="typeOptions" :ariaLabel="tr('项目类型')" />
           <AppSelect v-else-if="sourceFilter === 'clip'" v-model="mediaFilter" :options="mediaOptions" :ariaLabel="tr('创作类型')" />
+          <AppSelect v-model="aspectFilter" :options="aspectOptions" :ariaLabel="tr('画幅比例')" />
           <AppSelect v-model="stateFilter" :options="stateOptions" :ariaLabel="tr('创作状态')" />
           <AppSelect v-model="sort" :options="sortOptions" :ariaLabel="tr('项目排序')" />
         </template>
-        <AppButton class="projects-library__reset" variant="ghost" size="sm" :disabled="!hasFilters && mediaFilter === 'all' && sort === 'updated' && page === 1"
-          @click="resetFilters"><RotateCcw :size="14" aria-hidden="true" />{{ tr('重置筛选') }}</AppButton>
+        <AppButton
+          class="projects-library__reset"
+          variant="ghost"
+          size="sm"
+          :disabled="!hasFilters && sort === 'updated' && page === 1"
+          @click="resetFilters"
+        >
+          <RotateCcw :size="14" aria-hidden="true" />{{ tr('重置筛选') }}
+        </AppButton>
       </div>
     </div>
 
+    <!-- Dedicated Watermark / Subtitle Removal Tab -->
     <template v-if="sourceFilter === 'erasure'">
-      <section class="projects-summary" :style="{ '--stat-cols': erasureStats.length }" :aria-label="tr('去水印与去字幕统计')">
-        <article v-for="stat in erasureStats" :key="stat.key" class="projects-summary__item" :class="`is-${stat.key}`">
-          <span class="projects-summary__icon"><component :is="stat.icon" :size="18" :stroke-width="1.8" aria-hidden="true" /></span>
-          <div class="projects-summary__body"><h2>{{ stat.label }}</h2><p>{{ stat.value }}</p></div>
-        </article>
-      </section>
+      <AppStatRibbon
+        :items="erasureStats"
+        :aria-label="tr('视频编辑统计')"
+      />
       <div class="projects-library">
+        <ProjectsTableView
+          v-if="viewMode === 'table' && filteredErasureTabEntries.length"
+          :entries="filteredErasureTabEntries"
+          :editable="editable"
+          :show-billing="true"
+          :costs="costs"
+          :pending-costs="pendingCosts"
+          :cost-state="costState"
+          :deleting-ids="deletingIds"
+          :exporting-ids="exportsByProject"
+          :allow-sort="false"
+          @download="downloadProject"
+          @cancel-download="cancelDownload"
+          @remove="remove"
+          @erasure-removed="removeLocalErasureTask"
+        />
         <ErasureTaskLibrary
-          :tasks="erasureTasks"
+          v-else
+          :tasks="erasureTasks.filter(erasureMatchesAspect)"
           :loading="erasureLoading"
           :error="erasureError"
           :kind-filter="erasureKindFilter"
@@ -548,136 +909,445 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
         />
       </div>
     </template>
+
+    <!-- Dedicated Drama Overseas Dubbing Tab -->
+    <template v-else-if="sourceFilter === 'dubbing'">
+      <AppStatRibbon
+        :items="dubbingStats"
+        :aria-label="tr('短剧出海统计')"
+      />
+      <div class="projects-library">
+        <ProjectsTableView
+          v-if="viewMode === 'table' && filteredDubbingTabEntries.length"
+          :entries="filteredDubbingTabEntries"
+          :editable="editable"
+          :show-billing="true"
+          :costs="costs"
+          :pending-costs="pendingCosts"
+          :cost-state="costState"
+          :deleting-ids="deletingIds"
+          :exporting-ids="exportsByProject"
+          :allow-sort="false"
+          @download="downloadProject"
+          @cancel-download="cancelDownload"
+          @remove="remove"
+          @erasure-removed="removeLocalErasureTask"
+          @dubbing-removed="removeLocalDubbingTask"
+        />
+        <DramaTranslationTaskLibrary
+          v-else
+          :tasks="dubbingTasks.filter(erasureMatchesAspect)"
+          :loading="dubbingLoading"
+          :error="dubbingError"
+          :lang-filter="dubbingLangFilter"
+          :state-filter="dubbingStateFilter"
+          :search="search"
+          :editable="editable"
+          @update="dubbingTasks = $event"
+          @retry="loadDubbing(requestRevision)"
+        />
+      </div>
+    </template>
+
+    <!-- Initial Skeleton State -->
     <div v-else-if="loading && !overview" class="projects-page__loading" role="status">
-      <div class="projects-page__summary-skeleton" :style="{ '--stat-cols': stats.length }"><span v-for="n in stats.length" :key="n" /></div>
+      <div class="projects-page__summary-skeleton" :style="{ '--stat-cols': stats.length }">
+        <span v-for="n in stats.length" :key="n" />
+      </div>
+      <div class="projects-page__cards-skeleton">
+        <span v-for="n in 6" :key="n" />
+      </div>
       <p>{{ tr('正在加载项目…') }}</p>
     </div>
+
+    <!-- Main Creations Workspace -->
     <template v-else-if="overview">
-      <section class="projects-summary" :class="{ 'has-cost': auth.canAccessBilling }" :style="{ '--stat-cols': stats.length }" :aria-label="tr('作品概况')" :aria-busy="loading || (auth.canAccessBilling && costState === 'loading')">
-        <article v-for="stat in stats" :key="stat.key" class="projects-summary__item" :class="`is-${stat.key}`" :title="stat.tooltip || undefined">
-          <span class="projects-summary__icon"><component :is="stat.icon" :size="18" :stroke-width="1.8" aria-hidden="true" /></span>
-          <div class="projects-summary__body">
-            <div class="projects-summary__meta"><h2>{{ stat.label }}</h2><span v-if="stat.hint" class="projects-summary__hint">{{ stat.hint }}</span></div>
-            <p :class="{ 'is-pending': (stat.key === 'runtime' && runtime.incomplete && !runtime.unit) || (stat.key === 'cost' && (costState !== 'ready' || stat.value === tr('待结算'))) }">{{ stat.value }}<small v-if="stat.unit">{{ stat.unit }}</small></p>
-          </div>
-        </article>
-      </section>
-      <p v-if="stats.some(stat => stat.key === 'runtime') && seriesSummary?.unknown_duration_count" class="projects-page__duration-note"><Info :size="13" aria-hidden="true" />{{ tr('另有 {p0} 个视频的实际时长待确认，未使用剧本预计时长。', { p0: seriesSummary.unknown_duration_count }) }}</p>
-      <div v-if="auth.canAccessBilling && costError" class="projects-page__cost-error" role="alert"><span>{{ tr('费用读取失败：{p0}', { p0: costError }) }}</span><AppButton variant="ghost" size="sm" @click="loadCosts(requestRevision)">{{ tr('重试') }}</AppButton></div>
+      <AppStatRibbon
+        :items="stats"
+        :has-cost="auth.canAccessBilling"
+        :aria-label="tr('作品概况')"
+        :busy="loading || (auth.canAccessBilling && costState === 'loading')"
+      />
+
+      <p v-if="stats.some(stat => stat.key === 'runtime') && seriesSummary?.unknown_duration_count" class="projects-page__duration-note">
+        <Info :size="13" aria-hidden="true" />
+        {{ tr('另有 {p0} 个视频的实际时长待确认，未使用剧本预计时长。', { p0: seriesSummary.unknown_duration_count }) }}
+      </p>
+
+      <div v-if="auth.canAccessBilling && costError" class="projects-page__cost-error" role="alert">
+        <span>{{ tr('费用读取失败：{p0}', { p0: costError }) }}</span>
+        <AppButton variant="ghost" size="sm" @click="loadCosts(requestRevision)">{{ tr('重试') }}</AppButton>
+      </div>
 
       <section class="projects-library" :aria-label="tr('项目列表')">
-        <div class="projects-library__heading"><h2>{{ tr('项目列表') }}</h2><span role="status" aria-live="polite">{{ tr('共 {p0} 个项目', { p0: projectNumber(unifiedEntries.length) }) }}</span></div>
-        <div v-if="visible.length" class="projects-library__grid" :aria-busy="loading">
-          <template v-for="entry in visible" :key="entry.key">
-            <ProjectOverviewCard v-if="entry.kind === 'project'" :project="entry.project" :editable="editable" :export-only="auth.deploymentRole === 'platform'" :deleting="deletingIds.has(entry.project.id)" :exporting="exportsByProject.has(entry.project.id)" @download="downloadProject" @cancel-download="cancelDownload" :cost="costs.get(entry.project.id) ?? 0" :cost-state="auth.canAccessBilling ? pendingCosts.has(entry.project.id) ? 'pending' : costState : undefined" :cost-hint="costHint" @remove="remove" />
-            <ErasureTaskCard v-else :task="entry.task" :editable="editable" @removed="removeLocalErasureTask" />
+        <div class="projects-library__heading">
+          <div class="projects-library__heading-left">
+            <h2>{{ tr('创作列表') }}</h2>
+            <span role="status" aria-live="polite">{{ tr('共 {p0} 个项目', { p0: projectNumber(unifiedEntries.length) }) }}</span>
+          </div>
+          <span v-if="hasFilters" class="projects-library__filter-hint">{{ tr('已开启条件筛选') }}</span>
+        </div>
+
+        <Transition name="projects-view-fade" mode="out-in">
+          <template v-if="visible.length">
+            <div v-if="viewMode === 'cards'" key="cards" class="projects-library__grid" :aria-busy="loading">
+              <template v-for="entry in visible" :key="entry.key">
+                <ProjectOverviewCard
+                  v-if="entry.kind === 'project'"
+                  :project="entry.project"
+                  :editable="editable"
+                  :export-only="auth.deploymentRole === 'platform'"
+                  :deleting="deletingIds.has(entry.project.id)"
+                  :exporting="exportsByProject.has(entry.project.id)"
+                  :cost="costs.get(entry.project.id) ?? 0"
+                  :cost-state="auth.canAccessBilling ? pendingCosts.has(entry.project.id) ? 'pending' : costState : undefined"
+                  :cost-hint="costHint"
+                  @download="downloadProject"
+                  @cancel-download="cancelDownload"
+                  @remove="remove"
+                />
+                <ErasureTaskCard
+                  v-else-if="entry.kind === 'erasure'"
+                  :task="entry.task"
+                  :editable="editable"
+                  @removed="removeLocalErasureTask"
+                />
+                <DramaTranslationTaskCard
+                  v-else
+                  :task="entry.task"
+                  :editable="editable"
+                  @removed="removeLocalDubbingTask"
+                />
+              </template>
+            </div>
+
+            <ProjectsTableView
+              v-else
+              key="table"
+              :entries="visible"
+              :editable="editable"
+              :export-only="auth.deploymentRole === 'platform'"
+              :show-billing="auth.canAccessBilling"
+              :costs="costs"
+              :pending-costs="pendingCosts"
+              :cost-state="costState"
+              :deleting-ids="deletingIds"
+              :exporting-ids="exportsByProject"
+              :sort="sort"
+              @download="downloadProject"
+              @cancel-download="cancelDownload"
+              @remove="remove"
+              @erasure-removed="removeLocalErasureTask"
+              @dubbing-removed="removeLocalDubbingTask"
+              @change-sort="sort = $event"
+            />
           </template>
-        </div>
-        <div v-else class="projects-page__empty">
-          <span class="projects-page__empty-icon"><Search v-if="hasFilters" :size="28" aria-hidden="true" /><BookOpen v-else :size="28" aria-hidden="true" /></span>
-          <h3>{{ hasFilters ? tr('没有找到匹配的项目') : tr('暂无项目') }}</h3>
-          <p v-if="hasFilters || auth.deploymentRole === 'studio'">{{ hasFilters ? tr('试试其他关键词，或调整筛选条件。') : tr('从一个故事开始，逐步完成你的第一部作品。') }}</p>
-          <AppButton v-if="hasFilters" variant="soft" @click="resetFilters">{{ tr('清除筛选') }}</AppButton>
-          <RouterLink v-else-if="editable && auth.deploymentRole === 'studio'" to="/create/short-drama" class="projects-page__empty-link">{{ tr('前往创作') }}<ArrowRight :size="15" aria-hidden="true" /></RouterLink>
-        </div>
-        <AppPagination v-if="unifiedEntries.length > 12" :page="page" :page-size="pageSize" :total="unifiedEntries.length" :page-size-options="[12, 24, 48]" @page-change="page = $event" @size-change="pageSize = $event" />
+
+          <AppEmptyState
+            v-else
+            key="empty"
+            class="projects-page__empty"
+            :icon="hasFilters ? Search : BookOpen"
+            :title="hasFilters ? tr('没有找到匹配的项目') : tr('暂无项目')"
+            :description="hasFilters || auth.deploymentRole === 'studio'
+              ? (hasFilters ? tr('试试其他关键词，或调整筛选条件。') : tr('从一个故事开始，逐步完成你的第一部作品。'))
+              : ''"
+          >
+            <template #actions>
+              <AppButton v-if="hasFilters" variant="soft" @click="resetFilters">{{ tr('清除筛选') }}</AppButton>
+              <RouterLink v-else-if="editable && auth.deploymentRole === 'studio'" to="/create/short-drama" class="projects-page__empty-link">
+                {{ tr('前往创作') }}<ArrowRight :size="15" aria-hidden="true" />
+              </RouterLink>
+            </template>
+          </AppEmptyState>
+        </Transition>
+
+        <AppPagination
+          v-if="unifiedEntries.length > 12"
+          :page="page"
+          :page-size="pageSize"
+          :total="unifiedEntries.length"
+          :page-size-options="[12, 24, 48]"
+          @page-change="page = $event"
+          @size-change="pageSize = $event"
+        />
       </section>
     </template>
-    <div v-if="errorMessage" class="projects-page__error" role="alert"><h2>{{ tr('项目加载失败') }}</h2><p>{{ errorMessage }}</p><AppButton variant="secondary" :loading="loading" @click="load">{{ tr('重新加载') }}</AppButton></div>
-    <details v-if="auth.deploymentRole === 'studio'" class="projects-support">
-      <summary>{{ tr('技术支持') }}</summary>
-      <AppButton variant="ghost" size="sm" :loading="exporting" @click="downloadDiagnostics">{{ tr('导出最近 100 条诊断日志') }}</AppButton>
-    </details>
+
+    <AppEmptyState
+      v-if="errorMessage"
+      class="projects-page__error"
+      role="alert"
+      tone="danger"
+      heading-tag="h2"
+      :icon="AlertCircle"
+      :title="tr('项目加载失败')"
+      :description="errorMessage"
+    >
+      <template #actions>
+        <AppButton variant="secondary" :loading="loading" @click="load()">{{ tr('重新加载') }}</AppButton>
+      </template>
+    </AppEmptyState>
   </main>
 </template>
 
 <style scoped>
-.projects-support { margin-top: 24px; color: var(--app-text-secondary); font-size: 12px; }
-.projects-support summary { width: fit-content; padding: 5px 0; cursor: pointer; }
-.projects-support summary:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.projects-page {
+  container: projects / inline-size;
+  min-height: 100%;
+  padding: 26px 30px 56px;
+  color: var(--app-text);
+  background: var(--app-canvas);
+}
 
-.projects-page { container: projects / inline-size; min-height: 100%; padding: 28px 30px 56px; color: var(--app-text); background: var(--app-canvas); }
-.projects-page__header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
-.projects-page__migration-hint { margin: 8px 0 0; color: var(--app-text-secondary); font-size: 13px; line-height: 1.5; }
-.projects-page__actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.projects-page h1 { margin: 0; font-size: clamp(25px, 2.4vw, 32px); font-weight: 700; line-height: 1.25; letter-spacing: -.035em; }
-.projects-page__create { display: inline-flex; min-height: 40px; flex: 0 0 auto; align-items: center; gap: 7px; padding: 0 16px; border-radius: 10px; color: #fff; background: #5b5cf6; box-shadow: 0 4px 12px rgb(91 92 246 / 16%); font-size: 13px; font-weight: 600; transition: background-color 150ms ease; }
-.projects-page__create:hover { background: #4d4ee5; }
-.projects-page__create:focus-visible, .projects-page__empty-link:focus-visible { outline: 3px solid var(--app-accent); outline-offset: 3px; }
-.projects-summary { display: grid; grid-template-columns: repeat(var(--stat-cols, 4), minmax(0, 1fr)); border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-surface); box-shadow: 0 1px 4px rgb(15 23 42 / 3%); overflow: hidden; }
-.projects-summary__item { display: flex; min-width: 0; min-height: 64px; align-items: center; gap: 12px; padding: 12px 18px; background: transparent; transition: background-color 140ms ease; }
-.projects-summary__item:hover { background: var(--app-surface-hover); }
-.projects-summary__item + .projects-summary__item { border-left: 1px solid var(--app-border); }
-.projects-summary__icon { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border-radius: 10px; color: var(--app-accent); background: var(--app-accent-soft); }
-.projects-summary__item:is(.is-chapters, .is-active, .is-analyzed) .projects-summary__icon { color: color-mix(in srgb, var(--app-accent) 45%, #0ea5e9); background: color-mix(in srgb, #0ea5e9 12%, var(--app-surface)); }
-.projects-summary__item:is(.is-assets, .is-ready, .is-videos) .projects-summary__icon { color: var(--creation-success); background: color-mix(in srgb, var(--creation-success) 11%, var(--app-surface)); }
-.projects-summary__item:is(.is-runtime, .is-sources, .is-images, .is-shots) .projects-summary__icon { color: var(--creation-warning); background: color-mix(in srgb, var(--creation-warning) 11%, var(--app-surface)); }
-.projects-summary__body { min-width: 0; flex: 1 1 auto; }
-.projects-summary__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.projects-summary h2 { margin: 0; color: var(--app-text-secondary); font-size: 12px; font-weight: 500; line-height: 1.3; white-space: nowrap; }
-.projects-summary__hint { color: var(--app-text-secondary); font-size: 11px; line-height: 1.2; opacity: .82; }
-.projects-summary p { margin: 3px 0 0; font-size: clamp(18px, 1.75vw, 22px); font-weight: 700; line-height: 1.15; letter-spacing: -.025em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.projects-summary small { margin-left: 3px; font-size: 12px; font-weight: 600; letter-spacing: 0; color: var(--app-text-secondary); }
-.projects-summary p.is-pending { font-size: 14px; font-weight: 600; line-height: 1.35; letter-spacing: 0; color: var(--app-text-secondary); }
-.projects-page__duration-note { display: flex; align-items: start; gap: 6px; margin: 10px 0 0; color: var(--app-text-secondary); font-size: 12px; line-height: 1.5; }
-.projects-page__duration-note svg { flex: 0 0 auto; margin-top: 2px; }
-.projects-page__cost-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; color: var(--app-text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.projects-library { margin-top: 22px; }
-.projects-library__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
-.projects-library__heading { margin-bottom: 12px; display: flex; flex: 0 0 auto; align-items: baseline; gap: 10px; }
-.projects-library__heading h2 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.4; }
-.projects-library__heading > span { color: var(--app-text-secondary); font-size: 12px; }
-.projects-library__filters { display: flex; flex: 0 1 720px; align-items: center; gap: 10px; }
-.projects-search { display: flex; min-width: 150px; height: 38px; flex: 1 1 240px; align-items: center; gap: 9px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 10px; color: var(--app-text-secondary); background: var(--app-surface); }
-.projects-search:focus-within { border-color: var(--app-accent); box-shadow: 0 0 0 2px var(--app-accent-soft); }
-.projects-search svg { flex: 0 0 auto; }
-.projects-search input { width: 100%; min-width: 0; padding: 0; border: 0; outline: none; color: var(--app-text); background: transparent; font: inherit; font-size: 12px; }
-.projects-search input::-webkit-search-cancel-button { display: none; }
-.projects-search button { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 5px; color: var(--app-text-secondary); background: var(--app-surface-muted); cursor: pointer; }
-.projects-search button:focus-visible { outline: 2px solid var(--app-accent); }
-.projects-library__reset { white-space: nowrap; }
-.projects-library__filters :deep(.app-select) { min-width: 0; flex: 0 0 124px; }
-.projects-library__filters :deep(.app-select__trigger) { height: 38px; }
-.project-sources { display: flex; width: fit-content; max-width: 100%; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--app-border); border-radius: 11px; background: var(--app-surface-muted); }
-.project-sources button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 33px; padding: 4px 11px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; color: var(--app-text-secondary); background: transparent; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
-.project-sources button:hover { color: var(--app-text); background: var(--app-surface-hover); }
-.project-sources button[aria-pressed="true"] { color: var(--app-text); background: var(--app-surface); box-shadow: 0 1px 2px rgb(15 23 42 / 6%), inset 0 0 0 1px var(--app-border-strong); font-weight: 600; }
-.project-sources button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
-.project-sources__count { display: inline-flex; min-width: 20px; height: 18px; align-items: center; justify-content: center; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; color: var(--app-text-secondary); background: color-mix(in srgb, var(--app-text) 7%, transparent); }
-.project-sources button[aria-pressed="true"] .project-sources__count { color: var(--app-accent); background: var(--app-accent-soft); }
-.projects-library__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
-.projects-page__empty, .projects-page__error { display: grid; min-height: 285px; place-items: center; align-content: center; gap: 12px; text-align: center; }
-.projects-page__empty-icon { display: grid; width: 64px; height: 64px; margin-bottom: 4px; place-items: center; border-radius: 18px; color: var(--app-text-secondary); background: var(--app-surface-muted); }
-.projects-page__empty h3, .projects-page__error h2 { margin: 0; font-size: 17px; font-weight: 600; }
-.projects-page__empty p, .projects-page__error p { max-width: 500px; margin: 0 0 6px; color: var(--app-text-secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-.projects-page__empty-link { display: inline-flex; min-height: 38px; align-items: center; gap: 7px; color: var(--app-accent); font-size: 13px; font-weight: 600; }
-.projects-page__summary-skeleton { display: grid; grid-template-columns: repeat(var(--stat-cols, 4), minmax(0, 1fr)); gap: 1px; border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-border); overflow: hidden; }
-.projects-page__summary-skeleton span { min-height: 64px; background: var(--app-surface-muted); }
-.projects-page__loading p { padding: 35px; color: var(--app-text-secondary); font-size: 13px; text-align: center; }
-.projects-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@container projects (max-width: 420px) {
-  .project-sources { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.projects-page__create {
+  display: inline-flex;
+  min-height: 36px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  padding: 0 15px;
+  border-radius: 10px;
+  color: var(--wb-on-accent, #fff);
+  background: var(--app-accent);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--app-accent) 24%, transparent);
+  font-size: 13px;
+  font-weight: 640;
+  text-decoration: none;
+  transition: filter 150ms ease, transform 150ms ease;
 }
-@container projects (min-width: 1800px) { .projects-library__grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-@container projects (max-width: 1160px) { .projects-library__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .projects-summary__item { padding: 11px 14px; gap: 10px; } }
-@container projects (max-width: 870px) { .projects-library__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .projects-library__filters { flex-basis: 100%; } .projects-summary__icon { width: 32px; height: 32px; border-radius: 9px; } }
-@container projects (max-width: 660px) {
-  .projects-summary, .projects-page__summary-skeleton { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .projects-summary__item + .projects-summary__item { border-left: 0; }
-  .projects-summary__item:nth-child(even) { border-left: 1px solid var(--app-border); }
-  .projects-summary__item:nth-child(n+3) { border-top: 1px solid var(--app-border); }
-  .projects-summary__item:last-child:nth-child(odd) { grid-column: 1 / -1; border-left: 0; }
+
+.projects-page__create:hover {
+  filter: brightness(0.96);
 }
+
+.projects-page__create:focus-visible,
+.projects-page__empty-link:focus-visible {
+  outline: 3px solid var(--app-accent);
+  outline-offset: 3px;
+}
+
+/* Unified Studio Filter Panel */
+.projects-library__toolbar {
+  display: grid;
+  gap: 11px;
+  padding: 13px 15px;
+  margin-bottom: 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 15px;
+  background: var(--app-surface);
+  box-shadow: 0 2px 10px rgb(15 23 42 / 3%);
+}
+
+.projects-library__toolbar-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.projects-library__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+}
+
+.projects-library__filters :deep(.app-select) {
+  min-width: 0;
+  flex: 0 0 132px;
+}
+
+.projects-library__filters :deep(.app-select__trigger) {
+  height: 38px;
+}
+
+.projects-library__reset {
+  white-space: nowrap;
+}
+
+.projects-page__duration-note {
+  display: flex;
+  align-items: start;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.projects-page__duration-note svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.projects-page__cost-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Creations Grid & Heading */
+.projects-library {
+  margin-top: 20px;
+}
+
+.projects-library__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 13px;
+}
+
+.projects-library__heading-left {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.projects-library__heading h2 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 680;
+  line-height: 1.35;
+}
+
+.projects-library__heading-left > span {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.projects-library__filter-hint {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+  font-size: 11px;
+  font-weight: 620;
+}
+
+.projects-library__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+
+.projects-page__empty-link {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 7px;
+  color: var(--app-accent);
+  font-size: 13px;
+  font-weight: 640;
+  text-decoration: none;
+}
+
+/* Loading Skeletons */
+.projects-page__summary-skeleton {
+  display: grid;
+  grid-template-columns: repeat(var(--stat-cols, 4), minmax(0, 1fr));
+  gap: 1px;
+  border: 1px solid var(--app-border);
+  border-radius: 14px;
+  background: var(--app-border);
+  overflow: hidden;
+}
+
+.projects-page__summary-skeleton span {
+  min-height: 68px;
+  background: var(--app-surface-muted);
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.projects-page__cards-skeleton {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 20px;
+}
+
+.projects-page__cards-skeleton span {
+  height: 320px;
+  border-radius: 16px;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface-muted);
+  animation: skeleton-pulse 1.5s ease-in-out infinite;
+}
+
+.projects-page__loading p {
+  padding: 20px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+@keyframes skeleton-pulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 0.42; }
+}
+
+.projects-view-fade-enter-active,
+.projects-view-fade-leave-active {
+  transition: opacity 150ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.projects-view-fade-enter-from,
+.projects-view-fade-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+@container projects (min-width: 1380px) {
+  .projects-library__grid,
+  .projects-page__cards-skeleton {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container projects (min-width: 1800px) {
+  .projects-library__grid,
+  .projects-page__cards-skeleton {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@container projects (max-width: 880px) {
+  .projects-library__grid,
+  .projects-page__cards-skeleton {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @container projects (max-width: 560px) {
-  .projects-library__grid { grid-template-columns: minmax(0, 1fr); }
-  .projects-library__filters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
-  .projects-search { grid-column: 1 / -1; }
-  .projects-library__filters :deep(.app-select__trigger) { padding-inline: 7px; }
-  .projects-summary__item { min-height: 54px; padding: 10px 12px; }
-  .projects-summary__icon { display: none; }
-  .projects-summary p { margin: 2px 0 0; font-size: 18px; }
-  .projects-library { margin-top: 18px; }
+  .projects-page {
+    padding: 18px 14px 44px;
+  }
+  .projects-library__grid,
+  .projects-page__cards-skeleton {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
-@media (max-width: 720px) { .projects-page { padding: 22px 16px 45px; } .projects-page__header { gap: 10px; margin-bottom: 18px; } .projects-page__create { padding: 0 12px; font-size: 12px; } }
-@media (prefers-reduced-motion: reduce) { .projects-page__create, .project-sources button, .projects-summary__item { transition: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .projects-view-fade-enter-active,
+  .projects-view-fade-leave-active,
+  .projects-page__summary-skeleton span,
+  .projects-page__cards-skeleton span {
+    transition: none;
+    animation: none;
+  }
+}
 </style>

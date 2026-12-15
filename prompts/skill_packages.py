@@ -23,10 +23,10 @@ def legacy_package(task: str, instructions: str, references: list[dict], descrip
     return SkillPackage([package_file('SKILL.md', entry.encode('utf-8')), *files])
 
 
-def builtin_package(task: str) -> SkillPackage:
-    if task not in PACKAGES:
+def builtin_package(task: str, *, folder_override: str | None = None) -> SkillPackage:
+    if task not in PACKAGES and not folder_override:
         return legacy_package(task, read_skill(task), [], '故事分析与创作素材梳理')
-    folder = ROOT / PACKAGES[task]
+    folder = ROOT / (folder_override or PACKAGES[task])
     resources = {str(ROOT / value): key for key, value in FILES.items()}
     pending = sorted(path for path in folder.rglob('*') if path.is_file() and not path.is_symlink())
     files, seen = [], set()

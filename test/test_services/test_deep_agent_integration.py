@@ -295,7 +295,6 @@ def test_deep_prompt_contract_preserves_language_scope_and_untrusted_user_text(l
     packages = {key.split('/')[2] for key in files if key.endswith('/SKILL.md')}
     assert packages == {f'novelvids-{name}' for name in PROFESSIONAL_SKILLS}
     assert '/skills/novelvids-assets/references/image.md' in files
-    assert '/skills/novelvids-storyboard/references/video_prompt_models.json' in files
     assert not any('planning/' in path or 'editing/' in path for path in files)
 
 

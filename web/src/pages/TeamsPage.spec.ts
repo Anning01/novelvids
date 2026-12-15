@@ -164,3 +164,77 @@ it('refreshes the list after dissolution and removes the team row', async () => 
   expect(wrapper.find('tbody tr').exists()).toBe(false)
   wrapper.unmount()
 })
+
+it('edits team name and clears member limit to unlimited via unified edit modal', async () => {
+  vi.spyOn(api, 'teams').mockResolvedValue({
+    data: {
+      items: [{ id: 3, name: '先锋组', balance: 88, model_config_source: 'official', status: 1, member_limit: 5, owner_user_id: 7, owner_username: '七号', member_count: 2 }],
+      pagination: { total: 1, page: 1, page_size: 20, pages: 1 },
+    },
+  } as never)
+  vi.spyOn(api, 'users').mockResolvedValue({
+    data: {
+      items: [{ id: 7, username: 'owner7', nickname: '七号', is_super_admin: false, status: 1, total_cost: 0, team_count: 1 }],
+      pagination: { total: 1, page: 1, page_size: 100, pages: 1 },
+    },
+  } as never)
+  const updateSpy = vi.spyOn(api, 'updateTeam').mockResolvedValue({ data: {} } as never)
+
+  const wrapper = mountPage()
+  await flushPromises()
+
+  const editBtn = wrapper.findAll('button').find(b => b.text() === '编辑')
+  expect(editBtn).toBeDefined()
+  await editBtn!.trigger('click')
+  await flushPromises()
+
+  await wrapper.get('.dialog-card input[type="text"]').setValue('先锋升级组')
+  const unlimitedPill = wrapper.findAll('.preset-pill').find(b => b.text() === '不限人数')
+  await unlimitedPill!.trigger('click')
+  await wrapper.get('.dialog-card').trigger('submit')
+  await flushPromises()
+
+  expect(updateSpy).toHaveBeenCalledWith(3, { name: '先锋升级组', member_limit: null })
+  wrapper.unmount()
+})
+
+it('sorts columns via header carets and resets on third click or reset button', async () => {
+  const teamsSpy = vi.spyOn(api, 'teams').mockResolvedValue({
+    data: {
+      items: [
+        { id: 1, name: 'A队', balance: 10, model_config_source: 'official', status: 1, member_limit: 3, member_count: 1 },
+        { id: 2, name: 'B队', balance: 99, model_config_source: 'official', status: 1, member_limit: 5, member_count: 4 },
+      ],
+      pagination: { total: 2, page: 1, page_size: 20, pages: 1 },
+    },
+  } as never)
+
+  const wrapper = mountPage()
+  await flushPromises()
+
+  // 工具栏不再有排序下拉框
+  expect(wrapper.find('button[aria-label="团队排序"]').exists()).toBe(false)
+
+  const balanceSortBtn = wrapper
+    .findAll('.app-table-sort__btn')
+    .find(btn => btn.text().includes('余额（元）'))
+  expect(balanceSortBtn).toBeDefined()
+
+  // 第 1 次点击：升序
+  await balanceSortBtn!.trigger('click')
+  await flushPromises()
+  expect(teamsSpy).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'balance', sort_order: 'asc' }))
+
+  // 第 2 次点击：降序，并显示工具栏「重置」按钮
+  await balanceSortBtn!.trigger('click')
+  await flushPromises()
+  expect(teamsSpy).toHaveBeenLastCalledWith(1, 20, expect.objectContaining({ sort_by: 'balance', sort_order: 'desc' }))
+  expect(wrapper.find('.toolbar-reset-btn').exists()).toBe(true)
+
+  // 第 3 次点击：取消排序恢复默认
+  await balanceSortBtn!.trigger('click')
+  await flushPromises()
+  expect(teamsSpy).toHaveBeenLastCalledWith(1, 20)
+  expect(wrapper.find('.toolbar-reset-btn').exists()).toBe(false)
+  wrapper.unmount()
+})

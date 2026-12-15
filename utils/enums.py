@@ -131,6 +131,8 @@ class AiTaskTypeEnum(NicknameIntEnum):
     voice_design = 12, "音色设计"
     watermark_removal = 13, "AI去水印"
     subtitle_removal = 14, "AI去字幕"
+    audio_enhancement = 15, "音频质感增强"
+    drama_dubbing = 16, "短剧出海翻译"
 
 
 @enum_description

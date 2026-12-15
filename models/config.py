@@ -52,7 +52,17 @@ class AiModelConfig(AbstractBaseModel):
         db_index=True,
         description="是否启用",
     )
+    is_default = fields.BooleanField(
+        default=False,
+        db_index=True,
+        description="是否为所属任务类型的默认优先模型",
+    )
     local_enabled = fields.BooleanField(default=True, description="平台同步模型的本地启用选择，不受目录同步覆盖")
+    group_id = fields.IntField(null=True, db_index=True, description="所属平台分组 ID")
+    group_key = fields.CharField(max_length=64, default="default", db_index=True, description="所属分组唯一键")
+    group_name = fields.CharField(max_length=120, null=True, description="所属分组显示名称")
+    group_multiplier = fields.FloatField(null=True, description="所属分组倍率")
+    group_description = fields.TextField(null=True, description="所属分组价格与特性说明")
     concurrency = fields.IntField(
         default=1,
         description="并发数",
@@ -86,6 +96,14 @@ class AiModelConfig(AbstractBaseModel):
         null=True,
         description="计费费用模块，按任务类型分 text/image/video 三种结构",
     )
+    platform_pricing = fields.JSONField(
+        null=True,
+        description="平台同步模型的上游基准价格快照，供本地改价对照与一键恢复",
+    )
+    local_pricing_override = fields.BooleanField(
+        default=False,
+        description="是否已在本地单独覆盖同步模型的费用配置（开启后重新同步不覆盖 pricing）",
+    )
     processing_options = fields.JSONField(null=True, description="媒体处理能力、并发及访问设置")
     scope = fields.CharField(
         max_length=16,
@@ -101,7 +119,7 @@ class AiModelConfig(AbstractBaseModel):
     class Meta:
         table = "ai_model_configs"
         table_description = "AI 模型配置表"
-        unique_together = (("task_type", "name"),)
+        unique_together = (("group_key", "task_type", "name"),)
 
     def __str__(self):
         status = "✓" if self.is_active else "✗"
@@ -123,7 +141,7 @@ class GeneralConfig(AbstractBaseModel):
 
 
 class StudioPlatformConnection(AbstractBaseModel):
-    api_key = fields.CharField(max_length=128)
+    api_key = fields.CharField(max_length=256)
 
     class Meta:
         table = "studio_platform_connection"

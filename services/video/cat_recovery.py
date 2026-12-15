@@ -14,6 +14,8 @@ def submission_options(config, options: dict) -> dict:
 
     async def before_request(request):
         request.headers["Idempotency-Key"] = str(key)
+        if getattr(config, "group_id", None):
+            request.headers["X-Cat-Group-Id"] = str(config.group_id)
 
     async def after_response(response):
         value = response.headers.get("X-Cat-Request-Id")

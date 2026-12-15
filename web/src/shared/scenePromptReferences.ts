@@ -142,6 +142,9 @@ export function readVideoReferenceMedia(value: unknown): VideoReferenceMedia[] {
       duration: typeof media.duration === 'number' ? media.duration : undefined,
       fps: typeof media.fps === 'number' ? media.fps : undefined,
       codec: typeof media.codec === 'string' ? media.codec : undefined,
+      source: typeof media.source === 'string' ? media.source : undefined,
+      source_scene_id: typeof media.source_scene_id === 'number' && Number.isInteger(media.source_scene_id) ? media.source_scene_id : undefined,
+      source_video_id: typeof media.source_video_id === 'number' && Number.isInteger(media.source_video_id) ? media.source_video_id : undefined,
     } satisfies VideoReferenceMedia]
   })
 }

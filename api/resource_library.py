@@ -102,7 +102,16 @@ async def upload_policy(payload: ResourceUpload, source: bool = False, team: int
     except Exception:
         await library.cancel_upload(team, resource.id)
         raise
-    return ResponseSchema(data={"direct": True, "resource_id": resource.id, "upload_url": policy["url"], "fields": policy["fields"]})
+    return ResponseSchema(
+        data={
+            "direct": True,
+            "resource_id": resource.id,
+            "method": policy.get("method", "POST"),
+            "upload_url": policy["url"],
+            "headers": policy.get("headers", {}),
+            "fields": policy["fields"],
+        }
+    )
 
 
 @router.post("/upload")

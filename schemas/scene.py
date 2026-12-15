@@ -345,10 +345,13 @@ class SceneFullProperties(SceneProperties):
 
 
 class SceneGenerateCreate(BaseModel):
-    skill_id: int | None = Field(None, ge=0)
+    skill_id: int | None = Field(None, ge=-10)
     sheet_model_config_id: int | None = Field(None, gt=0)
     generate_blocking_maps: bool = Field(False, strict=True)
     assistant_model_config_id: int | None = Field(None, gt=0)
+    video_model_config_id: int | None = Field(None, gt=0)
+    shot_duration_max: int | None = Field(None, ge=1, le=MAX_SHOT_DURATION_SECONDS)
+    auto_optimize_video_prompts: bool | None = None
     replace_existing: bool = False
     """创建请求：chapter_id 必填"""
     chapter_id: int = Field(..., description="所属章节")
@@ -434,6 +437,11 @@ class SceneOut(SceneFullProperties, BaseResponse):
                     raw = item.get("url")
                     if isinstance(raw, str) and raw:
                         item["url"] = resolve_media_url(raw) or raw
+        tail_ref = metadata.get("previous_scene_last_frame_reference")
+        if isinstance(tail_ref, dict):
+            raw = tail_ref.get("url")
+            if isinstance(raw, str) and raw:
+                tail_ref["url"] = resolve_media_url(raw) or raw
         return self
 
 

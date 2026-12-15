@@ -215,6 +215,7 @@ async def collect_remake_audio_evidence(
             client = VolcSeedAsrClient(
                 api_key=asr_config.api_key,
                 cat_model=asr_config.model,
+                cat_group_id=getattr(asr_config, "group_id", None),
                 base_url=cat_api_base_url(asr_config.base_url) + "/api/v3/auc/bigmodel",
             )
             raw_utterances = await client.recognize(

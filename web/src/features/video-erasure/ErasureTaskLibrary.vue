@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { ArrowRight, Film, RefreshCcw } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
+import AppEmptyState from '@/components/AppEmptyState.vue'
 import ErasureTaskCard from './ErasureTaskCard.vue'
 import { tr } from '@/i18n'
 import type { ErasureKind, ErasureTaskItem } from '@/types'
@@ -51,26 +52,39 @@ function handleRemoved(taskId: string) {
 </script>
 
 <template>
-  <section class="erasure-library" :aria-label="tr('AI 去水印与去字幕')">
+  <section class="erasure-library" :aria-label="tr('视频编辑')">
     <div v-if="loading && !tasks.length" class="erasure-library__state" role="status">
       <RefreshCcw class="spin" :size="18" />
       <span>{{ tr('正在加载处理记录…') }}</span>
     </div>
 
-    <div v-else-if="error" class="erasure-library__state is-error" role="alert">
-      <p>{{ error }}</p>
-      <AppButton variant="secondary" size="sm" @click="$emit('retry')">{{ tr('重新加载') }}</AppButton>
-    </div>
+    <AppEmptyState
+      v-else-if="error"
+      role="alert"
+      tone="danger"
+      :title="tr('处理记录加载失败')"
+      :description="error"
+    >
+      <template #actions>
+        <AppButton variant="secondary" size="sm" @click="$emit('retry')">{{ tr('重新加载') }}</AppButton>
+      </template>
+    </AppEmptyState>
 
-    <div v-else-if="!filtered.length" class="erasure-library__empty">
-      <span class="erasure-library__empty-icon"><Film :size="26" aria-hidden="true" /></span>
-      <h3>{{ tr('暂无去水印或去字幕记录') }}</h3>
-      <p>{{ tr('上传视频后，所有去水印和去字幕的处理进度与成片都会汇总在这里。') }}</p>
-      <div class="erasure-library__empty-links">
-        <RouterLink to="/create/watermark-removal">{{ tr('去去除水印') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
-        <RouterLink to="/create/subtitle-removal">{{ tr('去去除字幕') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
-      </div>
-    </div>
+    <AppEmptyState
+      v-else-if="!filtered.length"
+      :icon="Film"
+      :title="tr('暂无视频编辑记录')"
+      :description="tr('上传视频或选择已制作剧集后，去水印、去字幕、视频画质增强与音频增强的进度和版本都会汇总在这里。')"
+    >
+      <template #actions>
+        <div class="erasure-library__empty-links">
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'remove_watermark' } }">{{ tr('去去除水印') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'remove_subtitles' } }">{{ tr('去去除字幕') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'enhance_video' } }">{{ tr('去视频增强') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'enhance_audio' } }">{{ tr('去音频增强') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+        </div>
+      </template>
+    </AppEmptyState>
 
     <div v-else class="erasure-library__grid">
       <ErasureTaskCard
@@ -93,10 +107,11 @@ function handleRemoved(taskId: string) {
 .erasure-library__empty p { margin: 0; font-size: 12px; max-width: 460px; line-height: 1.6; }
 .erasure-library__empty-links { display: flex; gap: 16px; margin-top: 4px; }
 .erasure-library__empty-links a { display: inline-flex; align-items: center; gap: 5px; color: var(--app-accent); font-size: 13px; font-weight: 600; }
-.erasure-library__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+.erasure-library__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; align-items: stretch; }
 .spin { animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+@container projects (min-width: 1380px) { .erasure-library__grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @container projects (min-width: 1800px) { .erasure-library__grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-@container projects (max-width: 1160px) { .erasure-library__grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-@container projects (max-width: 870px) { .erasure-library__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container projects (max-width: 880px) { .erasure-library__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container projects (max-width: 560px) { .erasure-library__grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

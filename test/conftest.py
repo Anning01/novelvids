@@ -5,6 +5,15 @@ import logging
 from pathlib import Path
 from typing import Generator, List, Dict, Any
 import pytest
+
+_EXPLICIT_AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+if not _EXPLICIT_AUTH_ENABLED:
+    os.environ["AUTH_ENABLED"] = "false"
+
+from config import settings
+if not _EXPLICIT_AUTH_ENABLED:
+    settings.AUTH_ENABLED = False
+
 from tortoise import Tortoise
 from tortoise.contrib.test import finalizer, initializer
 from httpx import AsyncClient, ASGITransport
@@ -121,6 +130,13 @@ async def initialize_db():
 
     await Tortoise.close_connections()
 
+@pytest.fixture(autouse=True)
+def pin_default_auth_disabled(monkeypatch):
+    """Pin AUTH_ENABLED=False regardless of local .env; tests needing auth enable it explicitly."""
+    if not _EXPLICIT_AUTH_ENABLED:
+        monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+
+
 @pytest.fixture(scope="function", autouse=True)
 async def clear_db():
     """Clear data between tests but keep schema."""
@@ -131,8 +147,10 @@ async def clear_db():
     await StorySubject.all().delete()
     from models.studio_call import StudioCall
     from models.user_skill import UserSkill, TaskSkillPreference
+    from models.visual_style import CustomVisualStyle
     await TaskSkillPreference.all().delete()
     await UserSkill.all().delete()
+    await CustomVisualStyle.all().delete()
     from models.work_sync import WorkSyncObject, WorkSyncRequest
     await WorkSyncRequest.all().delete()
     await WorkSyncObject.all().delete()
@@ -159,8 +177,10 @@ async def clear_db():
     from models.remake_upload import RemakeUpload
     from models.creation_agent import AgentSettings
     from services.security.login_throttle import login_throttle
+    from services.security.registration_guard import registration_guard
 
     await login_throttle.reset()
+    await registration_guard.reset()
 
     from models.resource_library import ResourceFolder, VideoResource, ResourcePlacement, ProjectResource
     await ProjectResource.all().delete()

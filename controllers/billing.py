@@ -22,8 +22,9 @@ class BillingController:
         novel_id: int | None = None,
         team_id: int | None = None,
         user_id: int | None = None,
+        **kwargs,
     ) -> dict:
-        return await aggregation.summary(novel_id, team_id, user_id)
+        return await aggregation.summary(novel_id, team_id, user_id, **kwargs)
 
     async def projects(
         self,
@@ -50,6 +51,14 @@ class BillingController:
         record_id: int | None = None,
     ) -> dict:
         return await aggregation.list_records(params, team_id, user_id, record_id)
+
+    def export_records(
+        self,
+        params,
+        team_id: int | None = None,
+        user_id: int | None = None,
+    ):
+        return aggregation.export_records_csv(params, team_id, user_id)
 
 
 billing_controller = BillingController()

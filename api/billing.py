@@ -55,11 +55,31 @@ async def export_statements(filters: Annotated[StatementFilters, Query()], ctx: 
 @router.get("/summary", summary="账单汇总", response_model=ResponseSchema[BillingSummaryOut])
 async def get_billing_summary(
     novel_id: int | None = None,
+    recent_days: int | None = Query(default=None, ge=1, le=365),
+    start_date: str | None = None,
+    end_date: str | None = None,
+    modality: str | None = None,
+    group_name: str | None = None,
+    model_filter: str | None = None,
+    status_filter: str | None = None,
+    keyword: str | None = None,
     ctx: AuthContext = _BILLING,
 ):
     team_id, user_id = billing_scope(ctx)
     return ResponseSchema(
-        data=await billing_controller.summary(novel_id, team_id, user_id)
+        data=await billing_controller.summary(
+            novel_id,
+            team_id,
+            user_id,
+            recent_days=recent_days,
+            start_date=start_date,
+            end_date=end_date,
+            modality=modality,
+            group_name=group_name,
+            model_filter=model_filter,
+            status_filter=status_filter,
+            keyword=keyword,
+        )
     )
 
 
@@ -93,6 +113,25 @@ async def get_billing_project_detail(
     team_id, user_id = billing_scope(ctx)
     return ResponseSchema(
         data=await billing_controller.project_detail(novel_id, team_id, user_id)
+    )
+
+
+@router.get(
+    "/records/export",
+    summary="导出当前筛选范围内的调用成本明细 CSV",
+)
+async def export_billing_records(
+    params: QueryParams = Depends(get_list_params),
+    ctx: AuthContext = _BILLING,
+):
+    team_id, user_id = billing_scope(ctx)
+    return StreamingResponse(
+        billing_controller.export_records(params, team_id, user_id),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="cost-records.csv"',
+            "Cache-Control": "no-store",
+        },
     )
 
 

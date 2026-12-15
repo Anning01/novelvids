@@ -37,6 +37,26 @@ class StructuredSkillStoryboard(BaseModel):
     shots: list[StructuredSkillShot] = Field(min_length=1, max_length=200)
 
 
+class StoryboardProductionOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    skill_id: int | None = None
+    shot_duration_max: int | None = Field(None, ge=1, le=45)
+    video_model_config_id: int | None = Field(None, gt=0)
+    generate_blocking_maps: bool | None = None
+    sheet_model_config_id: int | None = Field(None, gt=0)
+
+
+class RequestedVideoOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    generation_mode: Literal["reference", "keyframes"] | None = None
+    resolution: str | None = Field(None, max_length=32)
+    aspect_ratio: str | None = Field(None, max_length=16)
+    duration: int | None = Field(None, ge=1, le=60)
+    output_format: str | None = Field(None, max_length=16)
+    generate_audio: bool | None = None
+    return_last_frame: bool | None = None
+
+
 class ProductionIntent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation: Literal["story", "assets", "image", "storyboard", "remake", "video", "compose", "prepare_export", "enhance_export"]
@@ -45,6 +65,7 @@ class ProductionIntent(BaseModel):
     request_id: UUID
     variant_id: int | None = Field(None, gt=0)
     video_options: VideoGenerationOptions | None = None
+    storyboard_options: StoryboardProductionOptions | None = None
     replace_existing: bool = False
     enhancement: ExportEnhanceIn | None = None
 
@@ -54,6 +75,8 @@ class ProductionIntent(BaseModel):
             raise ValueError("variant_id requires image")
         if self.video_options is not None and self.operation != "video":
             raise ValueError("video_options requires video")
+        if self.storyboard_options is not None and self.operation != "storyboard":
+            raise ValueError("storyboard_options requires storyboard")
         if self.replace_existing and self.operation != "storyboard":
             raise ValueError("replace_existing requires storyboard")
         if self.enhancement is not None and self.operation != 'enhance_export':
@@ -211,6 +234,10 @@ class RequestedProduction(BaseModel):
     target_id: int = Field(gt=0)
     source_quote: str = Field(min_length=1, max_length=8000)
     variant_id: int | None = Field(None, gt=0)
+    media_model_config_id: int | None = Field(None, gt=0)
+    replace_existing: bool = False
+    storyboard_options: StoryboardProductionOptions | None = None
+    video_options: RequestedVideoOptions | None = None
 
 
 class ProductionAuthorization(BaseModel):

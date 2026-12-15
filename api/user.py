@@ -36,9 +36,25 @@ async def list_users(
     _: AuthContext = _SUPER,
     params=Depends(get_list_params),
     search: str | None = Query(default=None, max_length=100),
+    status: int | None = Query(default=None, description="登录状态筛选：0 禁用 / 1 正常"),
+    role: str | None = Query(default=None, description="角色筛选：super 超管 / normal 普通"),
+    start_date: str | None = Query(default=None, description="注册开始日期 YYYY-MM-DD"),
+    end_date: str | None = Query(default=None, description="注册结束日期 YYYY-MM-DD"),
+    sort_by: str | None = Query(default=None, description="排序字段"),
+    sort_order: str | None = Query(default=None, description="asc 或 desc"),
 ):
     return ResponseSchema(
-        data=await user_controller.list_users(params.page, params.page_size, search)
+        data=await user_controller.list_users(
+            params.page,
+            params.page_size,
+            search=search,
+            status=status,
+            role=role,
+            start_date=start_date,
+            end_date=end_date,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
     )
 
 
@@ -58,7 +74,7 @@ async def create_user(payload: UserCreateIn, _: AuthContext = _SUPER):
 
 @router.patch(
     "/{user_id}",
-    summary="禁用/启用用户登录（仅超级管理员）",
+    summary="修改用户资料或禁用/启用登录（仅超级管理员）",
     response_model=ResponseSchema[UserOut],
 )
 async def patch_user(
@@ -67,8 +83,11 @@ async def patch_user(
     ctx: AuthContext = _SUPER,
 ):
     return ResponseSchema(
-        data=await user_controller.set_status(
-            user_id, payload.status, _operator_id(ctx)
+        data=await user_controller.patch_user(
+            user_id,
+            _operator_id(ctx),
+            status=payload.status,
+            nickname=payload.nickname,
         )
     )
 

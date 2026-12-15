@@ -27,7 +27,7 @@ const description = computed(() => !props.capabilities ? tr('对话记录会保�
     <p v-if="!loading">{{ description }}</p>
     <p v-if="!capabilities && error" role="alert">{{ error }}</p>
     <template v-if="!loading">
-      <AppButton v-if="capabilities?.can_write && !capabilities.models.length && auth.canAccessSettings" variant="primary" size="sm" @click="router.push('/settings')"><Settings2 :size="15" />{{ tr('前往模型设置') }}</AppButton>
+      <AppButton v-if="capabilities?.can_write && !capabilities.models.length && auth.canAccessModelConfig" variant="primary" size="sm" @click="router.push('/models')"><Settings2 :size="15" />{{ tr('前往模型设置') }}</AppButton>
       <AppButton variant="ghost" size="sm" @click="emit('retry')"><RefreshCw :size="14" />{{ tr('重新连接') }}</AppButton>
     </template>
   </section>

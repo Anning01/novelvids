@@ -28,8 +28,9 @@ async def strict_model():
         supports_json_output=True, supports_strict_output=True, supports_tool_calls=False)
 
 
-def mock_model(monkeypatch, payload, *, finish_reason='stop', refusal=None):
+def mock_model(monkeypatch, payload, *, finish_reason='stop', refusal=None, raw_text=None):
     requests = []
+    body_text = raw_text if raw_text is not None else json.dumps(payload, ensure_ascii=False)
     def respond(request):
         requests.append(json.loads(request.content))
         if request.url.path.endswith('/responses'):
@@ -40,7 +41,7 @@ def mock_model(monkeypatch, payload, *, finish_reason='stop', refusal=None):
             item = {'id': 'msg-test', 'type': 'message', 'role': 'assistant', 'status': 'in_progress', 'content': []}
             if not requests[-1].get('stream'):
                 result['output'] = [{**item, 'status': 'completed', 'content': [
-                    {'type': 'output_text', 'text': json.dumps(payload, ensure_ascii=False), 'annotations': []}]}]
+                    {'type': 'output_text', 'text': body_text, 'annotations': []}]}]
                 return httpx.Response(200, json=result)
             events = [
                 {'type': 'response.created', 'response': {**result, 'status': 'in_progress', 'usage': None}},
@@ -48,13 +49,13 @@ def mock_model(monkeypatch, payload, *, finish_reason='stop', refusal=None):
                 {'type': 'response.content_part.added', 'item_id': item['id'], 'output_index': 0, 'content_index': 0,
                     'part': {'type': 'output_text', 'text': '', 'annotations': []}},
                 {'type': 'response.output_text.delta', 'item_id': item['id'], 'output_index': 0, 'content_index': 0,
-                    'delta': json.dumps(payload, ensure_ascii=False)},
+                    'delta': body_text},
                 {'type': 'response.completed', 'response': result}]
             return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=''.join(
                 'data: ' + json.dumps({**event, 'sequence_number': index}) + '\n\n' for index, event in enumerate(events)))
         return completion_stream_response({'id': 'strict', 'created': 1, 'model': 'strict-model',
             'object': 'chat.completion', 'choices': [{'index': 0, 'message': {
-                'role': 'assistant', 'content': json.dumps(payload, ensure_ascii=False) if refusal is None else None,
+                'role': 'assistant', 'content': body_text if refusal is None else None,
                 **({'refusal': refusal} if refusal else {})}, 'finish_reason': finish_reason}],
             'usage': {'prompt_tokens': 24, 'completion_tokens': 12, 'total_tokens': 36}})
     monkeypatch.setattr('services.creation_agent.handler.AsyncOpenAI', lambda **kwargs: AsyncOpenAI(
@@ -384,7 +385,7 @@ async def test_storyboard_sends_one_narrative_source_and_scene_grouping_rules(st
     shot.update(duration=4, visible_asset_names=[], actions=[{'start': 0, 'end': 4, 'text': '开门'}],
                visual_prose='木屋门开了。', dialogue=[], narration=[], blocking_map=None)
     requests = mock_model(monkeypatch, {'shots': [shot]})
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -437,3 +438,20 @@ async def test_schema_reaches_the_prompt_only_when_the_gateway_ignores_strict(
 async def test_schema_in_prompt_off_by_default(strict_model):
     """默认关闭：既有部署升级后行为不变。"""
     assert strict_model.schema_in_prompt is False
+
+
+@pytest.mark.asyncio
+async def test_strict_generation_decodes_outer_markdown_json_fence_from_proxied_models(strict_model, monkeypatch):
+    strict_model.schema_in_prompt = True
+    await strict_model.save()
+    novel = await Novel.create(name='代码块兼容')
+    chapter = await Chapter.create(novel=novel, number=1, name='第一集', content='殿内烛火通明。')
+    fenced = '```json\n' + json.dumps({'screenplay': '1-1 宫殿 内 夜\n△ 烛火通明。'}, ensure_ascii=False) + '\n```'
+    requests = mock_model(monkeypatch, {}, raw_text=fenced)
+    task = await submit_screenplay(chapter.id, AuthContext())
+    await ai_task_executor.run(task)
+    await task.refresh_from_db()
+    await chapter.refresh_from_db()
+    assert len(requests) == 1 and task.status == 3, task.error_message
+    assert 'output_schema=' in json.dumps(requests[0], ensure_ascii=False)
+    assert chapter.screenplay == '1-1 宫殿 内 夜\n△ 烛火通明。'

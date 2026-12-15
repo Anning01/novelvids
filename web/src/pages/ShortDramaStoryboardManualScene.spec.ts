@@ -61,6 +61,17 @@ describe('手动创建分镜', () => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     vi.spyOn(skillsApi, 'models').mockResolvedValue({ code: 0, message: '', data: [{ id: 33, name: 'Storyboard text', model: 'c' }] })
+    vi.spyOn(skillsApi, 'list').mockResolvedValue({
+      code: 0,
+      message: '',
+      data: {
+        items: [
+          { id: -1, task: 'storyboard', name: '分镜解析 1.5', description: '导演级分镜规划', version_label: '1.5', instructions: '', references: [], is_active: true, builtin: true },
+          { id: 0, task: 'storyboard', name: '分镜解析 1.0', description: '基础版本', version_label: '1.0', instructions: '', references: [], is_active: true, builtin: true },
+        ],
+        default_skill_id: -1,
+      },
+    })
     sessionStorage.clear()
     vi.spyOn(agentApi, 'capabilities').mockResolvedValue({data: {models: [{id: 33, name: 'Storyboard text', model: 'c'}]}} as never)
     vi.mocked(api.novelMeta).mockResolvedValue({
@@ -103,11 +114,14 @@ describe('手动创建分镜', () => {
     return wrapper
   }
 
-  it('Agent 项目没有选择 AI 模型时，也能从空态手动创建首镜', async () => {
+  it('Agent 项目没有选择 AI 模型时，也能从右上角手动创建首镜', async () => {
+    vi.spyOn(skillsApi, 'models').mockResolvedValueOnce({ code: 0, message: '', data: [] })
     const wrapper = await mountAgentPage()
     expect(api.createScene).not.toHaveBeenCalled()
-    expect(wrapper.findAll('button').find(button => button.text() === '生成全部分镜')!.attributes('disabled')).toBeDefined()
-    await wrapper.get('.storyboard-state').findAll('button').find(button => button.text() === '手动创建分镜')!.trigger('click')
+    expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="sb-manual-create"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="sb-confirm-generate"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('.chapter-actions').findAll('button').find(button => button.text() === '创建分镜')!.trigger('click')
     await flushPromises()
     expect(api.createScene).toHaveBeenCalledWith(expect.objectContaining({ chapter_id: 1, sequence: 1, prompt: '' }))
     expect(api.createChapter).not.toHaveBeenCalled()
@@ -130,13 +144,13 @@ describe('手动创建分镜', () => {
     wrapper.unmount()
   })
 
-  it('创建期间两个手动入口都显示忙碌状态，避免重复提交', async () => {
+  it('创建期间右上角手动入口显示忙碌状态，避免重复提交', async () => {
     const wrapper = await mountAgentPage()
     let finish!: (value: Awaited<ReturnType<typeof api.createScene>>) => void
     vi.mocked(api.createScene).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
-    await wrapper.get('.storyboard-state').findAll('button').find(button => button.text() === '手动创建分镜')!.trigger('click')
+    await wrapper.get('.chapter-actions').findAll('button').find(button => button.text() === '创建分镜')!.trigger('click')
     const busyButtons = wrapper.findAll('button').filter(button => button.text() === '创建中')
-    expect(busyButtons).toHaveLength(2)
+    expect(busyButtons).toHaveLength(1)
     for (const button of busyButtons) {
       expect(button.attributes('disabled')).toBeDefined()
       expect(button.attributes('aria-busy')).toBe('true')
@@ -149,10 +163,10 @@ describe('手动创建分镜', () => {
     wrapper.unmount()
   })
 
-  it('手动创建失败后保留空态，允许再次手动创建', async () => {
+  it('手动创建失败后保留内联配置面板，允许再次手动创建', async () => {
     const wrapper = await mountAgentPage()
     vi.mocked(api.createScene).mockRejectedValueOnce(new Error('保存失败'))
-    const createButton = () => wrapper.get('.storyboard-state').findAll('button').find(button => button.text() === '手动创建分镜')!
+    const createButton = () => wrapper.get('.chapter-actions').findAll('button').find(button => button.text() === '创建分镜')!
     await createButton().trigger('click')
     await flushPromises()
     expect(createButton().attributes('disabled')).toBeUndefined()
@@ -202,12 +216,9 @@ describe('手动创建分镜', () => {
   it('任务失败后的重试仍检查项目分析状态，失败时提供返回剧本入口', async () => {
     vi.mocked(api.task).mockResolvedValue({ data: { id: 'existing-task', status: 4, error_message: '分镜生成失败' } } as never)
     const wrapper = await mountAgentWithTask()
+    expect(wrapper.get('[data-test="storyboard-generate-panel"]').text()).toContain('分镜生成失败')
     vi.mocked(api.novelAnalysis).mockResolvedValue({ data: { status: 4, error_message: '项目分析失败' } } as never)
-    await wrapper.get('[aria-label="选择分镜模型"]').trigger('click')
-    document.querySelector<HTMLElement>('[role="option"] [title="Storyboard text"]')!.click()
-    await flushPromises()
-    expect(wrapper.find('.storyboard-state.is-error .stage-actions > .storyboard-skill-picker').exists()).toBe(true)
-    await wrapper.get('.storyboard-state.is-error .stage-actions > .app-button--primary').trigger('click')
+    await wrapper.get('[data-test="sb-confirm-generate"]').trigger('click')
     await flushPromises()
     expect(api.generateScenes).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('项目分析失败')
@@ -222,15 +233,20 @@ describe('手动创建分镜', () => {
     vi.mocked(api.generateScenes).mockRejectedValue(new Error('test submission'))
     const wrapper = await mountPage()
     await flushPromises()
-    await wrapper.get('[aria-label="选择分镜模型"]').trigger('click')
-    document.querySelector<HTMLElement>('[role="option"] [title="Storyboard text"]')!.click()
+    const panel = wrapper.get('[data-test="storyboard-generate-panel"]')
+    const blockingSwitch = panel.get('[role="switch"][aria-label="生成空间定位图"]')
+    expect(blockingSwitch.attributes('aria-checked')).toBe('false')
+    if (blocking) {
+      await blockingSwitch.trigger('click')
+      await flushPromises()
+    }
+    await panel.get('[data-test="sb-confirm-generate"]').trigger('click')
     await flushPromises()
-    const toggle = wrapper.findAll('label').find(label => label.text() === '生成空间定位图')!.get('input')
-    expect((toggle.element as HTMLInputElement).checked).toBe(false)
-    await toggle.setValue(blocking)
-    await wrapper.findAll('button').find(button => button.text() === '生成全部分镜')!.trigger('click')
-    await flushPromises()
-    expect(api.generateScenes).toHaveBeenCalledWith(chapter.id, false, 33, undefined, blocking, undefined)
+    expect(api.generateScenes).toHaveBeenCalledWith(chapter.id, false, 33, undefined, blocking, -1, {
+      videoModelConfigId: undefined,
+      shotDurationMax: 15,
+      autoOptimizeVideoPrompts: false,
+    })
     wrapper.unmount()
   })
 
@@ -242,17 +258,23 @@ describe('手动创建分镜', () => {
     vi.mocked(api.generateScenes).mockRejectedValue(new Error('test submission'))
     const wrapper = await mountPage()
     await flushPromises()
-    expect((wrapper.findAll('label').find(label => label.text() === '同时生成故事版')!.get('input').element as HTMLInputElement).checked).toBe(true)
-    const button = wrapper.findAll('button').find(b => b.text() === '生成全部分镜')!
-    for (const [label, model] of [['选择分镜模型','Storyboard text'], ['线稿生图模型','Sheet image']]) {
-      expect(button.attributes('disabled')).toBeDefined()
-      await wrapper.get(`button[aria-label="${label}"]`).trigger('click')
-      document.querySelector<HTMLElement>(`[role="option"] [title="${model}"]`)!.click()
-      await flushPromises()
-    }
-    await button.trigger('click')
+    const panel = wrapper.get('[data-test="storyboard-generate-panel"]')
+    const sheetSwitch = panel.get('[role="switch"][aria-label="同时生成故事版"]')
+    expect(sheetSwitch.attributes('aria-checked')).toBe('true')
+    const confirmBtn = panel.get('[data-test="sb-confirm-generate"]')
+    expect(confirmBtn.attributes('disabled')).toBeDefined()
+    await panel.get('button[aria-label="线稿生图模型"]').trigger('click')
     await flushPromises()
-    expect(api.generateScenes).toHaveBeenCalledWith(chapter.id, false, 33, 42, false, undefined)
+    document.querySelector<HTMLElement>('[role="option"] [title="Sheet image"]')!.click()
+    await flushPromises()
+    expect(confirmBtn.attributes('disabled')).toBeUndefined()
+    await confirmBtn.trigger('click')
+    await flushPromises()
+    expect(api.generateScenes).toHaveBeenCalledWith(chapter.id, false, 33, 42, false, -1, {
+      videoModelConfigId: undefined,
+      shotDurationMax: 15,
+      autoOptimizeVideoPrompts: false,
+    })
     wrapper.unmount()
   })
 

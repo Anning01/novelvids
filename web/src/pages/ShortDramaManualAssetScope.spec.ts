@@ -57,6 +57,8 @@ const chapter = {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  localStorage.removeItem('novelvids:short-drama-assets:left-split-percent')
+  delete document.documentElement.dataset.appTheme
   vi.spyOn(skillsApi, 'models').mockResolvedValue({ code: 0, message: '', data: [{ id: 22, name: 'Asset text', model: 'b' }] })
   vi.spyOn(agentApi, 'capabilities').mockResolvedValue({data:{models:[{id:22,name:'Asset text',model:'b'}]}} as never)
   delete routeQuery.asset
@@ -690,4 +692,204 @@ it('submits extraction with its own selected model', async () => {
   await flushPromises()
   expect(api.extract).toHaveBeenCalledWith(chapter.id, undefined, 22, undefined)
   wrapper.unmount()
+})
+
+it('hides the empty-state extract CTA on an empty tab once chapter extraction has completed and switches toolbar to re-extract', async () => {
+  vi.mocked(api.latestExtraction).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { id: 'completed-extraction', task_type: 1, status: TaskStatusEnum.COMPLETED, created_at: '' },
+  })
+  vi.mocked(api.assets).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      items: [{
+        id: 31,
+        novel_id: 9,
+        asset_type: AssetTypeEnum.PERSON,
+        canonical_name: '宫平',
+        source_chapters: [1],
+        created_at: '2026-08-06T00:00:00.000Z',
+        updated_at: '2026-08-06T00:00:00.000Z',
+      }],
+      pagination: { total: 1, page: 1, page_size: 100, pages: 1 },
+    },
+  })
+  const wrapper = await mountInCurrentChapterScope()
+  expect(wrapper.findAll('.asset-toolbar button').some(button => button.text() === '重新提取本章资产')).toBe(true)
+  expect(wrapper.findAll('button').some(button => button.text() === '提取本章资产')).toBe(false)
+
+  await wrapper.findAll('.asset-toolbar nav button').find(button => button.text().includes('场景'))!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.empty-state').text()).toContain('暂无场景')
+  expect(wrapper.find('.empty-state .stage-actions').exists()).toBe(false)
+  expect(wrapper.findAll('.empty-state button').map(button => button.text())).toEqual(['添加场景'])
+  expect(wrapper.findAll('.asset-toolbar button').some(button => button.text() === '重新提取本章资产')).toBe(true)
+  expect(wrapper.findAll('button').some(button => button.text() === '提取本章资产')).toBe(false)
+  wrapper.unmount()
+})
+
+it('forwards sceneReferenceLayout to generateAssetBatch when selected in batch dialog', async () => {
+  const wrapper = await mountInCurrentChapterScope()
+  wrapper.findComponent(AssetBatchGenerateDialog).vm.$emit('generate', {
+    assetIds: [31, 32, 34],
+    modelConfigId: 2,
+    concurrency: 3,
+    clarity: '1.5K',
+    ratio: '16:9',
+    outputFormat: 'png',
+    generationCount: 1,
+    sceneReferenceLayout: 'scene_single_view',
+  })
+  await flushPromises()
+  expect(api.generateAssetBatch).toHaveBeenCalledExactlyOnceWith({
+    novel_id: 9,
+    asset_ids: [31, 32, 34],
+    model_config_id: 2,
+    clarity: '1.5K',
+    aspect_ratio: '16:9',
+    output_format: 'png',
+    scene_reference_layout: 'scene_single_view',
+  })
+  wrapper.unmount()
+})
+
+it.each(['light', 'dark'] as const)('renders a split-pane workspace by default, switches active cards inline, and filters by search query (%s)', async (theme) => {
+  document.documentElement.dataset.appTheme = theme
+  const wrapper = mount(ShortDramaManualPage, {
+    global: {
+      components: { AppButton },
+      stubs: {
+        AssetCreateDialog: true,
+        AssetBatchGenerateDialog: true,
+      },
+    },
+  })
+  try {
+    await flushPromises()
+    const shell = wrapper.get('.manual-split-shell')
+    const panel = wrapper.findComponent(AssetCreateDialog)
+    expect(shell.classes()).toContain('is-split-open')
+    expect(shell.attributes('style')).toContain('--manual-left-pane-width: 60%')
+    expect(shell.attributes('style')).toContain('--manual-right-pane-width: 40%')
+    expect(panel.props('presentation')).toBe('panel')
+    expect(panel.props('open')).toBe(true)
+    expect(panel.props('asset')?.id).toBe(31)
+    expect(panel.props('canPrevAsset')).toBe(false)
+    expect(panel.props('canNextAsset')).toBe(true)
+
+    const cards = wrapper.findAll('.asset-card')
+    expect(cards[0]?.classes()).toContain('is-selected')
+    expect(cards[1]?.classes()).not.toContain('is-selected')
+
+    // Navigate via next-asset / prev-asset from the right detail stage
+    panel.vm.$emit('next-asset')
+    await nextTick()
+    expect(panel.props('asset')?.id).toBe(33)
+    expect(panel.props('canPrevAsset')).toBe(true)
+    expect(panel.props('canNextAsset')).toBe(false)
+    expect(wrapper.findAll('.asset-card')[1]?.classes()).toContain('is-selected')
+
+    panel.vm.$emit('prev-asset')
+    await nextTick()
+    expect(panel.props('asset')?.id).toBe(31)
+
+    // Filter cards with the search input and recover from zero matches
+    const searchInput = wrapper.get('.asset-search-bar__input')
+    await searchInput.setValue('云薇')
+    await nextTick()
+    expect(wrapper.findAll('.asset-card')).toHaveLength(1)
+    expect(wrapper.get('.asset-card').text()).toContain('云薇子')
+
+    await searchInput.setValue('不存在的角色名')
+    await nextTick()
+    expect(wrapper.findAll('.asset-card')).toHaveLength(0)
+    expect(wrapper.get('.asset-search-empty').text()).toContain('未找到匹配的角色')
+    await wrapper.get('.asset-search-empty button').trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('.asset-card')).toHaveLength(2)
+
+    // Closing the right panel keeps DOM nodes mounted for smooth CSS collapse transition without flashing create mode
+    panel.vm.$emit('close')
+    await nextTick()
+    expect(shell.classes()).not.toContain('is-split-open')
+    expect(wrapper.get('.manual-split-resizer').classes()).toContain('is-collapsed')
+    expect(wrapper.get('.manual-right-pane').attributes('style') ?? '').not.toContain('display: none')
+    expect(panel.props('asset')?.id).toBe(31)
+    expect(wrapper.findAll('.asset-card').some(card => card.classes().includes('is-selected'))).toBe(false)
+
+    const styles = parse(manualPageSource).descriptor.styles.map(block => block.content).join('\n')
+    expect(styles).toContain('calc(var(--manual-right-pane-width, 40%) - 10px)')
+    expect(styles).toMatch(/\.manual-right-pane\s*\{[\s\S]*transition:[\s\S]*flex-basis/)
+
+    await wrapper.findAll('.asset-card')[1]!.get('.asset-card-open').trigger('click')
+    await nextTick()
+    expect(shell.classes()).toContain('is-split-open')
+    expect(wrapper.get('.manual-split-resizer').classes()).not.toContain('is-collapsed')
+    expect(panel.props('open')).toBe(true)
+    expect(panel.props('asset')?.id).toBe(33)
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it('resizes the split panes via pointer drag, keyboard arrows, and double-click reset with localStorage persistence', async () => {
+  const wrapper = mount(ShortDramaManualPage, {
+    global: {
+      components: { AppButton },
+      stubs: {
+        AssetCreateDialog: true,
+        AssetBatchGenerateDialog: true,
+      },
+    },
+  })
+  try {
+    await flushPromises()
+    const shell = wrapper.get('.manual-split-shell')
+    vi.spyOn(shell.element, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 800,
+      width: 1000,
+      height: 800,
+      toJSON: () => ({}),
+    })
+
+    const resizer = wrapper.get('.manual-split-resizer')
+    expect(resizer.attributes('aria-valuenow')).toBe('60')
+
+    resizer.element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 600 }))
+    await nextTick()
+    expect(shell.classes()).toContain('is-resizing')
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 480 }))
+    await nextTick()
+    expect(shell.attributes('style')).toContain('--manual-left-pane-width: 48%')
+    expect(shell.attributes('style')).toContain('--manual-right-pane-width: 52%')
+    window.dispatchEvent(new PointerEvent('pointerup'))
+    await nextTick()
+    expect(shell.classes()).not.toContain('is-resizing')
+    expect(localStorage.getItem('novelvids:short-drama-assets:left-split-percent')).toBe('48')
+
+    // Clamp when dragged past max bound
+    resizer.element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 480 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { clientX: 920 }))
+    window.dispatchEvent(new PointerEvent('pointerup'))
+    await nextTick()
+    expect(resizer.attributes('aria-valuenow')).toBe('74')
+
+    // Keyboard resize & double-click reset back to 3/5 : 2/5 (60% : 40%)
+    await resizer.trigger('keydown', { key: 'ArrowLeft' })
+    expect(resizer.attributes('aria-valuenow')).toBe('71')
+    await resizer.trigger('dblclick')
+    expect(resizer.attributes('aria-valuenow')).toBe('60')
+    expect(shell.attributes('style')).toContain('--manual-right-pane-width: 40%')
+    expect(localStorage.getItem('novelvids:short-drama-assets:left-split-percent')).toBe('60')
+  } finally {
+    wrapper.unmount()
+  }
 })

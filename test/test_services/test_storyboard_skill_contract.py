@@ -299,6 +299,7 @@ def test_serialized_segments_keep_local_numbering_and_all_segment_content(langua
         assert all(action in compiled.prompt for action in segment.actions)
     assert '0s-2s' in compiled.prompt and '2s-4s' in compiled.prompt and '4s-6s' in compiled.prompt
     assert [int(n) for n in re.findall(re.escape(prompt_label('【镜头', language))+r'(\d+)\s*·', compiled.prompt)] == [1,2,3]
+    assert prompt_label('总时长：', language) not in compiled.prompt
     assert compiled.sequence == 17
 
 

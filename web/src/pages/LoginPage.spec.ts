@@ -52,18 +52,11 @@ it('uses a static background when reduced motion is requested', async () => {
   expect(wrapper.find('.cinematic-login__motion').exists()).toBe(false)
 })
 
-it('lets users pause the background video while filling in account details', async () => {
-  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined)
-  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+it('does not render any background animation pause/play control button', async () => {
   const { wrapper } = await mountPage()
-  await wrapper.get('button[aria-label="暂停背景动画"]').trigger('click')
-  expect(pause).toHaveBeenCalledOnce()
-  expect(wrapper.get('video').attributes('autoplay')).toBeUndefined()
-  await wrapper.get('button[aria-label="播放背景动画"]').trigger('click')
-  expect(play).toHaveBeenCalledOnce()
-  expect(wrapper.get('video').attributes('autoplay')).toBeDefined()
-  pause.mockRestore()
-  play.mockRestore()
+  expect(wrapper.find('.cinematic-login__motion').exists()).toBe(false)
+  expect(wrapper.find('button[aria-label="暂停背景动画"]').exists()).toBe(false)
+  expect(wrapper.find('button[aria-label="播放背景动画"]').exists()).toBe(false)
 })
 
 it('continues to the original invitation after sign-in', async () => {
@@ -83,7 +76,7 @@ it('explains when the only sign-in provider is unavailable', async () => {
   expect(wrapper.findComponent(QilingLogin).exists()).toBe(false)
 })
 
-it('shows account/password login when password login is enabled and does not mount Qiling', async () => {
+it('shows email/password login when password login is enabled and does not mount Qiling', async () => {
   const { wrapper, auth } = await mountPage()
   auth.$patch({ provider: 'password', qilingEnabled: false, legalReady: false })
   await flushPromises()
@@ -91,11 +84,11 @@ it('shows account/password login when password login is enabled and does not mou
   expect(wrapper.findComponent(QilingLogin).exists()).toBe(false)
   expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
   const login = vi.spyOn(auth, 'login').mockResolvedValue()
-  await wrapper.get('input[autocomplete="username"]').setValue(' local-admin ')
+  await wrapper.get('#auth-email').setValue(' creator@example.com ')
   await wrapper.get('input[type="password"]').setValue('local-password')
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(login).toHaveBeenCalledWith('local-admin', 'local-password')
+  expect(login).toHaveBeenCalledWith('creator@example.com', 'local-password')
 })
 
 it('does not allow accepting an incomplete legal notice when Qiling login is enabled', async () => {
@@ -107,35 +100,35 @@ it('does not allow accepting an incomplete legal notice when Qiling login is ena
   expect(wrapper.findComponent(QilingLogin).exists()).toBe(false)
 })
 
-it('switches between password login and registration while keeping the destination and username', async () => {
+it('switches between password login and email-only registration while keeping destination and email', async () => {
   const { wrapper, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true })
-  await wrapper.get('input[autocomplete="username"]').setValue('小影')
+  await wrapper.get('#auth-email').setValue('story@example.com')
   await wrapper.get('input[autocomplete="current-password"]').setValue('old-password')
   await wrapper.get('[data-mode="register"]').trigger('click')
   await flushPromises()
   expect(router.currentRoute.value.path).toBe('/register')
   expect(router.currentRoute.value.query.redirect).toBe('/projects')
   expect(wrapper.get('h2').text()).toBe('创建账号')
-  expect(wrapper.get<HTMLInputElement>('input[autocomplete="username"]').element.value).toBe('小影')
+  expect(wrapper.find('#auth-username').exists()).toBe(false)
+  expect(wrapper.find('input[autocomplete="nickname"]').exists()).toBe(false)
+  expect(wrapper.get<HTMLInputElement>('#auth-email').element.value).toBe('story@example.com')
   expect(wrapper.get<HTMLInputElement>('input[autocomplete="new-password"]').element.value).toBe('')
   expect(wrapper.get('input[autocomplete="new-password"]').attributes('minlength')).toBe('8')
   expect(wrapper.get('[data-mode="register"]').attributes('aria-pressed')).toBe('true')
   await wrapper.get('[data-mode="login"]').trigger('click')
   await flushPromises()
-  expect(wrapper.find('input[autocomplete="nickname"]').exists()).toBe(false)
   expect(wrapper.find('input[autocomplete="current-password"]').exists()).toBe(true)
 })
 
-it('registers an ordinary account without an invite then continues to the destination', async () => {
+it('registers an ordinary account with only email and password then continues to the destination', async () => {
   const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true, path: '/register' })
   const register = vi.spyOn(auth, 'register').mockResolvedValue()
-  await wrapper.get('input[autocomplete="username"]').setValue(' new-creator ')
-  await wrapper.get('input[autocomplete="nickname"]').setValue(' 小影 ')
+  await wrapper.get('#auth-email').setValue(' new-creator@example.com ')
   await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(register).toHaveBeenCalledWith({ username: 'new-creator', nickname: '小影', password: 'password123' })
+  expect(register).toHaveBeenCalledWith({ email: 'new-creator@example.com', password: 'password123' })
   expect(router.currentRoute.value.path).toBe('/projects')
 })
 
@@ -150,23 +143,23 @@ it('can reveal a registration password without submitting the form', async () =>
   expect(register).not.toHaveBeenCalled()
 })
 
-it('shows registration failures and keeps the entered account details', async () => {
+it('shows registration failures and keeps the entered email', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
-  vi.spyOn(auth, 'register').mockRejectedValue(new Error('用户名已被使用'))
-  await wrapper.get('input[autocomplete="username"]').setValue('taken')
+  vi.spyOn(auth, 'register').mockRejectedValue(new Error('该邮箱已注册，请直接登录'))
+  await wrapper.get('#auth-email').setValue('taken@example.com')
   await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
-  expect(wrapper.get('[role="alert"]').text()).toContain('用户名已被使用')
-  expect(wrapper.get<HTMLInputElement>('input[autocomplete="username"]').element.value).toBe('taken')
+  expect(wrapper.get('[role="alert"]').text()).toContain('该邮箱已注册')
+  expect(wrapper.get<HTMLInputElement>('#auth-email').element.value).toBe('taken@example.com')
   expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeUndefined()
 })
 
 it('does not submit short passwords or bypass the legal checkbox', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
   const register = vi.spyOn(auth, 'register').mockResolvedValue()
-  await wrapper.get('input[autocomplete="username"]').setValue('new-user')
+  await wrapper.get('#auth-email').setValue('new-user@example.com')
   await wrapper.get('input[autocomplete="new-password"]').setValue('short')
   await wrapper.get('form').trigger('submit')
   expect(register).not.toHaveBeenCalled()
@@ -187,7 +180,7 @@ it('prevents duplicate registration and mode changes while the request is runnin
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
   let finish: (() => void) | undefined
   const register = vi.spyOn(auth, 'register').mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
-  await wrapper.get('input[autocomplete="username"]').setValue('new-user')
+  await wrapper.get('#auth-email').setValue('new-user@example.com')
   await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
@@ -197,4 +190,95 @@ it('prevents duplicate registration and mode changes while the request is runnin
   expect(wrapper.get('button[type="submit"]').attributes('aria-busy')).toBe('true')
   finish?.()
   await flushPromises()
+})
+
+it('renders email verification code field and submits email + email_code + password when emailVerifyEnabled is toggled on', async () => {
+  const { api } = await import('@/api')
+  const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true, path: '/register' })
+  auth.$patch({ emailVerifyEnabled: true })
+  await flushPromises()
+
+  const sendCodeSpy = vi.spyOn(api, 'sendRegistrationEmailCode').mockResolvedValue({ code: 0, message: '', data: { sent: true, expires_in: 600 } })
+  const registerSpy = vi.spyOn(auth, 'register').mockResolvedValue()
+
+  expect(wrapper.find('#auth-username').exists()).toBe(false)
+  expect(wrapper.find('#auth-email').exists()).toBe(true)
+  expect(wrapper.find('#auth-email-code').exists()).toBe(true)
+
+  await wrapper.get('#auth-email').setValue('creator@example.com')
+  await wrapper.get('.cinematic-login__code-btn').trigger('click')
+  await flushPromises()
+  expect(sendCodeSpy).toHaveBeenCalledWith('creator@example.com')
+
+  await wrapper.get('#auth-email-code').setValue('654321')
+  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(registerSpy).toHaveBeenCalledWith({
+    email: 'creator@example.com',
+    email_code: '654321',
+    password: 'password123',
+  })
+  expect(router.currentRoute.value.path).toBe('/projects')
+})
+
+it('resets password via email verification code and enters the workspace directly without a second login', async () => {
+  const { api } = await import('@/api')
+  const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true })
+  auth.$patch({ passwordResetEnabled: true })
+  await flushPromises()
+
+  const sendResetSpy = vi.spyOn(api, 'sendPasswordResetEmailCode').mockResolvedValue({ code: 0, message: '', data: { sent: true, expires_in: 900 } })
+  const resetPasswordSpy = vi.spyOn(auth, 'resetPassword').mockResolvedValue()
+
+  await wrapper.get('#auth-email').setValue('creator@example.com')
+  await wrapper.get('[data-action="forgot-password"]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('h2').text()).toBe('找回账号密码')
+  expect(wrapper.get<HTMLInputElement>('#reset-email').element.value).toBe('creator@example.com')
+
+  await wrapper.get('.cinematic-login__code-btn').trigger('click')
+  await flushPromises()
+  expect(sendResetSpy).toHaveBeenCalledWith('creator@example.com')
+
+  await wrapper.get('#reset-email-code').setValue('889900')
+  await wrapper.get('#reset-new-password').setValue('newSecret123')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(resetPasswordSpy).toHaveBeenCalledWith({
+    email: 'creator@example.com',
+    email_code: '889900',
+    new_password: 'newSecret123',
+  })
+  expect(router.currentRoute.value.path).toBe('/projects')
+})
+
+it('opens modal agreement confirmation dialog on submit when loginAgreementMode is modal', async () => {
+  const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: false })
+  auth.$patch({
+    legalReady: true,
+    loginAgreementMode: 'modal',
+    loginAgreements: [{ id: 'terms', title: '用户服务协议' }],
+  })
+  await flushPromises()
+
+  expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+  const loginSpy = vi.spyOn(auth, 'login').mockResolvedValue()
+
+  await wrapper.get('#auth-email').setValue('modal-user@example.com')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+
+  expect(loginSpy).not.toHaveBeenCalled()
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+  expect(wrapper.get('[role="dialog"]').text()).toContain('用户服务协议')
+
+  await wrapper.get('[data-action="accept-agreement"]').trigger('click')
+  await flushPromises()
+  expect(loginSpy).toHaveBeenCalledWith('modal-user@example.com', 'password123')
+  expect(router.currentRoute.value.path).toBe('/projects')
 })

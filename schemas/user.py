@@ -31,7 +31,8 @@ class UserCreateIn(BaseModel):
 
 
 class UserPatchIn(BaseModel):
-    status: Literal[0, 1] = Field(..., description="登录状态：0 禁用 / 1 正常")
+    status: Literal[0, 1] | None = Field(default=None, description="登录状态：0 禁用 / 1 正常")
+    nickname: str | None = Field(default=None, max_length=100, description="用户昵称")
 
 
 class OwnedTeamOut(BaseModel):

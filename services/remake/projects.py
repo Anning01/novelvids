@@ -20,7 +20,7 @@ from models.novel import Novel
 from models.remake_source import RemakeSource
 from schemas.remake import RemakeProjectCreate
 from services.balance import ensure_solvent
-from services.project_config import validate_project_config
+from services.project_config import validate_project_config_for_team
 from services.remake.episodes import validate_episode_batch
 from services.remake.uploads import RemakeUploadService, remake_upload_service
 from services.remake.history_snapshot import (
@@ -133,13 +133,14 @@ class RemakeProjectService:
                 "系统风格与自定义风格只能选择一种",
             )
         try:
-            project_config = validate_project_config(
+            project_config = await validate_project_config_for_team(
                 {
                     "aspect_ratio": payload.aspect_ratio,
                     "resolution": payload.resolution,
                     "style_key": payload.style_key,
                     "custom_style_prompt": payload.custom_style_prompt,
-                }
+                },
+                team_id=team_id,
             )
         except Exception as error:
             detail = getattr(error, "detail", localized_message('项目配置无效'))

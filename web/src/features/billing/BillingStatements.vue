@@ -31,7 +31,7 @@ const teamOptions = computed(() => [{ value: '', label: tr('全部团队') }, ..
 const userOptions = computed(() => [{ value: '', label: tr('全部用户') }, ...parties.value.users.map(u => ({ value: String(u.id), label: `${u.name} (#${u.id})` }))])
 const filters = (): BillingStatementFilters => ({ team_id: team.value ? Number(team.value) : undefined,
   user_id: user.value ? Number(user.value) : undefined, start_date: start.value || undefined, end_date: end.value || undefined })
-const category = (value: string | null) => ({ text: tr('文本'), image: tr('生图'), video: tr('视频'), media_processing: tr('画质增强'), asr: tr('语音识别'), voice_design: tr('音色设计'), remove_watermark: tr('AI去水印'), remove_subtitles: tr('AI去字幕') })[value || ''] || '—'
+const category = (value: string | null) => ({ text: tr('文本'), image: tr('生图'), video: tr('视频'), media_processing: tr('画质增强'), asr: tr('语音识别'), voice_design: tr('音色设计'), remove_watermark: tr('AI去水印'), remove_subtitles: tr('AI去字幕'), audio_enhancement: tr('音频增强'), drama_dubbing: tr('短剧出海') })[value || ''] || '—'
 const exactMoney = (value: string | null | undefined) => value == null ? '—' : `¥${value}`
 const rowUsage = (row: BillingStatementRow) => row.billing_type ? usageLabel({ ...row, billing_type: row.billing_type }) : '—'
 
@@ -174,6 +174,6 @@ td small { display: block; margin-top: 5px; }
   .is-compact .statement-summary { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .is-compact .statement-summary article:first-child { grid-column: 1 / -1; }
 }
-:global([data-app-theme='dark']) input { color-scheme: dark; }
+:root[data-app-theme='dark'] input { color-scheme: dark; }
 @media (max-width: 640px) { .statement-summary { grid-template-columns: 1fr; } .statement-filters { width: 100%; } .statement-filters > label, .statement-filters > label:nth-child(-n+2) { flex: 1 1 calc(50% - 12px); min-width: 0; width: auto; } }
 </style>

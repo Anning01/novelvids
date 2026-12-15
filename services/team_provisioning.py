@@ -1,12 +1,13 @@
 """Create an owned team and its administrator membership atomically."""
 
+from decimal import Decimal
 from itertools import count
 
 from fastapi import HTTPException
 from tortoise.exceptions import IntegrityError
 from tortoise.transactions import in_transaction
 
-from auth.models import Team, TeamMember, User
+from auth.models import BalanceTransaction, Team, TeamMember, User
 from utils.enums import TeamRoleEnum
 from utils.messages import localized_message as msg
 
@@ -14,11 +15,25 @@ from utils.messages import localized_message as msg
 DEFAULT_TEAM_MEMBER_LIMIT = 3
 
 
+async def _load_initial_gift_balance() -> Decimal:
+    try:
+        from services.system_settings import load_raw_system_settings
+
+        raw = await load_raw_system_settings()
+        val = float(raw.get("default_team_balance") or 0.0)
+        if val > 0:
+            return Decimal(str(round(val, 6)))
+    except Exception:
+        pass
+    return Decimal("0")
+
+
 async def create_owned_team(
     owner_id: int,
     name: str | None = None,
     member_limit: int | None = DEFAULT_TEAM_MEMBER_LIMIT,
 ) -> Team:
+    gift_balance = await _load_initial_gift_balance() if name is None else Decimal("0")
     try:
         async with in_transaction():
             owner = await User.filter(id=owner_id).select_for_update().first()
@@ -33,6 +48,17 @@ async def create_owned_team(
             limit = DEFAULT_TEAM_MEMBER_LIMIT if member_limit is None and name is None else member_limit
             if name is None:
                 team = await _default_team(owner, member_limit=limit)
+                if gift_balance > 0:
+                    team.balance = gift_balance
+                    await team.save(update_fields=["balance", "updated_at"])
+                    await BalanceTransaction.create(
+                        team=team,
+                        change_amount=gift_balance,
+                        balance_after=gift_balance,
+                        type="topup",
+                        operator_user_id=owner.id,
+                        note="新注册团队初始赠送余额",
+                    )
             else:
                 if await Team.filter(name=name).exists():
                     raise HTTPException(400, msg("团队名称已存在"))

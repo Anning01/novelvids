@@ -9,7 +9,7 @@ const props = withDefaults(defineProps<{
   modelValue: string
   options: PreferenceOption[]
   label: string
-  placement?: 'sidebar' | 'floating' | 'inline'
+  placement?: 'sidebar' | 'floating' | 'inline' | 'topbar'
   loading?: boolean
   disabled?: boolean
   busy?: boolean
@@ -99,9 +99,9 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .preference-menu { position: relative; }
-.preference-menu__panel { position: absolute; z-index: 5; bottom: calc(100% + 8px); left: 0; display: grid; gap: 2px; width: 176px; max-width: calc(100vw - 92px); max-height: calc(100dvh - 120px); overflow-y: auto; box-sizing: border-box; padding: 6px; border: 1px solid var(--app-border); border-radius: 9px; outline: none; color: var(--app-text); background: var(--app-surface); box-shadow: var(--app-shadow); }
-.preference-menu__panel.is-floating, .preference-menu__panel.is-inline { right: 0; left: auto; }
-.preference-menu__panel.is-inline { top: calc(100% + 8px); bottom: auto; }
+.preference-menu__panel { position: absolute; z-index: 80; bottom: calc(100% + 8px); left: 0; display: grid; gap: 2px; width: 176px; max-width: calc(100vw - 92px); max-height: calc(100dvh - 120px); overflow-y: auto; box-sizing: border-box; padding: 6px; border: 1px solid var(--app-border); border-radius: 11px; outline: none; color: var(--app-text); background: var(--app-surface); box-shadow: var(--app-shadow); }
+.preference-menu__panel.is-floating, .preference-menu__panel.is-inline, .preference-menu__panel.is-topbar { right: 0; left: auto; }
+.preference-menu__panel.is-inline, .preference-menu__panel.is-topbar { top: calc(100% + 8px); bottom: auto; }
 .preference-menu__panel > button { display: flex; width: 100%; min-height: 34px; align-items: center; gap: 8px; padding: 6px 9px; border: 0; border-radius: 6px; color: var(--app-text); background: transparent; text-align: left; font: inherit; font-size: 13px; cursor: pointer; }
 .preference-menu__panel > button > span { flex: 1; }
 .preference-menu__panel > button:hover:not(:disabled) { background: var(--app-surface-hover); }

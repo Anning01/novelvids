@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowRight, Clapperboard, CirclePlay, Eye, EyeOff, Pause, Play, QrCode, ScanLine, UsersRound } from 'lucide-vue-next'
+import { ArrowRight, Clapperboard, CirclePlay, Eye, EyeOff, QrCode, ScanLine, UsersRound } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
 import { useAuthStore } from '@/features/auth/authStore'
+import { refreshPublicSiteSettings, siteSettings } from '@/features/system/siteSettingsStore'
 import { tr } from '@/i18n'
-import { API_BASE } from '@/api'
+import { api, API_BASE, setAuthToken } from '@/api'
 import AppButton from '@/components/AppButton.vue'
 import type { LoginResult } from '@/types'
 
@@ -14,31 +15,219 @@ const auth = useAuthStore()
 const router = useRouter()
 const route = useRoute()
 const errorMessage = ref('')
+const successMessage = ref('')
 const motion = ref<MediaQueryList>()
 const motionAllowed = ref(false)
 const videoFailed = ref(false)
-const backgroundVideo = ref<HTMLVideoElement>()
-const videoPaused = ref(false)
 const agreed = ref(false)
-const username = ref('')
-const nickname = ref('')
+const showAgreementModal = ref(false)
+let pendingAgreedAction: (() => void | Promise<void>) | null = null
+
+const email = ref('')
+const emailCode = ref('')
+const honeypotWebsite = ref('')
+const sendingCode = ref(false)
+const codeCountdown = ref(0)
+let countdownTimer: ReturnType<typeof setInterval> | null = null
 const password = ref('')
 const showPassword = ref(false)
 const submitting = ref(false)
-const canRegister = computed(() => auth.provider === 'password' && auth.registrationEnabled)
-const isRegistration = computed(() => canRegister.value && route.path === '/register')
 
-async function submitPassword() {
-  if (!username.value.trim() || !password.value || submitting.value) return
-  if (auth.legalReady && !agreed.value) return
-  if (isRegistration.value && password.value.length < 8) return
+// 找回密码状态
+const isResetMode = ref(false)
+const resetEmail = ref('')
+const resetCode = ref('')
+const resetNewPassword = ref('')
+const showResetPassword = ref(false)
+const sendingResetCode = ref(false)
+const resetCountdown = ref(0)
+let resetCountdownTimer: ReturnType<typeof setInterval> | null = null
+
+const effectiveRegistrationEnabled = computed(() =>
+  siteSettings.loaded ? Boolean(siteSettings.data?.registration_enabled) : auth.registrationEnabled,
+)
+const effectiveEmailVerifyEnabled = computed(() =>
+  siteSettings.loaded ? Boolean(siteSettings.data?.email_verify_enabled) : auth.emailVerifyEnabled,
+)
+const effectivePasswordResetEnabled = computed(() =>
+  auth.provider === 'password' && (
+    siteSettings.loaded ? Boolean(siteSettings.data?.password_reset_enabled) : auth.passwordResetEnabled
+  ),
+)
+const effectiveLegalReady = computed(() =>
+  (siteSettings.loaded && siteSettings.data?.login_agreement_enabled) ? true : auth.legalReady,
+)
+const effectiveAgreementMode = computed(() =>
+  siteSettings.loaded
+    ? (siteSettings.data?.login_agreement_mode || 'checkbox')
+    : (auth.loginAgreementMode || 'checkbox'),
+)
+const isModalAgreement = computed(() => effectiveLegalReady.value && effectiveAgreementMode.value === 'modal')
+const effectiveAgreements = computed(() => {
+  if (siteSettings.loaded && siteSettings.data?.login_agreement_enabled && siteSettings.data.login_agreements?.length) {
+    return siteSettings.data.login_agreements
+  }
+  return auth.loginAgreements || []
+})
+const effectiveOAuthProviders = computed(() =>
+  (siteSettings.loaded && siteSettings.data?.oauth_providers) ? siteSettings.data.oauth_providers : (auth.oauthProviders || {}),
+)
+
+const canRegister = computed(() => auth.provider === 'password' && effectiveRegistrationEnabled.value)
+const isRegistration = computed(() => !isResetMode.value && canRegister.value && route.path === '/register')
+const brandLogoUrl = computed(() => siteSettings.data?.site_logo?.trim() || '/studio-logo.webp')
+const brandTitleText = computed(() => siteSettings.data?.site_name?.trim() || tr('猫影短剧'))
+const brandWordmarkText = computed(() => (siteSettings.data?.site_subtitle?.trim() || 'NOVELVIDS').toUpperCase())
+const contactInfoText = computed(() => siteSettings.data?.contact_info?.trim() || '')
+const icpBeianText = computed(() => siteSettings.data?.icp_beian?.trim() || '')
+const enabledOAuthList = computed(() => {
+  const p = effectiveOAuthProviders.value || {}
+  const list: Array<{ key: 'wechat' | 'linuxdo' | 'github' | 'google'; label: string }> = []
+  if (p.wechat) list.push({ key: 'wechat', label: tr('微信登录') })
+  if (p.linuxdo) list.push({ key: 'linuxdo', label: 'LinuxDo' })
+  if (p.github) list.push({ key: 'github', label: 'GitHub' })
+  if (p.google) list.push({ key: 'google', label: 'Google' })
+  return list
+})
+
+const cardHeading = computed(() => {
+  if (auth.provider !== 'password') return tr('微信扫码登录')
+  if (isResetMode.value) return tr('找回账号密码')
+  return tr(isRegistration.value ? '创建账号' : '账号登录')
+})
+
+const cardSubheading = computed(() => {
+  if (auth.provider !== 'password') return tr('使用器灵账号进入猫影')
+  if (isResetMode.value) return tr('通过绑定邮箱验证身份并设置新密码。')
+  return tr(isRegistration.value ? '让你的第一个故事，从这里开始。' : '登录后继续创作')
+})
+
+function requestModalAgreement(nextAction: () => void | Promise<void>) {
+  pendingAgreedAction = nextAction
+  showAgreementModal.value = true
+}
+
+function declineModalAgreement() {
+  showAgreementModal.value = false
+  pendingAgreedAction = null
+}
+
+function acceptModalAgreement() {
+  agreed.value = true
+  showAgreementModal.value = false
+  const action = pendingAgreedAction
+  pendingAgreedAction = null
+  if (action) void action()
+}
+
+async function sendVerifyCode() {
+  if (!email.value.trim() || sendingCode.value || codeCountdown.value > 0) return
+  sendingCode.value = true
+  errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    await api.sendRegistrationEmailCode(email.value.trim())
+    codeCountdown.value = 60
+    if (countdownTimer) clearInterval(countdownTimer)
+    countdownTimer = setInterval(() => {
+      codeCountdown.value = Math.max(0, codeCountdown.value - 1)
+      if (codeCountdown.value <= 0 && countdownTimer) {
+        clearInterval(countdownTimer)
+        countdownTimer = null
+      }
+    }, 1000)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : tr('验证码发送失败，请稍后重试')
+  } finally {
+    sendingCode.value = false
+  }
+}
+
+async function sendResetVerifyCode() {
+  if (!resetEmail.value.trim() || sendingResetCode.value || resetCountdown.value > 0) return
+  sendingResetCode.value = true
+  errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    await api.sendPasswordResetEmailCode(resetEmail.value.trim())
+    resetCountdown.value = 60
+    if (resetCountdownTimer) clearInterval(resetCountdownTimer)
+    resetCountdownTimer = setInterval(() => {
+      resetCountdown.value = Math.max(0, resetCountdown.value - 1)
+      if (resetCountdown.value <= 0 && resetCountdownTimer) {
+        clearInterval(resetCountdownTimer)
+        resetCountdownTimer = null
+      }
+    }, 1000)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : tr('验证码发送失败，请稍后重试')
+  } finally {
+    sendingResetCode.value = false
+  }
+}
+
+async function submitPasswordReset() {
+  if (!resetEmail.value.trim() || !resetCode.value.trim() || resetNewPassword.value.length < 8 || submitting.value) return
   submitting.value = true
   errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    await auth.resetPassword({
+      email: resetEmail.value.trim(),
+      email_code: resetCode.value.trim(),
+      new_password: resetNewPassword.value,
+    })
+    await router.replace(destination())
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : tr('密码重置失败，请检查验证码后重试')
+  } finally {
+    submitting.value = false
+  }
+}
+
+function enterResetMode() {
+  if (submitting.value) return
+  errorMessage.value = ''
+  successMessage.value = ''
+  if (!resetEmail.value.trim() && email.value.trim().includes('@')) {
+    resetEmail.value = email.value.trim()
+  }
+  isResetMode.value = true
+}
+
+function exitResetMode() {
+  if (submitting.value) return
+  errorMessage.value = ''
+  isResetMode.value = false
+}
+
+function startThirdPartyOAuth(provider: 'wechat' | 'linuxdo' | 'github' | 'google') {
+  if (effectiveLegalReady.value && !agreed.value) {
+    if (isModalAgreement.value) {
+      requestModalAgreement(() => startThirdPartyOAuth(provider))
+      return
+    }
+    errorMessage.value = tr('请先阅读并勾选同意服务协议与隐私政策')
+    return
+  }
+  const redir = encodeURIComponent(destination())
+  window.location.assign(`${API_BASE}/auth/oauth/${provider}/start?redirect=${redir}`)
+}
+
+async function executePasswordAuth() {
+  submitting.value = true
+  errorMessage.value = ''
+  successMessage.value = ''
   try {
     if (isRegistration.value) {
-      await auth.register({ username: username.value.trim(), nickname: nickname.value.trim(), password: password.value })
+      await auth.register({
+        email: email.value.trim(),
+        password: password.value,
+        ...(effectiveEmailVerifyEnabled.value ? { email_code: emailCode.value.trim() } : {}),
+        ...(honeypotWebsite.value ? { website: honeypotWebsite.value } : {}),
+      })
     } else {
-      await auth.login(username.value.trim(), password.value)
+      await auth.login(email.value.trim(), password.value)
     }
     await router.replace(destination())
   } catch (error) {
@@ -48,8 +237,24 @@ async function submitPassword() {
   }
 }
 
+async function submitPassword() {
+  if (!email.value.trim() || !password.value || submitting.value) return
+  if (isRegistration.value && password.value.length < 8) return
+  if (isRegistration.value && effectiveEmailVerifyEnabled.value && !emailCode.value.trim()) return
+  if (effectiveLegalReady.value && !agreed.value) {
+    if (isModalAgreement.value) {
+      requestModalAgreement(executePasswordAuth)
+    }
+    return
+  }
+  await executePasswordAuth()
+}
+
 function switchMode(mode: 'login' | 'register') {
   if (submitting.value) return
+  isResetMode.value = false
+  errorMessage.value = ''
+  successMessage.value = ''
   void router.replace({ path: mode === 'register' ? '/register' : '/login', query: route.query })
 }
 
@@ -57,26 +262,50 @@ watch(isRegistration, () => {
   password.value = ''
   showPassword.value = false
   errorMessage.value = ''
+  successMessage.value = ''
 })
 
 function syncMotionPreference() {
   motionAllowed.value = !motion.value?.matches
 }
 
-function toggleBackgroundVideo() {
-  videoPaused.value = !videoPaused.value
-  if (videoPaused.value) backgroundVideo.value?.pause()
-  else void backgroundVideo.value?.play().catch(() => { videoFailed.value = true })
-}
-
-onMounted(() => {
+onMounted(async () => {
+  const oauthToken = typeof route.query.oauth_token === 'string' ? route.query.oauth_token.trim() : ''
+  if (oauthToken) {
+    try {
+      setAuthToken(oauthToken)
+      auth.token = oauthToken
+      await auth.refreshMe()
+      await router.replace(destination())
+      return
+    } catch {
+      errorMessage.value = tr('第三方登录会话核验失败，请重新登录')
+    }
+  }
+  if (route.query.mode === 'reset') {
+    isResetMode.value = true
+    if (typeof route.query.email === 'string') resetEmail.value = route.query.email.trim()
+    if (typeof route.query.code === 'string') resetCode.value = route.query.code.trim()
+  }
+  if (auth.ready) {
+    await Promise.all([
+      refreshPublicSiteSettings(true),
+      auth.refreshAuthStatus(),
+    ])
+  } else {
+    void refreshPublicSiteSettings()
+  }
   if (auth.isLoggedIn) void router.replace(destination())
   else if (route.path === '/register' && !canRegister.value) void router.replace({ path: '/login', query: route.query })
   motion.value = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   syncMotionPreference()
   motion.value?.addEventListener('change', syncMotionPreference)
 })
-onUnmounted(() => motion.value?.removeEventListener('change', syncMotionPreference))
+onUnmounted(() => {
+  motion.value?.removeEventListener('change', syncMotionPreference)
+  if (countdownTimer) clearInterval(countdownTimer)
+  if (resetCountdownTimer) clearInterval(resetCountdownTimer)
+})
 
 function destination() {
   const path = route.query.redirect
@@ -99,9 +328,8 @@ async function qilingAuthenticated(session: LoginResult) {
     <div class="cinematic-login__background" aria-hidden="true">
       <video
         v-if="motionAllowed && !videoFailed"
-        ref="backgroundVideo"
         :src="BACKGROUND_VIDEO"
-        :autoplay="!videoPaused" muted loop playsinline preload="metadata"
+        autoplay muted loop playsinline preload="metadata"
         @error="videoFailed = true"
       />
     </div>
@@ -109,11 +337,11 @@ async function qilingAuthenticated(session: LoginResult) {
     <div class="cinematic-login__layout">
       <div class="cinematic-login__statement">
         <h1 class="cinematic-login__brand">
-          <img src="/studio-logo.webp" alt="" width="72" height="72" />
+          <img :src="brandLogoUrl" alt="" width="72" height="72" />
           <span class="cinematic-login__brand-name">
-            <span class="cinematic-login__brand-title">{{ tr('猫影短剧') }}</span>
-            <span class="cinematic-login__wordmark" role="img" aria-label="NOVELVIDS">
-              <span v-for="(letter, index) in 'NOVELVIDS'" :key="index" aria-hidden="true">{{ letter }}</span>
+            <span class="cinematic-login__brand-title">{{ brandTitleText }}</span>
+            <span class="cinematic-login__wordmark" role="img" :aria-label="brandWordmarkText">
+              <span v-for="(letter, index) in brandWordmarkText" :key="index" aria-hidden="true">{{ letter }}</span>
             </span>
           </span>
         </h1>
@@ -141,57 +369,169 @@ async function qilingAuthenticated(session: LoginResult) {
       </div>
 
       <section class="cinematic-login__glass" :class="{ 'is-password': auth.provider === 'password' }" aria-labelledby="login-title">
-        <div v-if="canRegister" class="cinematic-login__switch" role="group" :aria-label="tr('登录与注册')" :class="{ 'is-register': isRegistration }">
+        <div v-if="canRegister && !isResetMode" class="cinematic-login__switch" role="group" :aria-label="tr('登录与注册')" :class="{ 'is-register': isRegistration }">
           <span aria-hidden="true" />
           <button type="button" data-mode="login" :aria-pressed="!isRegistration" :disabled="submitting" @click="switchMode('login')">{{ tr('登录') }}</button>
           <button type="button" data-mode="register" :aria-pressed="isRegistration" :disabled="submitting" @click="switchMode('register')">{{ tr('注册') }}</button>
         </div>
-        <h2 id="login-title">{{ auth.provider === 'password' ? tr(isRegistration ? '创建账号' : '账号登录') : tr('微信扫码登录') }}</h2>
-        <p>{{ auth.provider === 'password' ? tr(isRegistration ? '让你的第一个故事，从这里开始。' : '登录后继续创作') : tr('使用器灵账号进入猫影') }}</p>
+        <h2 id="login-title">{{ cardHeading }}</h2>
+        <p>{{ cardSubheading }}</p>
+        <p v-if="successMessage" class="cinematic-login__success" role="status">{{ successMessage }}</p>
         <div v-if="auth.provider === 'password'" class="cinematic-login__form-body">
           <Transition name="auth-form" mode="out-in">
-            <form :key="isRegistration ? 'register' : 'login'" class="cinematic-login__password" :aria-label="tr(isRegistration ? '注册账号' : '账号登录')" :aria-busy="submitting" @submit.prevent="submitPassword">
-              <label for="auth-username">{{ tr('用户名') }}
-                <input id="auth-username" v-model="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" :spellcheck="false" maxlength="100" :placeholder="tr('输入你的用户名')" required :disabled="submitting" />
+            <form v-if="isResetMode" key="reset" class="cinematic-login__password" :aria-label="tr('找回账号密码')" :aria-busy="submitting" @submit.prevent="submitPasswordReset">
+              <label for="reset-email">{{ tr('邮箱') }}
+                <input id="reset-email" v-model="resetEmail" name="reset-email" type="email" autocomplete="email" maxlength="160" :placeholder="tr('输入你的邮箱')" required :disabled="submitting" />
               </label>
-              <label v-if="isRegistration" for="auth-nickname">{{ tr('昵称（可选）') }}
-                <input id="auth-nickname" v-model="nickname" name="nickname" type="text" autocomplete="nickname" maxlength="100" :placeholder="tr('创作时，大家怎么称呼你')" :disabled="submitting" />
-              </label>
+              <div class="cinematic-login__email-code">
+                <label for="reset-email-code">{{ tr('邮箱验证码') }}</label>
+                <div class="cinematic-login__email-code-row">
+                  <input id="reset-email-code" v-model="resetCode" name="reset-code" type="text" inputmode="numeric" maxlength="12" :placeholder="tr('6 位验证码')" required :disabled="submitting" />
+                  <button type="button" class="cinematic-login__code-btn" :disabled="!resetEmail.trim() || sendingResetCode || resetCountdown > 0 || submitting" @click="sendResetVerifyCode">
+                    {{ resetCountdown > 0 ? `${resetCountdown}s` : tr(sendingResetCode ? '发送中…' : '获取验证码') }}
+                  </button>
+                </div>
+              </div>
               <div class="cinematic-login__password-field">
-                <label for="auth-password">{{ tr('密码') }}</label>
+                <label for="reset-new-password">{{ tr('新密码') }}</label>
+                <div class="cinematic-login__password-input">
+                  <input id="reset-new-password" v-model="resetNewPassword" name="new-password" :type="showResetPassword ? 'text' : 'password'" autocomplete="new-password" minlength="8" maxlength="200" :placeholder="tr('设置至少 8 位新密码')" required :disabled="submitting" />
+                  <button type="button" :aria-label="tr(showResetPassword ? '隐藏密码' : '显示密码')" aria-controls="reset-new-password" :disabled="submitting" @click="showResetPassword = !showResetPassword"><component :is="showResetPassword ? EyeOff : Eye" :size="18" aria-hidden="true" /></button>
+                </div>
+              </div>
+              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!resetEmail.trim() || !resetCode.trim() || resetNewPassword.length < 8">{{ tr('重置密码并进入') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <button type="button" class="cinematic-login__back-btn" :disabled="submitting" @click="exitResetMode">{{ tr('返回账号登录') }}</button>
+            </form>
+            <form v-else :key="isRegistration ? 'register' : 'login'" class="cinematic-login__password" :aria-label="tr(isRegistration ? '注册账号' : '账号登录')" :aria-busy="submitting" @submit.prevent="submitPassword">
+              <label for="auth-email">{{ tr('邮箱') }}
+                <input
+                  id="auth-email"
+                  v-model="email"
+                  :name="isRegistration ? 'email' : 'username'"
+                  :type="isRegistration ? 'email' : 'text'"
+                  inputmode="email"
+                  :autocomplete="isRegistration ? 'email' : 'username'"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  :spellcheck="false"
+                  maxlength="160"
+                  :placeholder="tr('输入你的邮箱')"
+                  required
+                  :disabled="submitting"
+                />
+              </label>
+              <div v-if="isRegistration" class="cinematic-login__hp" aria-hidden="true">
+                <label for="auth-company-site">Website</label>
+                <input
+                  id="auth-company-site"
+                  v-model="honeypotWebsite"
+                  type="text"
+                  name="website"
+                  tabindex="-1"
+                  autocomplete="off"
+                />
+              </div>
+              <div v-if="isRegistration && effectiveEmailVerifyEnabled" class="cinematic-login__email-code">
+                <label for="auth-email-code">{{ tr('邮箱验证码') }}</label>
+                <div class="cinematic-login__email-code-row">
+                  <input id="auth-email-code" v-model="emailCode" name="email-code" type="text" inputmode="numeric" maxlength="12" :placeholder="tr('6 位验证码')" required :disabled="submitting" />
+                  <button type="button" class="cinematic-login__code-btn" :disabled="!email.trim() || sendingCode || codeCountdown > 0 || submitting" @click="sendVerifyCode">
+                    {{ codeCountdown > 0 ? `${codeCountdown}s` : tr(sendingCode ? '发送中…' : '获取验证码') }}
+                  </button>
+                </div>
+              </div>
+              <div class="cinematic-login__password-field">
+                <div class="cinematic-login__password-label-row">
+                  <label for="auth-password">{{ tr('密码') }}</label>
+                  <button v-if="!isRegistration && effectivePasswordResetEnabled" type="button" class="cinematic-login__forgot-btn" data-action="forgot-password" :disabled="submitting" @click="enterResetMode">{{ tr('忘记密码？') }}</button>
+                </div>
                 <div class="cinematic-login__password-input">
                   <input id="auth-password" v-model="password" :name="isRegistration ? 'new-password' : 'password'" :type="showPassword ? 'text' : 'password'" :autocomplete="isRegistration ? 'new-password' : 'current-password'" :minlength="isRegistration ? 8 : undefined" maxlength="200" :placeholder="tr(isRegistration ? '设置至少 8 位密码' : '输入你的密码')" :aria-describedby="isRegistration ? 'auth-password-hint' : undefined" required :disabled="submitting" />
                   <button type="button" :aria-label="tr(showPassword ? '隐藏密码' : '显示密码')" aria-controls="auth-password" :disabled="submitting" @click="showPassword = !showPassword"><component :is="showPassword ? EyeOff : Eye" :size="18" aria-hidden="true" /></button>
                 </div>
                 <small v-if="isRegistration" id="auth-password-hint">{{ tr('至少 8 位，建议组合使用字母、数字和符号。') }}</small>
               </div>
-              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!username.trim() || !password || (auth.legalReady && !agreed)">{{ tr(isRegistration ? '创建账号，开始创作' : '登录') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!email.trim() || !password || (isRegistration && effectiveEmailVerifyEnabled && !emailCode.trim()) || (effectiveLegalReady && !isModalAgreement && !agreed)">{{ tr(isRegistration ? '创建账号，开始创作' : '登录') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
             </form>
           </Transition>
+          <div v-if="enabledOAuthList.length && !isResetMode" class="cinematic-login__oauth">
+            <div class="cinematic-login__oauth-divider"><span>{{ tr('快捷登录') }}</span></div>
+            <div class="cinematic-login__oauth-grid">
+              <button
+                v-for="item in enabledOAuthList"
+                :key="item.key"
+                type="button"
+                class="cinematic-login__oauth-btn"
+                :disabled="submitting"
+                @click="startThirdPartyOAuth(item.key)"
+              >
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
         </div>
         <template v-else-if="auth.qilingEnabled && !auth.isLoggedIn">
           <div class="cinematic-login__scan">
-            <QilingLogin v-if="agreed && auth.legalReady" auto-start @authenticated="qilingAuthenticated" />
+            <QilingLogin v-if="agreed && effectiveLegalReady" auto-start @authenticated="qilingAuthenticated" />
             <div v-else class="cinematic-login__placeholder">
               <QrCode :size="42" :stroke-width="1.35" aria-hidden="true" />
-              <span>{{ tr('同意协议后显示二维码') }}</span>
+              <button v-if="isModalAgreement" type="button" class="cinematic-login__modal-trigger" @click="requestModalAgreement(() => {})">{{ tr('阅读并同意服务协议') }}</button>
+              <span v-else>{{ tr('同意协议后显示二维码') }}</span>
             </div>
           </div>
         </template>
         <p v-else-if="auth.provider === 'qiling' && !auth.qilingEnabled" role="alert">{{ tr('器灵登录暂不可用，请稍后再试') }}</p>
-        <div v-if="auth.legalReady" class="cinematic-login__legal">
-          <label><input v-model="agreed" type="checkbox" /> {{ tr('我已阅读并同意') }}</label>
-          <a :href="API_BASE + '/auth/legal/terms'" target="_blank" rel="noopener noreferrer">{{ tr('用户协议') }}</a>
-          <span>{{ tr('和') }}</span>
-          <a :href="API_BASE + '/auth/legal/privacy'" target="_blank" rel="noopener noreferrer">{{ tr('隐私政策') }}</a>
+        <div v-if="effectiveLegalReady" class="cinematic-login__legal">
+          <span v-if="isModalAgreement">{{ tr('登录或注册即代表您已阅读并同意') }}</span>
+          <label v-else><input v-model="agreed" type="checkbox" /> {{ tr('我已阅读并同意') }}</label>
+          <template v-if="effectiveAgreements.length">
+            <template v-for="(doc, idx) in effectiveAgreements" :key="doc.id">
+              <span v-if="idx > 0">{{ tr('、') }}</span>
+              <a :href="API_BASE + '/auth/legal/' + encodeURIComponent(doc.id)" target="_blank" rel="noopener noreferrer">{{ doc.title }}</a>
+            </template>
+          </template>
+          <template v-else>
+            <a :href="API_BASE + '/auth/legal/terms'" target="_blank" rel="noopener noreferrer">{{ tr('用户协议') }}</a>
+            <span>{{ tr('和') }}</span>
+            <a :href="API_BASE + '/auth/legal/privacy'" target="_blank" rel="noopener noreferrer">{{ tr('隐私政策') }}</a>
+          </template>
         </div>
         <p v-else-if="auth.provider === 'qiling'" role="alert">{{ tr('运营者尚未完善协议配置') }}</p>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
+        <p v-if="contactInfoText" class="cinematic-login__contact">{{ contactInfoText }}</p>
+        <p v-if="icpBeianText" class="cinematic-login__beian">
+          <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">{{ icpBeianText }}</a>
+        </p>
       </section>
     </div>
-    <button v-if="motionAllowed && !videoFailed" class="cinematic-login__motion" type="button" :aria-label="tr(videoPaused ? '播放背景动画' : '暂停背景动画')" @click="toggleBackgroundVideo">
-      <component :is="videoPaused ? Play : Pause" :size="15" aria-hidden="true" />{{ tr(videoPaused ? '播放背景动画' : '暂停背景动画') }}
-    </button>
+
+    <div v-if="showAgreementModal" class="cinematic-login__modal-backdrop" role="dialog" aria-modal="true" :aria-label="tr('服务协议与隐私条款确认')" @click.self="declineModalAgreement">
+      <div class="cinematic-login__modal">
+        <h3>{{ tr('服务协议与隐私条款确认') }}</h3>
+        <p>{{ tr('继续登录或注册前，请先阅读并同意以下平台服务条款：') }}</p>
+        <div class="cinematic-login__modal-links">
+          <template v-if="effectiveAgreements.length">
+            <a
+              v-for="doc in effectiveAgreements"
+              :key="doc.id"
+              :href="API_BASE + '/auth/legal/' + encodeURIComponent(doc.id)"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              《{{ doc.title }}》
+            </a>
+          </template>
+          <template v-else>
+            <a :href="API_BASE + '/auth/legal/terms'" target="_blank" rel="noopener noreferrer">《{{ tr('用户协议') }}》</a>
+            <a :href="API_BASE + '/auth/legal/privacy'" target="_blank" rel="noopener noreferrer">《{{ tr('隐私政策') }}》</a>
+          </template>
+        </div>
+        <div class="cinematic-login__modal-actions">
+          <button type="button" class="cinematic-login__modal-btn" @click="declineModalAgreement">{{ tr('暂不同意') }}</button>
+          <button type="button" class="cinematic-login__modal-btn is-primary" data-action="accept-agreement" @click="acceptModalAgreement">{{ tr('同意并继续') }}</button>
+        </div>
+      </div>
+    </div>
   </main>
 </template>
 
@@ -251,6 +591,7 @@ async function qilingAuthenticated(session: LoginResult) {
 .cinematic-login__wordmark {
   display: flex;
   justify-content: space-between;
+  gap: 2px;
   margin-top: 8px;
   color: #e0d9f6;
   font-size: clamp(12px, 1.15vw, 16px);
@@ -288,10 +629,16 @@ async function qilingAuthenticated(session: LoginResult) {
 .cinematic-login__glass h2 { margin: 0; font-size: 23px; font-weight: 640; }
 .cinematic-login__glass > p { margin: 8px 0 18px; color: var(--app-text-secondary); font-size: 13px; }
 .cinematic-login__glass > [role='alert'] { color: var(--app-danger); }
+.cinematic-login__glass > .cinematic-login__success { margin: -8px 0 14px; padding: 8px 12px; border-radius: 9px; border: 1px solid rgb(52 211 153 / 38%); background: rgb(16 185 129 / 18%); color: #a7f3d0; font-size: 12.5px; }
 .cinematic-login__password { display: grid; gap: 15px; width: 100%; text-align: left; }
 .cinematic-login__password label { display: grid; gap: 7px; font-size: 13px; }
 .cinematic-login__password input { min-width: 0; min-height: 42px; padding: 0 12px; border: 1px solid rgb(221 212 248 / 30%); border-radius: 9px; color: #fffaf4; background: rgb(18 25 36 / 45%); }
 .cinematic-login__password input:focus-visible { outline: 2px solid #d5c5ff; outline-offset: 2px; }
+.cinematic-login__password-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cinematic-login__forgot-btn { padding: 0; border: 0; background: transparent; color: var(--app-accent); font: inherit; font-size: 12px; font-weight: 550; cursor: pointer; text-decoration: none; }
+.cinematic-login__forgot-btn:hover:not(:disabled) { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+.cinematic-login__back-btn { height: 38px; padding: 0 12px; border: 1px solid rgb(255 255 255 / 20%); border-radius: 10px; background: transparent; color: #e2e8f0; font: inherit; font-size: 13px; cursor: pointer; transition: background-color .15s ease; }
+.cinematic-login__back-btn:hover:not(:disabled) { background: rgb(255 255 255 / 10%); }
 .cinematic-login__scan { width: 100%; min-height: 248px; display: grid; justify-items: center; align-items: start; }
 .cinematic-login__placeholder {
   width: var(--qiling-qr-size);
@@ -309,6 +656,8 @@ async function qilingAuthenticated(session: LoginResult) {
   backdrop-filter: blur(8px);
   font-size: 13px;
 }
+.cinematic-login__modal-trigger { padding: 6px 12px; border: 1px solid rgb(229 216 255 / 35%); border-radius: 8px; background: rgb(98 81 207 / 65%); color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.cinematic-login__modal-trigger:hover { background: rgb(98 81 207 / 88%); }
 .cinematic-login__glass :deep(.qiling-login) { justify-items: center; width: 100%; gap: 4px; font-size: 13px; }
 .cinematic-login__glass :deep(.qiling-login__code) { margin-bottom: 5px; box-shadow: 0 2px 8px rgb(8 13 24 / 18%); }
 .cinematic-login__glass :deep(.qiling-login__countdown) { color: #e5d8ff; }
@@ -337,6 +686,7 @@ async function qilingAuthenticated(session: LoginResult) {
   --app-text-secondary: var(--login-muted);
   --app-accent: var(--login-accent);
   --app-danger: var(--login-danger);
+  min-height: 0;
   align-content: start;
   justify-items: stretch;
   padding: 32px;
@@ -354,10 +704,18 @@ async function qilingAuthenticated(session: LoginResult) {
 .cinematic-login__switch button[aria-pressed='true'] { color: var(--login-accent); }
 .cinematic-login__switch button:hover:not(:disabled) { color: var(--login-accent); }
 .cinematic-login__switch button:disabled { cursor: wait; opacity: .55; }
-.cinematic-login__form-body { min-inline-size: 0; min-block-size: 292px; }
+.cinematic-login__form-body { min-inline-size: 0; }
 .is-password .cinematic-login__password { gap: 17px; }
 .is-password .cinematic-login__password label { color: var(--login-text); font-size: 13px; font-weight: 550; }
 .is-password .cinematic-login__password input { inline-size: 100%; min-block-size: 46px; padding-inline: 13px; border: 1px solid var(--login-line); border-radius: 10px; color: var(--login-text); background: var(--login-field); font: inherit; font-size: 14px; caret-color: var(--login-accent); }
+.is-password .cinematic-login__password input:-webkit-autofill,
+.is-password .cinematic-login__password input:-webkit-autofill:hover,
+.is-password .cinematic-login__password input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--login-text);
+  caret-color: var(--login-accent);
+  box-shadow: 0 0 0 1000px rgb(18 25 36 / 92%) inset;
+  transition: background-color 600000s ease-in-out 0s;
+}
 .is-password .cinematic-login__password input::placeholder { color: var(--login-muted); opacity: 1; font-size: 13px; font-weight: 400; }
 .is-password .cinematic-login__password input:hover:not(:disabled) { border-color: var(--login-line-hover); }
 .is-password .cinematic-login__password input:disabled { opacity: .65; }
@@ -376,9 +734,6 @@ async function qilingAuthenticated(session: LoginResult) {
 .is-password :is(input, button, a):focus-visible { outline: 2px solid var(--login-accent); outline-offset: 3px; }
 .is-password > [role='alert'] { margin-block: 14px 0; color: var(--login-danger); font-size: 13px; }
 .is-password ::selection { color: var(--login-text); background: rgb(203 186 255 / 30%); }
-.cinematic-login__motion { position: absolute; inset-block-end: 20px; inset-inline-start: 5vw; display: inline-flex; align-items: center; gap: 7px; min-block-size: 36px; padding: 8px 11px; border: 1px solid rgb(255 255 255 / 25%); border-radius: 8px; color: #f6f1ff; background: rgb(14 17 27 / 82%); font: inherit; font-size: 11px; cursor: pointer; }
-.cinematic-login__motion:hover { background: #202032; }
-.cinematic-login__motion:focus-visible { outline: 2px solid #d5c5ff; outline-offset: 3px; }
 @media (prefers-reduced-motion: no-preference) {
   .cinematic-login__switch > span { transition: transform .24s cubic-bezier(.22, 1, .36, 1); }
   .auth-form-enter-active, .auth-form-leave-active { transition: opacity .16s ease, transform .2s cubic-bezier(.22, 1, .36, 1); }
@@ -403,7 +758,35 @@ async function qilingAuthenticated(session: LoginResult) {
   .has-password-auth .cinematic-login__lead { font-size: 12px; }
   .cinematic-login__glass.is-password { padding: 24px; }
   .is-password .cinematic-login__password input { font-size: 16px; }
-  .cinematic-login__motion { position: relative; justify-self: center; inset: auto; margin-block: -10px 20px; }
 }
 @media (pointer: coarse) { .cinematic-login__switch button, .cinematic-login__password-input button { min-block-size: 44px; } }
+.cinematic-login__email-code { display: grid; gap: 6px; }
+.cinematic-login__email-code-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.cinematic-login__code-btn { padding: 0 12px; border: 1px solid rgb(255 255 255 / 22%); border-radius: 10px; background: rgb(255 255 255 / 12%); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color .15s ease; }
+.cinematic-login__code-btn:hover:not(:disabled) { background: rgb(255 255 255 / 20%); }
+.cinematic-login__code-btn:disabled { opacity: .5; cursor: not-allowed; }
+.cinematic-login__oauth { margin-top: 14px; display: grid; gap: 10px; }
+.cinematic-login__oauth-divider { position: relative; display: flex; align-items: center; justify-content: center; }
+.cinematic-login__oauth-divider::before { content: ""; position: absolute; inset-inline: 0; height: 1px; background: rgb(255 255 255 / 16%); }
+.cinematic-login__oauth-divider span { position: relative; padding: 0 10px; font-size: 11px; color: rgb(226 232 240 / 75%); }
+.cinematic-login__oauth-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.cinematic-login__oauth-btn { height: 36px; padding: 0 10px; border: 1px solid rgb(255 255 255 / 20%); border-radius: 9px; background: rgb(255 255 255 / 9%); color: #f8fafc; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+.cinematic-login__oauth-btn:hover:not(:disabled) { background: rgb(255 255 255 / 18%); border-color: rgb(255 255 255 / 35%); }
+.cinematic-login__contact { margin: 10px 0 0; text-align: center; font-size: 11.5px; color: rgb(226 232 240 / 72%); }
+.cinematic-login__hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.cinematic-login__beian { margin: 4px 0 0; text-align: center; font-size: 11px; color: rgb(226 232 240 / 56%); }
+.cinematic-login__beian a { color: inherit; text-decoration: none; }
+.cinematic-login__beian a:hover { color: #e2e8f0; text-decoration: underline; }
+.cinematic-login__modal-backdrop { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; padding: 20px; background: rgb(5 10 23 / 68%); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.cinematic-login__modal { width: min(100%, 420px); padding: 24px; border: 1px solid rgb(236 230 255 / 24%); border-radius: 18px; background: linear-gradient(155deg, rgb(24 31 50 / 96%), rgb(16 22 36 / 98%)); box-shadow: 0 24px 60px rgb(3 7 18 / 60%); color: #f8fafc; text-align: left; }
+.cinematic-login__modal h3 { margin: 0; font-size: 18px; font-weight: 660; }
+.cinematic-login__modal > p { margin: 10px 0 14px; font-size: 13px; line-height: 1.65; color: rgb(226 232 240 / 82%); }
+.cinematic-login__modal-links { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; border-radius: 11px; background: rgb(255 255 255 / 6%); border: 1px solid rgb(255 255 255 / 12%); }
+.cinematic-login__modal-links a { color: #d8caff; font-size: 13px; font-weight: 560; text-decoration: none; }
+.cinematic-login__modal-links a:hover { color: #fff; text-decoration: underline; }
+.cinematic-login__modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+.cinematic-login__modal-btn { height: 38px; padding: 0 16px; border: 1px solid rgb(255 255 255 / 20%); border-radius: 10px; background: rgb(255 255 255 / 8%); color: #e2e8f0; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.cinematic-login__modal-btn:hover { background: rgb(255 255 255 / 15%); }
+.cinematic-login__modal-btn.is-primary { border-color: transparent; background: #6251cf; color: #fff; }
+.cinematic-login__modal-btn.is-primary:hover { background: #5342ba; }
 </style>

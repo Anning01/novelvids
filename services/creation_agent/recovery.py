@@ -73,12 +73,16 @@ class ProductionRecovery:
 
     async def start(self):
         from services.video_enhancement.automatic import automatic_enhancements
+        from services.seed_audio.audio_enhancement import automatic_audio_enhancements
+        await automatic_audio_enhancements.start()
         await automatic_enhancements.start()
         await self.recover()
         self.worker = asyncio.create_task(self.loop())
 
     async def stop(self):
         from services.video_enhancement.automatic import automatic_enhancements
+        from services.seed_audio.audio_enhancement import automatic_audio_enhancements
+        await automatic_audio_enhancements.stop()
         await automatic_enhancements.stop()
         from services.video_enhancement.recovery import stop_collectors
         await stop_collectors()
@@ -104,6 +108,8 @@ class ProductionRecovery:
                 await retry_review_evidence()
                 from services.video_enhancement.recovery import collect_exports
                 await collect_exports()
+                from services.seed_audio.audio_enhancement import automatic_audio_enhancements
+                await automatic_audio_enhancements.collect()
                 from services.video_enhancement.automatic import automatic_enhancements
                 await automatic_enhancements.collect()
 
@@ -132,6 +138,10 @@ class ProductionRecovery:
                     )
                     if video and video.status == 3:
                         from services.video_enhancement.automatic import KEY
+                        from services.seed_audio.audio_enhancement import KEY as AUDIO_KEY
+                        audio_continuation = await AgentOperation.get_or_none(task=waiting, key=AUDIO_KEY)
+                        if audio_continuation and audio_continuation.state != 'completed':
+                            continue
                         continuation = await AgentOperation.get_or_none(task=waiting, key=KEY)
                         if continuation and continuation.state != 'completed':
                             continue
@@ -141,6 +151,7 @@ class ProductionRecovery:
                                 **(waiting.response_data or {}),
                                 "video_id": video.id,
                                 "url": video.url,
+                                **({'auto_audio_enhancement': audio_continuation.result} if audio_continuation else {}),
                                 **({'auto_enhancement': continuation.result} if continuation else {}),
                             },
                         )

@@ -16,9 +16,13 @@ MAX_AVATAR_BYTES = 5 * 1024 * 1024
 _IMAGE_CODECS = {'png': ('.png', 'image/png'), 'mjpeg': ('.jpg', 'image/jpeg'), 'webp': ('.webp', 'image/webp')}
 
 
-async def update_nickname(user: User, nickname: str) -> User:
+async def update_nickname(user: User, nickname: str, bio: str | None = None) -> User:
     user.nickname = nickname
-    await user.save(update_fields=['nickname', 'updated_at'])
+    fields = ['nickname', 'updated_at']
+    if bio is not None:
+        user.bio = bio
+        fields.append('bio')
+    await user.save(update_fields=fields)
     return user
 
 

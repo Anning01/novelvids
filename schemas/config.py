@@ -31,6 +31,13 @@ class AiModelConfigProperties(BaseModel):
         description="视频生成模型能力类型，支持 Seedance、MiniMax H3 与 Wan 3",
     )
     is_active: Optional[bool] = Field(None, description="是否启用")
+    is_default: Optional[bool] = Field(False, description="是否为当前任务类型的默认模型")
+    local_enabled: Optional[bool] = Field(None, description="本地启用状态")
+    group_id: Optional[int] = Field(None, description="所属分组 ID")
+    group_key: Optional[str] = Field(None, max_length=64, description="所属分组标识")
+    group_name: Optional[str] = Field(None, max_length=120, description="所属分组标题")
+    group_multiplier: Optional[float] = Field(None, description="所属分组倍率")
+    group_description: Optional[str] = Field(None, description="所属分组说明")
     concurrency: Optional[int] = Field(None, description="并发数", ge=1)
     supports_json_output: Optional[bool] = Field(
         False,
@@ -62,6 +69,8 @@ class AiModelConfigProperties(BaseModel):
         None,
         description="计费费用模块：文本={input_price_per_1m,cache_input_price_per_1m?,output_price_per_1m}，缓存价留空按普通输入计费，0为免费；discount为统一收费倍率；图片/视频={prices}",
     )
+    platform_pricing: Optional[dict] = Field(None, description="平台同步模型的上游基准价格快照")
+    local_pricing_override: Optional[bool] = Field(None, description="是否已在本地单独覆盖同步模型的费用配置")
     processing_options: Optional[dict] = Field(None, description="媒体处理能力与访问设置")
     scope: Optional[str] = Field(
         None,
@@ -101,6 +110,7 @@ class AiModelConfigPatch(AiModelConfigProperties):
 class AiModelConfigOut(AiModelConfigProperties, BaseResponse):
     """配置输出。"""
 
+    image_model_type: str | None = Field(None, max_length=40)
     video_model_type: str | None = Field(None, max_length=40)
 
     model_config = ConfigDict(from_attributes=True)
@@ -150,9 +160,15 @@ class ImageGenerationModelOut(BaseModel):
     config_id: int
     name: str
     model: str
-    model_type: ImageModelTypeEnum
+    model_type: str
     concurrency: int
     pricing: Optional[dict] = None
+    group_id: Optional[int] = None
+    group_key: Optional[str] = None
+    group_name: Optional[str] = None
+    group_multiplier: Optional[float] = None
+    group_description: Optional[str] = None
+    is_default: bool = False
     capabilities: ImageGenerationCapabilitiesOut
 
 
@@ -213,6 +229,13 @@ class VideoGenerationModelOut(BaseModel):
     model_type: str = Field(..., description="视频生成模型类型")
     concurrency: int = Field(..., description="并发数")
     pricing: Optional[dict] = None
+    group_id: Optional[int] = None
+    group_key: Optional[str] = None
+    group_name: Optional[str] = None
+    group_multiplier: Optional[float] = None
+    group_description: Optional[str] = None
+    is_default: bool = False
+    optimizer_skill: Optional[str] = Field(None, description="已匹配的模型专项提示词优化技能标识")
     capabilities: VideoGenerationCapabilitiesOut = Field(..., description="视频生成参数能力")
 
 

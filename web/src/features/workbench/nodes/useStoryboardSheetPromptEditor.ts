@@ -2,6 +2,7 @@ import { computed, markRaw, onBeforeUnmount, ref, watch } from 'vue'
 import { api, sleep } from '@/api'
 import { tr } from '@/i18n'
 import { notice } from '@/shared/notice'
+import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
 import type { Asset, Scene } from '@/types'
 import {
@@ -61,7 +62,7 @@ export function useStoryboardSheetPromptEditor(
     data().prompt_editor_open === true && Boolean(promptEditorConfig.value)
   ))
   const imageModelOptions = computed(() => (
-    store.imageModelOptions.map(model => ({ value: model.config_id, label: model.name }))
+    store.imageModelOptions.map(model => toGroupedWorkbenchOption(model))
   ))
   const selectedModelId = computed(() => {
     const configured = modelConfigId.value

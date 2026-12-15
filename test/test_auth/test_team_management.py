@@ -351,6 +351,22 @@ async def test_default_team_member_limit_is_three_and_expand_requires_super_admi
     assert expanded.json()["code"] == 0
     assert expanded.json()["data"]["member_limit"] == 10
 
+    # 4b. 超级管理员可将上限清除为不限（member_limit: null），随后单独改名不会丢失不限配置
+    cleared = await client.patch(
+        f"/api/team/teams/{team.id}",
+        json={"member_limit": None},
+        headers=_auth(boss_token),
+    )
+    assert cleared.json()["code"] == 0
+    assert cleared.json()["data"]["member_limit"] is None
+    renamed_only = await client.patch(
+        f"/api/team/teams/{team.id}",
+        json={"name": "不限人数团队"},
+        headers=_auth(boss_token),
+    )
+    assert renamed_only.json()["code"] == 0
+    assert renamed_only.json()["data"]["member_limit"] is None
+
     # 5. 超管新建团队若未指定 member_limit，默认上限为 3 人
     new_user = await _create_user("new_owner")
     created = await client.post(

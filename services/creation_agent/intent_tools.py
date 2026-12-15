@@ -87,11 +87,27 @@ async def submit_intent(intent: ProductionIntent, *, request, novel_id: int):
         elif intent.operation == "storyboard":
             from controllers.scene import scene_controller
 
+            opts = intent.storyboard_options
             task = await scene_controller.generate(
                 intent.target_id,
                 replace_existing=intent.replace_existing,
                 team_id=params.get("team_id"),
                 user_id=params.get("user_id"),
+                **(
+                    {
+                        key: value
+                        for key, value in (
+                            ("skill_id", opts.skill_id),
+                            ("shot_duration_max", opts.shot_duration_max),
+                            ("video_model_config_id", opts.video_model_config_id),
+                            ("generate_blocking_maps", opts.generate_blocking_maps),
+                            ("sheet_model_config_id", opts.sheet_model_config_id),
+                        )
+                        if value is not None
+                    }
+                    if opts is not None
+                    else {}
+                ),
             )
         elif intent.operation == "story":
             from controllers.novel import novel_controller

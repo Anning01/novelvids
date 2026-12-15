@@ -27,6 +27,12 @@ import AssetReferenceEdge from '../edges/AssetReferenceEdge.vue'
 import OutputBindingEdge from '../edges/OutputBindingEdge.vue'
 import ShotSequenceEdge from '../edges/ShotSequenceEdge.vue'
 import { buildWorkbenchGroupedAutoLayout, protectedLayoutKeys } from '../layout/workbenchAutoLayout'
+import {
+  absorbNodesIntoWorkflowGroups,
+  buildWorkflowGroupLayout,
+  hasWorkflowLayoutChanges,
+  isWorkflowGroupSection,
+} from '../layout/workflowGroupLayout'
 import { selectionAutoPanDelta, selectionRectAfterAutoPan } from '../interaction/selectionAutoPan'
 import { workbenchSectionActionsKey } from '../interaction/sectionActions'
 import { applyNodeSelectionChanges, isAdditiveSelectionEvent, isInteractiveSelectionTarget, sameSelection, selectionAfterNodeClick, selectionGestureMoved } from '../interaction/workbenchSelection'
@@ -782,31 +788,65 @@ function startSelectionAutoPan(event: MouseEvent) {
   window.addEventListener('pointercancel', stopSelectionAutoPan, true)
   selectionAutoPanFrame = window.requestAnimationFrame(runSelectionAutoPan)
 }
-function arrangeMeasuredNodes(recordHistory = false) {
-  const bounds = vueFlowRef.value?.getBoundingClientRect()
-  if (!bounds || !isWorkbenchFlowReady(bounds)) return
-  const measuredSizes = Object.fromEntries(getNodes.value.flatMap((item) => {
+function measuredNodeSizes() {
+  return Object.fromEntries(getNodes.value.flatMap((item) => {
     const { width, height } = item.dimensions
     return width > 0 && height > 0 ? [[item.id, { width, height } satisfies NodeSize]] : []
   }))
-  const fixedNodeKeys = protectedLayoutKeys(store.nodes)
+}
+function arrangeMeasuredNodes(recordHistory = false) {
+  const bounds = vueFlowRef.value?.getBoundingClientRect()
+  if (!bounds || !isWorkbenchFlowReady(bounds)) return false
+  const measuredSizes = measuredNodeSizes()
+  const workflow = buildWorkflowGroupLayout(visibleStoreNodes.value, { sizes: measuredSizes })
+  const stagedNodes = workflow.hasGroups
+    ? [
+        ...visibleStoreNodes.value
+          .filter(node => !isWorkflowGroupSection(node))
+          .map(node => (workflow.positions[node.key] ? { ...node, position: workflow.positions[node.key]! } : node)),
+        ...workflow.sections,
+      ]
+    : visibleStoreNodes.value
+  const fixedNodeKeys = protectedLayoutKeys(stagedNodes, new Set(Object.keys(workflow.positions)))
   const totalArea = Object.entries(measuredSizes).reduce((sum, [key, size]) => (
     fixedNodeKeys.has(key) ? sum : sum + size.width * size.height
   ), 0)
-  const positions = buildWorkbenchGroupedAutoLayout(visibleStoreNodes.value, visibleStoreEdges.value, {
+  const externalPositions = buildWorkbenchGroupedAutoLayout(stagedNodes, visibleStoreEdges.value, {
     sizes: measuredSizes,
-    maxColumnHeight: Math.max(1100, bounds.height * 2.2, Math.sqrt(totalArea * bounds.height / bounds.width)),
+    maxColumnHeight: Math.max(1100, bounds.height * 2.2, Math.sqrt(Math.max(0, totalArea) * bounds.height / bounds.width)),
     fixedNodeKeys,
   })
-  const changed = store.nodes.filter(node => {
-    const next = positions[node.key]
-    return next && (Math.abs(node.position.x - next.x) > 0.01 || Math.abs(node.position.y - next.y) > 0.01)
-  })
-  if (!changed.length) return false
+  const combinedPositions = { ...workflow.positions, ...externalPositions }
+  const changed = workflow.hasGroups
+    ? hasWorkflowLayoutChanges(store.nodes, workflow.sections, combinedPositions)
+    : store.nodes.some((node) => {
+        const next = combinedPositions[node.key]
+        return Boolean(next && (Math.abs(node.position.x - next.x) > 0.01 || Math.abs(node.position.y - next.y) > 0.01))
+      })
+  if (!changed) return false
   if (recordHistory) store.checkpoint()
-  for (const node of changed) {
-    node.position = positions[node.key]!
+  if (workflow.hasGroups) {
+    store.applyWorkflowGroupResult(workflow.sections, combinedPositions)
+  } else {
+    for (const node of store.nodes) {
+      const next = combinedPositions[node.key]
+      if (next) node.position = { ...next }
+    }
   }
+  return true
+}
+function absorbPendingWorkflowNodes() {
+  if (!store.pendingGroupedKeys.length) return false
+  const bounds = vueFlowRef.value?.getBoundingClientRect()
+  if (!bounds || !isWorkbenchFlowReady(bounds)) return false
+  const pending = new Set(store.pendingGroupedKeys)
+  store.pendingGroupedKeys = []
+  const absorbed = absorbNodesIntoWorkflowGroups(visibleStoreNodes.value, pending, {
+    sizes: measuredNodeSizes(),
+  })
+  if (!absorbed || !hasWorkflowLayoutChanges(store.nodes, absorbed.sections, absorbed.positions)) return false
+  store.applyWorkflowGroupResult(absorbed.sections, absorbed.positions)
+  store.persistLayout()
   return true
 }
 async function autoArrange() {
@@ -903,6 +943,23 @@ watch([() => store.selectedNodeKeys[0], canvasTool], ([selectedNodeKey, tool]) =
   if (tool === 'pan' || promptEditorNodeKey.value !== selectedNodeKey) promptEditorNodeKey.value = null
 })
 
+async function fitCanvasOverview(bounds: { width: number; height: number; bottom?: number }) {
+  const dock = vueFlowRef.value?.querySelector?.('.workbench-canvas-dock')?.getBoundingClientRect()
+  const bottom = typeof bounds.bottom === 'number' ? bounds.bottom : bounds.height
+  const bottomInset = dock ? Math.max(24, bottom - dock.top + 16) : 24
+  const firstCard = visibleStoreNodes.value.find(node => node.kind === 'shot')
+    ?? visibleStoreNodes.value.find(node => node.kind === 'asset')
+    ?? visibleStoreNodes.value[0]
+  if (bounds.width <= 600 && firstCard) {
+    await setViewport(initialCardViewport(bounds, firstCard.position, canvasNodeSize(firstCard), bottomInset))
+  } else {
+    await fitView?.({
+      padding: { x: '32px', top: '56px', bottom: `${bottomInset}px` },
+      minZoom: WORKBENCH_MIN_ZOOM, maxZoom: 0.85, duration: 0,
+    })
+  }
+}
+
 async function restoreViewport() {
   if (restoredViewportChapterId.value === props.chapterId || store.loading || store.chapterId !== props.chapterId || !store.nodes.length) return
   const bounds = vueFlowRef.value?.getBoundingClientRect()
@@ -910,7 +967,20 @@ async function restoreViewport() {
   restoredViewportChapterId.value = props.chapterId
   const workspaceKey = String(props.chapterId)
   const saved = loadWorkbenchViewport(workspaceKey, bounds)
-  if (saved) {
+  let groupedNow = false
+  if (store.needsInitialWorkflowGroups) {
+    store.needsInitialWorkflowGroups = false
+    store.pendingGroupedKeys = []
+    groupedNow = arrangeMeasuredNodes()
+  } else if (store.pendingGroupedKeys.length) {
+    absorbPendingWorkflowNodes()
+  }
+
+  if (groupedNow || (!saved && !store.loadedLayoutSize)) {
+    if (!groupedNow) arrangeMeasuredNodes()
+    await nextTick()
+    await fitCanvasOverview(bounds)
+  } else if (saved) {
     await setViewport(saved)
   } else if (store.loadedLayoutSize) {
     const size = store.loadedLayoutSize
@@ -918,27 +988,35 @@ async function restoreViewport() {
       ? focusToViewport(viewportToFocus(store.viewport, size), bounds)
       : store.viewport
     await setViewport(view)
-  } else {
-    arrangeMeasuredNodes()
-    await nextTick()
-    const dock = vueFlowRef.value?.querySelector('.workbench-canvas-dock')?.getBoundingClientRect()
-    const bottomInset = dock ? Math.max(24, bounds.bottom - dock.top + 16) : 24
-    const firstCard = visibleStoreNodes.value.find(node => node.kind === 'shot')
-      ?? visibleStoreNodes.value.find(node => node.kind === 'asset')
-      ?? visibleStoreNodes.value[0]
-    if (bounds.width <= 600 && firstCard) {
-      await setViewport(initialCardViewport(bounds, firstCard.position, canvasNodeSize(firstCard), bottomInset))
-    } else {
-      await fitView({
-        padding: { x: '32px', top: '56px', bottom: `${bottomInset}px` },
-        minZoom: WORKBENCH_MIN_ZOOM, maxZoom: 0.85, duration: 0,
-      })
-    }
   }
   store.viewport = getViewport()
   saveWorkbenchViewport(workspaceKey, store.viewport, bounds)
-  if (!saved && !store.loadedLayoutSize) store.persistLayout()
+  if (groupedNow || (!saved && !store.loadedLayoutSize)) store.persistLayout()
 }
+
+watch(
+  () => [store.needsInitialWorkflowGroups, store.pendingGroupedKeys.length] as const,
+  async ([needsInitial, pendingCount]) => {
+    if (store.loading || restoredViewportChapterId.value !== props.chapterId) return
+    if (!needsInitial && !pendingCount) return
+    await nextTick()
+    const bounds = vueFlowRef.value?.getBoundingClientRect()
+    if (!bounds || !isWorkbenchFlowReady(bounds)) return
+    if (store.needsInitialWorkflowGroups) {
+      store.needsInitialWorkflowGroups = false
+      store.pendingGroupedKeys = []
+      if (arrangeMeasuredNodes()) {
+        await nextTick()
+        await fitCanvasOverview(bounds)
+        store.viewport = getViewport()
+        saveWorkbenchViewport(String(props.chapterId), store.viewport, bounds)
+        store.persistLayout()
+      }
+    } else if (store.pendingGroupedKeys.length) {
+      absorbPendingWorkflowNodes()
+    }
+  },
+)
 
 const loadError = ref('')
 let mounted = false

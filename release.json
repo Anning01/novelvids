@@ -1,9 +1,9 @@
 {
-  "version": "2.0.0",
+  "version": "2.2.0",
   "minimum": {
     "pixel_tier_images": "1.1.0"
   },
-  "summary": "升级 2.0：支持高清关键帧拼图与前置 ASR 视频重制、剪映级双色矢量字幕与部分分镜直出。",
-  "summary_en": "Studio 2.0: keyframe-grid & SeedASR video remake, dual-color vector subtitles, and partial-shot export.",
+  "summary": "工作台 2.2.0，包含在途余额防透支、平台渠道分组同步、系统设置与多模态本地定价增强。",
+  "summary_en": "Studio 2.2.0, including pending-balance guard, grouped channel sync, system settings, and local pricing overrides.",
   "update_format": 1
 }

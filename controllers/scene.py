@@ -37,6 +37,11 @@ def _normalize_scene_metadata(metadata: dict) -> dict:
                 raw = item.get("url")
                 if isinstance(raw, str) and raw:
                     item["url"] = normalize_media_url(raw) or raw
+    tail_ref = metadata.get("previous_scene_last_frame_reference")
+    if isinstance(tail_ref, dict):
+        raw = tail_ref.get("url")
+        if isinstance(raw, str) and raw:
+            tail_ref["url"] = normalize_media_url(raw) or raw
     return metadata
 
 
@@ -161,6 +166,9 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
         *, assistant_model_config_id: int | None = None, sheet_model_config_id: int | None = None,
         generate_blocking_maps: bool | None = None,
         skill_id: int | None = None,
+        video_model_config_id: int | None = None,
+        shot_duration_max: int | None = None,
+        auto_optimize_video_prompts: bool | None = None,
     ):
         """提交分镜生成任务，返回任务记录供前端轮询。
 
@@ -242,11 +250,15 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
                         raise HTTPException(409, localized_message('请等待当前任务完成后再切换空间定位图设置'))
                     if assistant_model_config_id is not None and t.request_params.get("assistant_model_config_id") != assistant_model_config_id:
                         raise HTTPException(409, localized_message("请等待当前任务完成后再切换模型"))
-                    from services.user_skills import snapshot_method
+                    if video_model_config_id is not None and t.request_params.get("video_model_config_id") not in (None, video_model_config_id):
+                        raise HTTPException(409, localized_message("请等待当前任务完成后再切换模型"))
+                    from services.user_skills import default_builtin_skill_id, snapshot_method
                     selected_method = await snapshot_method(user_id or 0, 'storyboard', skill_id,
                         blocking_maps=t.request_params.get('generate_blocking_maps', False))
                     previous_method = t.request_params.get('creative_method')
-                    if (previous_method and previous_method != selected_method) or (not previous_method and selected_method['id'] != 0):
+                    if (previous_method and previous_method != selected_method) or (
+                        not previous_method and selected_method['id'] != default_builtin_skill_id('storyboard')
+                    ):
                         raise HTTPException(409, localized_message('已有任务正在运行，请等待完成后再切换技能'))
                     return await bind_submission(t, {**request_params, "team_id": team_id, "user_id": user_id})
 
@@ -254,18 +266,40 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
             request_params['scene_input_versions'] = {str(scene.id): await object_version(scene) for scene in await Scene.filter(chapter_id=chapter_id)}
             if replace_existing:
                 request_params['replace_versions'] = request_params['scene_input_versions']
-            if chapter.novel.video_model_config_id is not None:
+            target_video_id = video_model_config_id if video_model_config_id is not None else chapter.novel.video_model_config_id
+            if target_video_id is not None:
                 video_model = await ai_model_config_controller.get_active(
-                    AiTaskTypeEnum.video.value, chapter.novel.video_model_config_id, team_id=team_id
+                    AiTaskTypeEnum.video.value, target_video_id, team_id=team_id
                 )
             else:
                 video_model = await ai_model_config_controller.find_active_default(AiTaskTypeEnum.video.value, team_id=team_id)
-            request_params["shot_duration_range"] = [1, chapter.novel.shot_duration_max]
+            effective_shot_max = shot_duration_max if shot_duration_max is not None else chapter.novel.shot_duration_max
+            request_params["shot_duration_range"] = [1, effective_shot_max]
             if video_model is not None:
                 capabilities = capabilities_for_config(video_model)
-                request_params["shot_duration_range"] = [capabilities.duration_min, min(capabilities.duration_max, chapter.novel.shot_duration_max)]
+                request_params["shot_duration_range"] = [capabilities.duration_min, min(capabilities.duration_max, effective_shot_max)]
                 if request_params["shot_duration_range"][0] > request_params["shot_duration_range"][1]:
                     raise HTTPException(422, localized_message("单分镜最长时长低于所选模型支持的最短时长"))
+                request_params["video_model_config_id"] = video_model.id
+            novel_updates: list[str] = []
+            if video_model_config_id is not None and chapter.novel.video_model_config_id != video_model_config_id:
+                chapter.novel.video_model_config_id = video_model_config_id
+                novel_updates.append("video_model_config_id")
+            if shot_duration_max is not None and chapter.novel.shot_duration_max != shot_duration_max:
+                chapter.novel.shot_duration_max = shot_duration_max
+                novel_updates.append("shot_duration_max")
+            if novel_updates:
+                await chapter.novel.save(update_fields=[*novel_updates, "updated_at"], using_db=connection)
+            should_fuse_optimizer = (
+                auto_optimize_video_prompts
+                if auto_optimize_video_prompts is not None
+                else (video_model_config_id is not None)
+            )
+            if should_fuse_optimizer and video_model is not None:
+                from services.creation_agent.video_optimizer import optimizer_for_config
+                optimizer = optimizer_for_config(video_model)
+                if optimizer.get("mode") == "optimize":
+                    request_params["video_optimizer"] = optimizer
             from services.creation_agent.strict_text import prepare_text_workflow
             request_params = await prepare_text_workflow(request_params, 'storyboard', skill_id)
             task = await ai_task_executor.submit(

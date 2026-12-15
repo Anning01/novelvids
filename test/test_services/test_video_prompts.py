@@ -1,6 +1,7 @@
 from prompts.video import (
     inject_last_frame_continuity_prompt,
     render_last_frame_continuity_instruction,
+    strip_last_frame_continuity_prompt,
 )
 
 
@@ -40,3 +41,13 @@ def test_legacy_json_is_rendered_only_for_submission_and_uses_the_task_language(
         assert result.endswith('Original dialogue and action.')
         assert normalize_last_frame_continuity_prompt(result, language) == result
     assert saved.startswith('{"first_frame_reference":')
+
+
+def test_strip_last_frame_continuity_prompt_removes_zh_en_and_legacy_prefixes():
+    for prefix in (
+        "【首帧衔接】\n首帧参考：@{参考图片:%2Fmedia%2Ftail.png}\n\n",
+        "[First-frame continuity]\nFirst-frame reference: @{参考图片:%2Fmedia%2Ftail.png}\n\n",
+        '{"first_frame_reference": "@{参考图片:old}"}\n\n',
+    ):
+        assert strip_last_frame_continuity_prompt(prefix + "镜头正文动作") == "镜头正文动作"
+    assert strip_last_frame_continuity_prompt("纯镜头正文") == "纯镜头正文"

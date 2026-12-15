@@ -126,7 +126,11 @@ def validate_skill_storyboard_shot(shot: SoraScenePromptConfig, snapshot: SkillS
         for value in values if isinstance(values, list) else [values]:
             if value.strip() and compact(value) not in text:
                 raise ValueError(localized_message("分镜提示词遗漏结构化内容：{p0}", p0=name))
-    duration = float(shot.duration.removesuffix("s"))
-    if f"@{{镜头时长:{duration:g}s}}" not in prompt:
+    expected_durations = (
+        [float(segment.duration) for segment in shot.segments]
+        if getattr(shot, "segments", None)
+        else [float(shot.duration.removesuffix("s"))]
+    )
+    if any(f"@{{镜头时长:{duration:g}s}}" not in prompt for duration in expected_durations):
         raise ValueError(localized_message("分镜提示词缺少镜头时长标记"))
     validate_skill_storyboard_timing(shot)

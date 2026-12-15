@@ -35,6 +35,9 @@ class ClipOverview(BaseModel):
 class RemakeOverview(BaseModel):
     source_count: int = 0
     analyzed_count: int = 0
+    source_duration_seconds: float = 0
+    source_resolution: str | None = None
+    source_filename: str | None = None
 
 
 class ProjectOverviewItem(NovelBriefOut):

@@ -163,6 +163,21 @@ function synchronizeExistingVoiceReferences(
 
 function insertIntoAssetReferenceSection(prompt: string, instruction: string) {
   const lines = prompt.split('\n')
+  const directorSectionIndex = lines.findIndex(line => ['### 素材引用', '### Asset References'].includes(line.trim()))
+  if (directorSectionIndex >= 0) {
+    let sectionEnd = lines.length
+    for (let index = directorSectionIndex + 1; index < lines.length; index += 1) {
+      if (/^###\s+/u.test(lines[index]?.trim() || '')) {
+        sectionEnd = index
+        break
+      }
+    }
+    while (sectionEnd > directorSectionIndex + 1 && !lines[sectionEnd - 1]?.trim()) {
+      sectionEnd -= 1
+    }
+    lines.splice(sectionEnd, 0, instruction)
+    return lines.join('\n').trim()
+  }
   const sectionIndex = lines.findIndex(line => [ASSET_REFERENCE_TITLE, '[Character / Prop / Location references]'].includes(line.trim()))
   if (sectionIndex < 0) {
     return `${ASSET_REFERENCE_TITLE}\n${instruction}\n\n${prompt}`.trim()

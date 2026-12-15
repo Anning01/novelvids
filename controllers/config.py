@@ -11,6 +11,7 @@ from services.image_generation.capabilities import (
     PROTOCOLS as IMAGE_PROTOCOLS,
     GPT_IMAGE_MODELS,
     capabilities_for as image_capabilities_for,
+    capabilities_for_config as configured_image_capabilities,
     validate_protocol as validate_image_protocol,
 )
 from services.model_resolution import resolve_scope_configs
@@ -38,13 +39,30 @@ def _validate_text_pricing(pricing: dict) -> None:
         raise HTTPException(status_code=400, detail=localized_message('文本费用缺少合法的 {p1}', p1='cache_input_price_per_1m'))
 
 
-def _validate_image_pricing(pricing: dict, model_type) -> None:
+def _validate_image_pricing(pricing: dict, model_type, instance=None) -> None:
     if pricing.get("type") != "image":
         raise HTTPException(status_code=400, detail=localized_message('生图模型的费用配置 type 必须为 image'))
+    if pricing.get("billing_unit") == "token":
+        for key in ("input_price_per_1m", "output_price_per_1m"):
+            value = pricing.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise HTTPException(status_code=400, detail=localized_message('生图 Token 费用缺少合法的 {p1}', p1=f'{key}'))
+        cache_price = pricing.get("cache_input_price_per_1m")
+        if cache_price is not None and (isinstance(cache_price, bool) or not isinstance(cache_price, (int, float)) or not math.isfinite(cache_price) or cache_price < 0):
+            raise HTTPException(status_code=400, detail=localized_message('生图 Token 费用缺少合法的 {p1}', p1='cache_input_price_per_1m'))
+        _validate_input_image_pricing(pricing, "生图")
+        return
+
     prices = pricing.get("prices")
     if not isinstance(prices, dict):
         raise HTTPException(status_code=400, detail=localized_message('生图费用需要 prices 档位对象'))
-    allowed = set(image_capabilities_for(model_type).clarities)
+    is_synced = bool(instance and instance.scope == SYNC_SCOPE)
+    caps = configured_image_capabilities(instance) if is_synced else image_capabilities_for(model_type)
+    allowed = set(caps.clarities)
+    if is_synced:
+        allowed |= set(((instance.pricing or {}).get("prices") or {}).keys())
+        allowed |= set(((getattr(instance, "platform_pricing", None) or {}).get("prices") or {}).keys())
+        allowed |= {"default", "1K", "1.5K", "2K", "3K", "4K"}
     if pricing.get("billing_unit") == "pixel_tier":
         allowed = {"seedream_5_5": {"low", "high_capped"},
                    "seedream_5_pro": {"single_low", "single_high", "layer_low", "layer_high"}}.get(model_type)
@@ -55,7 +73,7 @@ def _validate_image_pricing(pricing: dict, model_type) -> None:
             raise HTTPException(status_code=400, detail=localized_message('生图费用包含不支持的清晰度档位：{p1}', p1=f'{tier}'))
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
             raise HTTPException(status_code=400, detail=localized_message('清晰度档位 {p1} 的费用必须为非负数字', p1=f'{tier}'))
-    if model_type in GPT_IMAGE_MODELS and not allowed.issubset(prices):
+    if not is_synced and model_type in GPT_IMAGE_MODELS and not allowed.issubset(prices):
         raise HTTPException(status_code=400, detail=localized_message('请配置全部清晰度档位的输出图单价'))
     _validate_input_image_pricing(pricing, "生图")
 
@@ -77,10 +95,16 @@ def _validate_video_pricing(pricing: dict, model_type, instance=None) -> None:
     prices = pricing.get("prices")
     if not isinstance(prices, dict):
         raise HTTPException(status_code=400, detail=localized_message('视频费用需要 prices 档位对象'))
-    caps = configured_video_capabilities(instance) if instance and instance.scope == SYNC_SCOPE else video_capabilities_for(model_type)
+    is_synced = bool(instance and instance.scope == SYNC_SCOPE)
+    caps = configured_video_capabilities(instance) if is_synced else video_capabilities_for(model_type)
     allowed = set(caps.resolutions)
+    if is_synced:
+        allowed |= set(((instance.pricing or {}).get("prices") or {}).keys())
+        allowed |= set(((getattr(instance, "platform_pricing", None) or {}).get("prices") or {}).keys())
+        allowed |= {"default", "480p", "720p", "768p", "1080p", "2k", "4k", "480P", "720P", "1080P", "2K", "4K"}
+    allowed_lower = {str(r).lower() for r in allowed}
     for tier, value in prices.items():
-        if tier not in allowed:
+        if tier not in allowed and str(tier).lower() not in allowed_lower:
             raise HTTPException(status_code=400, detail=localized_message('视频费用包含不支持的分辨率档位：{p1}', p1=f'{tier}'))
         if not isinstance(value, (int, float)) or value < 0:
             raise HTTPException(status_code=400, detail=localized_message('分辨率档位 {p1} 的费用必须为非负数字', p1=f'{tier}'))
@@ -89,25 +113,21 @@ def _validate_video_pricing(pricing: dict, model_type, instance=None) -> None:
         if not isinstance(ref_prices, dict):
             raise HTTPException(status_code=400, detail=localized_message('视频参考价格必须是档位对象'))
         for tier, value in ref_prices.items():
-            if tier not in allowed:
+            if tier not in allowed and str(tier).lower() not in allowed_lower:
                 raise HTTPException(status_code=400, detail=localized_message('视频参考价格包含不支持的分辨率档位：{p1}', p1=f'{tier}'))
             if not isinstance(value, (int, float)) or value < 0:
                 raise HTTPException(status_code=400, detail=localized_message('视频参考分辨率档位 {p1} 的费用必须为非负数字', p1=f'{tier}'))
     model_key = str(model_type)
-    expected_unit = VIDEO_PRICING.get(model_key, {}).get("billing_unit", "token")
-    if instance and instance.scope == SYNC_SCOPE:
+    default_unit = VIDEO_PRICING.get(model_key, {}).get("billing_unit", "token")
+    if is_synced:
         tariff = instance.pricing or {}
-        expected_unit = tariff.get("billing_unit", "token")
-        if tariff.get("reference_video_rounding") == "nearest_second":
+        default_unit = tariff.get("billing_unit", default_unit)
+        if tariff.get("reference_video_rounding") == "nearest_second" and "reference_video_rounding" not in pricing:
             pricing["reference_video_rounding"] = "nearest_second"
-        else:
-            pricing.pop("reference_video_rounding", None)
-    billing_unit = pricing.get("billing_unit", "token")
+    billing_unit = pricing.get("billing_unit") or default_unit
+    pricing["billing_unit"] = billing_unit
     if billing_unit not in {"token", "second", "per_video"}:
         raise HTTPException(status_code=400, detail=localized_message('视频计费单位 billing_unit 仅支持 token、second 或 per_video'))
-    if billing_unit != expected_unit:
-        unit_label = {"second": "按秒", "token": "按 token", "per_video": "按条"}[expected_unit]
-        raise HTTPException(status_code=400, detail=localized_message('当前视频模型必须使用{p1}计费', p1=f'{unit_label}'))
     _validate_input_image_pricing(pricing, "视频")
 
 
@@ -153,13 +173,18 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
         protocol = data.get("api_protocol")
         if protocol is None and instance is not None:
             protocol = instance.api_protocol
+        if instance and instance.scope == SYNC_SCOPE and protocol == "novelvids":
+            configured_image_capabilities(instance)
+            if "pricing" in data and data["pricing"] is not None:
+                _validate_image_pricing(data["pricing"], model_type, instance)
+            return
         image_capabilities_for(model_type)
         validate_image_protocol(model_type, str(protocol))
         pricing = data.get("pricing", instance.pricing if instance else None)
         if pricing is not None:
             if pricing.get("billing_unit") == "pixel_tier" and str(protocol) != "novelvids":
                 raise HTTPException(400, "像素分档结算需要平台用量回执")
-            _validate_image_pricing(pricing, model_type)
+            _validate_image_pricing(pricing, model_type, instance)
 
     @staticmethod
     def _validate_video_payload(data: dict, instance: AiModelConfig | None = None) -> None:
@@ -214,6 +239,21 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
     @classmethod
     def _validate_generation_payload(cls, data: dict, instance: AiModelConfig | None = None) -> None:
         tasks = data.get('task_types', (instance.task_types or [instance.task_type]) if instance else [])
+        if any(task in {AiTaskTypeEnum.audio_enhancement.value, AiTaskTypeEnum.drama_dubbing.value} for task in tasks):
+            from services.billing.pricing import validate_seed_audio_pricing
+            if len(tasks) != 1:
+                raise HTTPException(400, localized_message("音频质感增强与短剧出海翻译须各自独立配置"))
+            expected_kind = "audio_enhancement" if tasks[0] == AiTaskTypeEnum.audio_enhancement.value else "drama_dubbing"
+            protocol = str(data.get("api_protocol", instance.api_protocol if instance else "novelvids"))
+            if protocol not in {"novelvids", "volcengine_ark", "volcengine_seed_audio"}:
+                raise HTTPException(400, localized_message("请选择火山方舟或平台托管的 SeedAudio 协议"))
+            pricing = data.get("pricing", instance.pricing if instance else None)
+            if pricing is not None or data.get("is_active", instance.is_active if instance else False):
+                try:
+                    validate_seed_audio_pricing(pricing, expected_type=expected_kind)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+            return
         if any(task in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value} for task in tasks):
             from services.billing.pricing import validate_erasure_pricing
             if len(tasks) != 1:
@@ -248,7 +288,7 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 raise HTTPException(400, localized_message('媒体处理配置不能与生成模型共用'))
             protocol = data.get('api_protocol', instance.api_protocol if instance else None)
             model = data.get('model', instance.model if instance else None)
-            if str(protocol) != 'volcengine_mediakit' or model != 'enhance-video-generative':
+            if str(protocol) not in {'volcengine_mediakit', 'novelvids'} or (str(protocol) == 'volcengine_mediakit' and model != 'enhance-video-generative'):
                 raise HTTPException(400, localized_message('请选择 MediaKit 大模型画质增强协议'))
             try:
                 data['processing_options'] = EnhancementOptions.model_validate(
@@ -343,7 +383,7 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 continue
             try:
                 self._validate_image_payload({}, config)
-                capabilities = image_capabilities_for(config.image_model_type)
+                capabilities = configured_image_capabilities(config)
             except HTTPException:
                 continue
             result.append({
@@ -353,6 +393,12 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 "model_type": config.image_model_type,
                 "concurrency": config.concurrency,
                 "pricing": config.pricing,
+                "group_id": config.group_id,
+                "group_key": config.group_key,
+                "group_name": config.group_name,
+                "group_multiplier": config.group_multiplier,
+                "group_description": config.group_description,
+                "is_default": bool(config.is_default),
                 "capabilities": capabilities.public_dict(),
             })
         return result
@@ -371,6 +417,7 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 capabilities = configured_video_capabilities(config)
             except HTTPException:
                 continue
+            from services.creation_agent.video_optimizer import optimizer_skill_for_config
             result.append({
                 "config_id": config.id,
                 "name": config.name,
@@ -378,15 +425,62 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 "model_type": config.video_model_type,
                 "concurrency": config.concurrency,
                 "pricing": config.pricing,
+                "group_id": config.group_id,
+                "group_key": config.group_key,
+                "group_name": config.group_name,
+                "group_multiplier": config.group_multiplier,
+                "group_description": config.group_description,
+                "is_default": bool(config.is_default),
+                "optimizer_skill": optimizer_skill_for_config(config),
                 "capabilities": capabilities.public_dict(),
             })
         return result
 
-    async def list_visual_styles(self) -> list[dict]:
-        """视觉风格清单（图片技能的 styles.json 为唯一事实来源）。"""
-        from prompts.styles import list_styles
+    async def list_visual_styles(self, *, team_id: int | None = None) -> list[dict]:
+        """视觉风格清单（内置图片技能 styles.json + 当前团队可复用自定义风格）。"""
+        from services.visual_styles import visual_style_service
 
-        return list_styles()
+        return await visual_style_service.list_styles(team_id=team_id)
+
+    async def create_custom_visual_style(
+        self,
+        payload,
+        *,
+        team_id: int | None = None,
+        created_by: int | None = None,
+    ) -> dict:
+        from services.visual_styles import visual_style_service
+
+        return await visual_style_service.create_custom_style(
+            payload,
+            team_id=team_id,
+            created_by=created_by,
+        )
+
+    async def update_custom_visual_style(
+        self,
+        style_id: int,
+        payload,
+        *,
+        team_id: int | None = None,
+    ) -> dict:
+        from services.visual_styles import visual_style_service
+
+        return await visual_style_service.update_custom_style(
+            style_id,
+            payload,
+            team_id=team_id,
+        )
+
+    async def delete_custom_visual_style(
+        self,
+        style_id: int,
+        *,
+        team_id: int | None = None,
+    ) -> None:
+        from services.visual_styles import visual_style_service
+
+        await visual_style_service.delete_custom_style(style_id, team_id=team_id)
 
     async def list_generation_capabilities(self) -> dict:
         from services.video_enhancement.contract import ENHANCEMENT_PRESET, RESOLUTION_SHORT_SIDE
@@ -414,6 +508,35 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
         """停用指定配置，不影响同用途下的其他运行配置。"""
         instance = await self.get(config_id)
         return await self._save_activation(instance, False)
+
+    async def set_default(self, config_id: int) -> AiModelConfig:
+        """将指定模型设为所属任务类别的默认优先模型（并确保已启用）。"""
+        instance = await self.get(config_id)
+        caps = self._capabilities(instance)
+        async with in_transaction() as db:
+            peers = await AiModelConfig.filter(team_id=instance.team_id, is_default=True).exclude(id=instance.id).using_db(db)
+            clear_ids = [p.id for p in peers if self._capabilities(p) & caps]
+            if clear_ids:
+                await AiModelConfig.filter(id__in=clear_ids).using_db(db).update(is_default=False)
+            instance.is_default = True
+            instance.is_active = True
+            fields = ["is_default", "is_active", "updated_at"]
+            if instance.scope == SYNC_SCOPE:
+                instance.local_enabled = True
+                fields.append("local_enabled")
+            await instance.save(using_db=db, update_fields=fields)
+        return instance
+
+    async def toggle_group(self, group_key: str, active: bool, *, team_id: int | None = None) -> int:
+        """一键启用或停用整个分组下的全部模型配置。"""
+        query = AiModelConfig.filter(group_key=group_key, team_id=team_id)
+        rows = await query
+        if not rows:
+            raise HTTPException(404, "未找到该渠道分组的模型配置")
+        update_vals: dict = {"is_active": active}
+        if any(r.scope == SYNC_SCOPE for r in rows):
+            update_vals["local_enabled"] = active
+        return await query.update(**update_vals)
 
     async def get_active(
         self,

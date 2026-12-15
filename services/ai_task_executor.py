@@ -28,6 +28,8 @@ TASK_TIMEOUT: dict[AiTaskTypeEnum, int] = {
     AiTaskTypeEnum.video: 600,
     AiTaskTypeEnum.project_analysis: 1200,
     AiTaskTypeEnum.remake_decomposition: 3600,
+    AiTaskTypeEnum.audio_enhancement: 1500,
+    AiTaskTypeEnum.drama_dubbing: 1800,
 }
 
 
@@ -62,6 +64,8 @@ EXECUTOR_TASK_TYPES = (
     AiTaskTypeEnum.creation_agent,
     AiTaskTypeEnum.watermark_removal,
     AiTaskTypeEnum.subtitle_removal,
+    AiTaskTypeEnum.audio_enhancement,
+    AiTaskTypeEnum.drama_dubbing,
 )
 
 
@@ -417,6 +421,52 @@ class AiTaskExecutor:
                     ai_task_id=task.id,
                     status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
                 ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
+            elif task.task_type == AiTaskTypeEnum.drama_dubbing.value:
+                from models.drama_dubbing import DramaDubbingTask
+                await DramaDubbingTask.filter(
+                    ai_task_id=task.id,
+                    status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
+                ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
+            elif task.task_type == AiTaskTypeEnum.audio_enhancement.value:
+                if (task.request_params or {}).get("erasure_id"):
+                    from models.video_erasure import VideoErasureTask
+                    await VideoErasureTask.filter(
+                        ai_task_id=task.id,
+                        status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
+                    ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
+                vid = (task.request_params or {}).get("video_id")
+                if vid:
+                    from models.video import Video
+                    v = await Video.get_or_none(id=vid)
+                    if v and isinstance((v.metadata or {}).get("auto_audio_enhancement"), dict):
+                        v.metadata = {
+                            **(v.metadata or {}),
+                            "auto_audio_enhancement": {
+                                **(v.metadata or {})["auto_audio_enhancement"],
+                                "stage": "failed",
+                                "error": "服务重启导致音频增强中断，可手动重试",
+                            },
+                        }
+                        await v.save(update_fields=["metadata", "updated_at"])
+
+        stale_standalone_enhancements = await AiTask.filter(
+            task_type=AiTaskTypeEnum.video_enhancement.value,
+            status__in=[
+                TaskStatusEnum.queued.value,
+                TaskStatusEnum.pending.value,
+                TaskStatusEnum.running.value,
+            ],
+        )
+        for task in stale_standalone_enhancements:
+            if not (task.request_params or {}).get("erasure_id"):
+                continue
+            logger.warning("Boot cleanup: failing stale standalone video enhancement #%s", task.id)
+            await self._fail(task, "服务重启导致任务中断，请重新发起", record_usage=False)
+            from models.video_erasure import VideoErasureTask
+            await VideoErasureTask.filter(
+                ai_task_id=task.id,
+                status__in=[TaskStatusEnum.queued.value, TaskStatusEnum.pending.value, TaskStatusEnum.running.value],
+            ).update(status=TaskStatusEnum.failed.value, stage="failed", error_message="服务重启导致任务中断，请重新发起")
 
     async def _fail(
         self,

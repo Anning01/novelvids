@@ -21,12 +21,18 @@ it.each(['light','dark'])('uses the selected team and existing browser session o
     {team_id:3,team_name:'甲',role:'creator'}, {team_id:4,team_name:'乙',role:'admin'},
   ]})
   vi.mocked(request).mockResolvedValue({})
-  const view = mount(LocalMcpConnectPage)
+  const view = mount(LocalMcpConnectPage, { global: { stubs: { Teleport: true } } })
   try {
-    expect(view.get('select').element.value).toBe('3')
-    await view.get('select').setValue('4')
+    expect(view.findAll('select')).toHaveLength(0)
+    const teamTrigger = view.get('[aria-label="目标团队"][aria-haspopup="listbox"]')
+    expect(teamTrigger.text()).toContain('甲')
+    await teamTrigger.trigger('click')
+    const optionB = view.findAll('[role="option"]').find(item => item.text().includes('乙'))!
+    await optionB.trigger('click')
+    expect(teamTrigger.text()).toContain('乙')
     expect(request).not.toHaveBeenCalled()
-    await view.get('button').trigger('click')
+    const confirmBtn = view.findAll('button').find(btn => btn.text().includes('确认连接'))!
+    await confirmBtn.trigger('click')
     await flushPromises()
     expect(request).toHaveBeenCalledWith('/auth/local-mcp/example/approve',{method:'POST', headers:{Authorization:'Bearer test-only','X-Team-Id':'4'}})
     expect(view.find('[role=status]').exists()).toBe(true)

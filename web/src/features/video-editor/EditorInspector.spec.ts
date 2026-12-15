@@ -71,7 +71,7 @@ it.each(['light','dark'])('keeps sticker controls limited to scale, aspect lock,
  expect(wrapper.findAll('input[type="range"]')).toHaveLength(2)
  await wrapper.get('input[aria-label="贴纸缩放"]').setValue(1.5)
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{scale:1.5}])
- await wrapper.get('input[aria-label="等比缩放"]').setValue(true)
+ await wrapper.get('[role="switch"][aria-label="等比缩放"]').trigger('click')
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{lock_aspect:true,scale_y:1}])
  await wrapper.findAll('button').find(button=>button.text()==='重置贴纸')!.trigger('click')
  expect(wrapper.emitted('change')?.at(-1)).toEqual([{x:50,y:50,scale:1,scale_y:null,lock_aspect:true,rotation:0,opacity:1}])

@@ -1,7 +1,8 @@
 export enum AssetTypeEnum { PERSON = 1, SCENE = 2, ITEM = 3, PRODUCT = 4, STYLE = 5 }
 export enum TaskStatusEnum { PENDING = 1, PROCESSING = 2, COMPLETED = 3, FAILED = 4, CANCELLED = 5, QUEUED = 6 }
 export interface AutoEnhancement { config_version?: string | null; model_config_id: number; resolution: '720p' | '1080p' | '2k' | '4k' }
-export interface VideoDefaults { model_config_id: number; resolution: string; aspect_ratio: string; return_last_frame: boolean; auto_enhancement: AutoEnhancement | null }
+export interface AutoAudioEnhancement { enabled: boolean; model_config_id?: number | null; output_format?: 'wav' | 'mp3' | 'ogg_opus'; sample_rate?: number }
+export interface VideoDefaults { model_config_id: number; resolution: string; aspect_ratio: string; output_format?: string | null; return_last_frame: boolean; auto_enhancement: AutoEnhancement | null; auto_audio_enhancement?: AutoAudioEnhancement | null }
 
 export type ProjectVideoDefaults = Omit<VideoDefaults, 'model_config_id'> & { model_config_id?: number | null }
 
@@ -77,7 +78,13 @@ export interface ProjectProduction {
   state: 'not_started' | 'in_progress' | 'ready'
 }
 export interface ProjectOverviewItem extends Novel {
-  remake?: { source_count: number; analyzed_count: number } | null
+  remake?: {
+    source_count: number
+    analyzed_count: number
+    source_duration_seconds?: number
+    source_resolution?: string | null
+    source_filename?: string | null
+  } | null
   production: ProjectProduction
   clip?: { kind?: 'image' | 'gif' | 'video' | null; resolution?: string | null; preview?: string | null; thumbnail?: string | null } | null
 }
@@ -161,13 +168,14 @@ export interface AiTask {
   created_at: string
   updated_at?: string
 }
-export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure'
-export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare'
+export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure' | 'volcengine_seed_audio'
+export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare' | 'nano_banana_pro' | 'grok_imagine_image' | (string & {})
 export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]> }
-export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; capabilities: ImageGenerationCapabilities }
+export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; capabilities: ImageGenerationCapabilities }
 export type VideoGenerationModelType = 'seedance_2' | 'seedance_2_fast' | 'seedance_2_mini' | 'seedance_2_5' | 'seedance_2_5_flash' | 'minimax_h3' | 'minimax_h3_autodl' | 'guangying_100' | 'wan_3'
 export interface VideoGenerationOptions {
   auto_enhancement?: AutoEnhancement | null
+  auto_audio_enhancement?: AutoAudioEnhancement | null
   generation_mode?: 'reference' | 'keyframes'
   first_frame_url?: string
   last_frame_url?: string
@@ -179,7 +187,7 @@ export interface VideoGenerationOptions {
   return_last_frame?: boolean
   reference_media?: VideoReferenceMedia[]
 }
-export interface VideoReferenceMedia { library_resource_id?: number | null; mention_name?: string | null; type: 'image' | 'video'; url: string; mention_url?: string; name?: string; content_type?: string; size_bytes?: number; width?: number; height?: number; duration?: number; fps?: number; codec?: string }
+export interface VideoReferenceMedia { library_resource_id?: number | null; mention_name?: string | null; type: 'image' | 'video'; url: string; mention_url?: string; name?: string; content_type?: string; size_bytes?: number; width?: number; height?: number; duration?: number; fps?: number; codec?: string; source?: string; source_scene_id?: number; source_video_id?: number }
 export interface VideoInputImageReference {
   number: number
   url: string
@@ -237,9 +245,9 @@ export interface VideoGenerationCapabilities {
   default_output_format: string
   default_generate_audio: boolean
 }
-export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; capabilities: VideoGenerationCapabilities }
+export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; optimizer_skill?: string | null; capabilities: VideoGenerationCapabilities }
 export interface ModelPricing {
-  type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles'
+  type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles' | 'audio_enhancement' | 'drama_dubbing'
   currency: string
   input_price_per_1m?: number
   cache_input_price_per_1m?: number
@@ -254,6 +262,7 @@ export interface ModelPricing {
   tiers?: Array<{ short_side_max: number; fps_max: number; price: number }>
   discount?: number
   discount_description?: string
+  local_pricing_override?: boolean
 }
 export interface GenerationCapabilities {
   text_pricing?: Record<string, ModelPricing>
@@ -265,11 +274,27 @@ export interface GenerationCapabilities {
   video_protocols?: Partial<Record<VideoGenerationModelType, Array<{ value: ImageApiProtocol; label: string; resolutions: string[] }>>>
   video_pricing?: Partial<Record<VideoGenerationModelType, ModelPricing>>
 }
-export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
+export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; is_default?: boolean; local_enabled?: boolean; local_pricing_override?: boolean; platform_pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
 export interface GeneralConfig { id: number; prompt_language: 'zh' | 'en'; created_at: string; updated_at: string }
 export interface AudioReference { id: number; nickname: string; gender: string; audio_url: string; avatar_url: string; asset_id: string; source?: 'system' | 'upload'; duration?: number | null; team_id?: number | null; is_active: boolean; created_at: string; updated_at: string }
 export interface DigitalHuman { id: number; country: string; age: number; gender: string; occupation: string; asset_id: string; image_url: string; is_active: boolean; created_at: string; updated_at: string }
-export interface EnumItem { value: number; label: string }
+export interface EnumItem {
+  value: number
+  label: string
+  description?: string
+  searchKeywords?: string
+  groupKey?: string
+  groupName?: string
+  groupPillLabel?: string
+  discountBadge?: string
+  discountTone?: 'emerald' | 'sky' | 'amber' | 'neutral'
+  discountSort?: number
+  billingModeBadge?: string
+  pricingDetail?: string
+  perkNote?: string
+  priceBadge?: string
+  isDefault?: boolean
+}
 export interface ConfigEnumItem { value: string | number; label: string; name?: string }
 export interface AllEnums {
   task_status: EnumItem[]
@@ -288,13 +313,14 @@ export interface PaginationResponse<T> {
     items: T[]
     pagination: { total: number; page: number; page_size: number; pages: number }
     member_limit?: number | null
+    summary?: Record<string, unknown> | null
   }
 }
 export interface SingleResponse<T> { code: number; message: string; data: T }
 
 export interface RemakeCapabilities {
   shot_duration?: { default: number; minimum: number; maximum: number }
-  analysis_models: Array<{ id: number; name: string }>
+  analysis_models: Array<{ id: number; name: string; model?: string; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }>
   media: { extensions: string[]; max_bytes: number; max_duration_seconds: number }
   aspect_ratios: string[]
   resolutions: string[]
@@ -403,6 +429,8 @@ export interface AuthUser {
   id: number
   username: string
   nickname: string
+  bio?: string
+  email?: string | null
   avatar_url: string
   is_super_admin: boolean
   created_at?: string
@@ -431,6 +459,20 @@ export interface AuthMe {
   owns_team?: boolean
 }
 
+export interface LoginAgreementDoc {
+  id: string
+  title: string
+  content_md?: string
+}
+
+export interface AuthOAuthProviders {
+  wechat?: boolean
+  wechat_mode?: 'mp' | 'open' | string
+  linuxdo?: boolean
+  github?: boolean
+  google?: boolean
+}
+
 export interface AuthStatus {
   deployment_role?: 'studio' | 'platform'
   enabled: boolean
@@ -439,8 +481,21 @@ export interface AuthStatus {
   legal_ready?: boolean
   legal_missing?: string[]
   registration_enabled?: boolean
+  email_verify_enabled?: boolean
+  password_reset_enabled?: boolean
+  login_agreement_mode?: 'checkbox' | 'modal' | string
+  login_agreements?: LoginAgreementDoc[]
+  oauth_providers?: AuthOAuthProviders
 }
-export interface RegisterInput { username: string; password: string; nickname?: string; invite_token?: string }
+export interface RegisterInput {
+  username?: string
+  password: string
+  nickname?: string
+  invite_token?: string
+  email?: string
+  email_code?: string
+  website?: string
+}
 export interface LoginResult { token: string; user: AuthUser }
 export interface QilingAttempt { attempt: string; authorization_url: string; expires_in: number }
 export type QilingPoll = { status: 'completed'; session: LoginResult } | { status: 'pending' | 'expired' | 'failed' | 'bound' }
@@ -471,13 +526,35 @@ export interface UserItem {
   owned_teams?: { id: number; name: string; balance: string }[]
 }
 
-export interface VisualStyleItem { key: string; label: string }
+export type VisualStyleCategory = 'realistic' | '3d' | '2d' | 'custom' | 'auto'
+
+export interface VisualStyleItem {
+  key: string
+  label: string
+  id?: number
+  category?: VisualStyleCategory
+  source?: 'system' | 'custom'
+  thumbnail_url?: string
+  feature_image_urls?: string[]
+  image_prompt_preview?: string
+  video_prompt_preview?: string
+}
+
+export interface CustomVisualStylePayload {
+  name: string
+  image_prompt: string
+  video_prompt?: string
+  cover_url?: string
+  feature_image_urls?: string[]
+}
 
 export interface UploadPolicy {
   direct: boolean
   provider?: string
   key?: string
+  method?: 'POST' | 'PUT'
   upload_url?: string
+  headers?: Record<string, string>
   fields?: Record<string, string>
   public_url?: string
   filename?: string
@@ -516,6 +593,7 @@ export interface MemberItem {
   status: number
   total_cost: number | string
   cost_limit?: number | string | null
+  joined_at?: string | null
 }
 
 export interface InviteItem {
@@ -529,7 +607,7 @@ export interface BillingRecord {
   id: number
   novel_id: number
   task_type: number
-  billing_type: 'text' | 'image' | 'video' | 'media_processing' | 'asr'
+  billing_type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles' | string
   ai_task_id?: string | null
   video_id?: number | null
   model_config_id?: number | null
@@ -541,11 +619,12 @@ export interface BillingRecord {
   cost: number
   platform_cost?: string | null
   local_charge?: string | null
+  balance_after?: string | number | null
   settlement_status?: 'legacy' | 'pending' | 'settled' | 'review'
   currency: string
   status: number
   duration_seconds?: number | null
-  cost_source?: 'balance' | 'team_key' | string
+  cost_source?: 'balance' | 'team_key' | 'platform_key' | string
   team_id?: number | null
   user_id?: number | null
   created_at: string
@@ -555,17 +634,66 @@ export interface BillingRecord {
   record_count?: number
   turn_count?: number
   statuses?: number[]
+  task_display_id?: string | null
+  submitted_at?: string | null
+  finished_at?: string | null
+  progress?: number
+  stage?: string | null
+  group_id?: number | null
+  group_name?: string | null
+  preview_kind?: 'video' | 'image' | 'audio' | 'text' | 'conversation' | 'none'
+  media_urls?: string[]
+  source_media_url?: string | null
+  prompt_preview?: string | null
+  error_message?: string | null
 }
+
+export interface BillingQueryFilters {
+  novel_id?: number
+  recent_days?: number
+  start_date?: string
+  end_date?: string
+  modality?: string
+  group_name?: string
+  model_filter?: string
+  status_filter?: string
+  keyword?: string
+}
+
+export interface BillingDailyTrendPoint {
+  date: string
+  cost: number
+  count?: number
+  video_cost?: number
+  image_cost?: number
+  text_cost?: number
+  other_cost?: number
+}
+
+export interface BillingGroupStat {
+  group_id?: number | null
+  group_name: string
+  cost: number
+  record_count: number
+}
+
 export interface BillingSummary {
   total_cost: number
   total_records: number
-  platform_cost?: string
-  local_charge?: string
+  platform_cost?: string | number
+  local_charge?: string | number
   pending_records?: number
-  by_billing_type: Array<{ billing_type: string; cost: number }>
+  completed_records?: number
+  running_records?: number
+  failed_records?: number
+  avg_duration_seconds?: number | null
+  by_billing_type: Array<{ billing_type: string; cost: number; record_count?: number }>
   by_task_type: Array<{ task_type: number; cost: number }>
-  by_model: Array<{ model: string; cost: number; record_count?: number }>
-  daily_trend: Array<{ date: string; cost: number }>
+  by_model: Array<{ model: string; billing_type?: string; group_name?: string | null; cost: number; record_count?: number }>
+  by_group?: BillingGroupStat[]
+  daily_trend: BillingDailyTrendPoint[]
+  available_groups?: Array<{ group_key: string; group_name: string; count: number }>
+  available_models?: string[]
 }
 export interface BillingProject { novel_id: number; novel_name: string; total_cost: number; record_count: number; pending_records?: number }
 export interface BillingStatementFilters {
@@ -616,7 +744,7 @@ export interface RechargeOrder {
   out_trade_no: string
   team_id: number
   amount: number | string
-  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed'
+  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
   created_at: string
@@ -638,7 +766,7 @@ export interface RechargeOrderItem {
   username: string
   nickname: string
   amount: number | string
-  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunded'
+  status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
   transaction_id?: string | null
@@ -669,9 +797,29 @@ export interface ShowcaseWork {
   novel_id?: number | null
 }
 
-export type ErasureKind = 'remove_watermark' | 'remove_subtitles'
+export type ErasureKind = 'remove_watermark' | 'remove_subtitles' | 'enhance_video' | 'enhance_audio'
 export type ErasureMode = 'auto' | 'regions'
 export type ErasureRegionRole = 'regions' | 'force_regions' | 'protect_regions'
+export type VideoEnhanceResolution = '720p' | '1080p' | '2k' | '4k'
+export type SeedAudioOutputFormat = 'wav' | 'mp3' | 'ogg_opus'
+export type AudioPromptIntentPreset = 'auto_foley' | 'clean_dialogue' | 'cinematic_bgm' | 'action_impact'
+
+export interface AudioPromptOptimizePayload {
+  source_media_ref?: string | null
+  chapter_id?: number | null
+  duration_seconds?: number | null
+  user_prompt?: string | null
+  intent_preset?: AudioPromptIntentPreset
+  output_format?: SeedAudioOutputFormat
+  sample_rate?: number
+}
+
+export type AudioPromptOptimizeEvent =
+  | { type: 'step'; step: string; message: string; skill?: string; model_name?: string; has_frames?: boolean }
+  | { type: 'thinking'; delta: string }
+  | { type: 'output'; delta: string }
+  | { type: 'done'; prompt: string; skill: string; used_visual_frames: boolean }
+  | { type: 'error'; message: string }
 
 export interface ErasureRegion {
   unit?: 'ratio' | 'px'
@@ -684,10 +832,30 @@ export interface ErasureRegion {
 }
 
 export interface ErasureParams {
-  mode: ErasureMode
+  mode?: ErasureMode
   regions?: ErasureRegion[]
   force_regions?: ErasureRegion[]
   protect_regions?: ErasureRegion[]
+  resolution?: VideoEnhanceResolution
+  source_fps?: number | null
+  prompt?: string | null
+  intent_preset?: AudioPromptIntentPreset
+  initial_wish?: string | null
+  chapter_id?: number | null
+  agent_model_config_id?: number | null
+  output_format?: SeedAudioOutputFormat
+  sample_rate?: number
+  loudness_rate?: number
+  pitch_rate?: number
+  parent_task_id?: string | null
+}
+
+export interface ErasurePriceTier {
+  short_side_max?: number
+  fps_max?: number
+  resolution?: VideoEnhanceResolution
+  max_fps?: number
+  price_per_minute: number
 }
 
 export interface ErasureModelOption {
@@ -696,9 +864,29 @@ export interface ErasureModelOption {
   model: string
   api_protocol: string
   price_per_second: number
+  price_per_minute?: number | null
+  billing_unit?: 'second' | 'minute'
   discount: number
   discount_description?: string | null
   concurrency: number
+  group_id?: number | null
+  group_key?: string | null
+  group_name?: string | null
+  group_multiplier?: number | null
+  group_description?: string | null
+  is_default?: boolean
+  output_resolutions?: VideoEnhanceResolution[]
+  input_short_side_min?: number | null
+  input_short_side_max?: number | null
+  input_long_side_max?: number | null
+  input_fps_min?: number | null
+  input_fps_max?: number | null
+  input_min_short_side?: number | null
+  input_max_short_side?: number | null
+  input_max_long_side?: number | null
+  input_max_fps?: number | null
+  max_duration_seconds?: number | null
+  price_tiers?: ErasurePriceTier[]
 }
 
 export interface ErasureCapabilities {
@@ -707,6 +895,11 @@ export interface ErasureCapabilities {
   max_bytes: number
   max_width: number
   max_height: number
+  min_duration_seconds?: number | null
+  max_duration_seconds?: number | null
+  default_prompt?: string | null
+  output_formats?: SeedAudioOutputFormat[]
+  sample_rates?: number[]
   models: ErasureModelOption[]
 }
 
@@ -718,6 +911,11 @@ export interface ErasureUploadResult {
   duration_seconds: number
   width: number
   height: number
+  fps?: number | null
+  poster_url?: string | null
+  poster_thumbnail_url?: string | null
+  default_audio_prompt?: string | null
+  chapter_id?: number | null
 }
 
 export interface ErasureHistoryProject {
@@ -748,8 +946,97 @@ export interface ErasureTaskCreatePayload {
   duration_seconds: number
   width: number
   height: number
+  start_immediately?: boolean
   params?: ErasureParams
 }
+
+export interface AudioDraftPatchPayload {
+  prompt?: string | null
+  intent_preset?: AudioPromptIntentPreset | null
+  initial_wish?: string | null
+  output_format?: SeedAudioOutputFormat | null
+  sample_rate?: number | null
+  loudness_rate?: number | null
+  pitch_rate?: number | null
+  agent_model_config_id?: number | null
+}
+
+export interface AudioTaskStartPayload {
+  model_config_id?: number | null
+  prompt: string
+  output_format?: SeedAudioOutputFormat | null
+  sample_rate?: number | null
+  loudness_rate?: number | null
+  pitch_rate?: number | null
+}
+
+export interface AudioAgentModelOption {
+  id: number
+  name: string
+  model: string
+  concurrency: number
+  pricing?: Record<string, unknown> | null
+  thinking?: boolean | string | null
+  reasoning_effort?: string | null
+  group_id?: number | null
+  group_key?: string | null
+  group_name?: string | null
+  group_multiplier?: number | null
+  group_description?: string | null
+  is_default?: boolean
+}
+
+export interface AudioAgentCapabilities {
+  enabled: boolean
+  skill: string
+  models: AudioAgentModelOption[]
+}
+
+export interface AudioAgentStepItem {
+  id: string
+  kind: 'thinking' | 'tool' | 'status'
+  label: string
+  status: 'running' | 'completed' | 'failed'
+  detail?: string | null
+  started_at?: string | null
+  finished_at?: string | null
+}
+
+export interface AudioAgentPromptChange {
+  id: string
+  before: string
+  after: string
+  reverted: boolean
+}
+
+export interface AudioAgentMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  status: number
+  steps?: AudioAgentStepItem[]
+  prompt_change?: AudioAgentPromptChange | null
+  usage?: Record<string, unknown>
+  started_at?: string | null
+  finished_at?: string | null
+  created_at: string
+}
+
+export interface AudioAgentTurnPayload {
+  message?: string
+  current_prompt?: string | null
+  model_config_id?: number | null
+  intent_preset?: AudioPromptIntentPreset | null
+  auto_initial?: boolean
+}
+
+export type AudioAgentStreamEvent =
+  | { type: 'user_message'; message: AudioAgentMessage }
+  | { type: 'steps'; steps: AudioAgentStepItem[]; started_at?: string }
+  | { type: 'prompt_delta'; prompt: string }
+  | { type: 'reply_preview'; content: string }
+  | { type: 'done'; prompt: string | null; message: AudioAgentMessage }
+  | { type: 'error'; message: string }
 
 export interface ErasureTaskItem {
   id: string
@@ -767,6 +1054,13 @@ export interface ErasureTaskItem {
   result_media_ref?: string | null
   result_url?: string | null
   result_size_bytes?: number | null
+  result_width?: number | null
+  result_height?: number | null
+  result_duration_seconds?: number | null
+  poster_url?: string | null
+  poster_thumbnail_url?: string | null
+  source_poster_url?: string | null
+  source_poster_thumbnail_url?: string | null
   model_config_id?: number | null
   model_name?: string | null
   estimated_cost: number
@@ -774,6 +1068,244 @@ export interface ErasureTaskItem {
   price_per_second?: number | null
   discount?: number | null
   params?: ErasureParams | null
+  root_task_id?: string | null
+  parent_task_id?: string | null
+  version_number?: number
+  error_message?: string | null
+  created_at: string
+  updated_at: string
+  finished_at?: string | null
+}
+
+export interface PublicSystemSettings {
+  site_name: string
+  site_short_name: string
+  site_subtitle: string
+  page_title: string
+  site_url: string
+  api_endpoint: string
+  site_logo: string
+  prompt_language: 'zh' | 'en' | string
+  contact_info: string
+  doc_url: string
+  icp_beian: string
+  login_agreement_enabled: boolean
+  login_agreement_mode: 'checkbox' | 'modal' | string
+  login_agreement_updated_at: string
+  login_agreements: LoginAgreementDoc[]
+  registration_enabled: boolean
+  email_verify_enabled: boolean
+  password_reset_enabled: boolean
+  oauth_providers: AuthOAuthProviders
+  payment_enabled: boolean
+  payment_methods: string[]
+  payment_min_amount: number
+  payment_max_amount: number
+  payment_quick_amounts: number[]
+  release_banner_enabled?: boolean
+}
+
+export interface StudioReleaseLatest {
+  online: boolean
+  version: string
+  required: string[]
+  summary: string
+  summary_en: string
+  published_at?: string
+  html_url?: string
+}
+
+export interface StudioReleaseStatus {
+  installed: string
+  installed_summary?: string
+  installed_summary_en?: string
+  has_update?: boolean
+  busy?: boolean
+  runtime?: {
+    mode: 'source' | 'release' | string
+    branch?: string
+    commit?: string
+  }
+  latest: StudioReleaseLatest | null
+  updater: { phase: string; version?: string } | null
+}
+
+export interface EmailTemplateItem {
+  event: string
+  title: string
+  category: string
+  description: string
+  placeholders: string[]
+  subject: string
+  html: string
+  is_custom: boolean
+  updated_at: string
+  preview: {
+    subject: string
+    html: string
+  }
+}
+
+export type DialogueEnhancementLevel = 'off' | 'low' | 'medium' | 'high'
+export type AudioOutputFormat = 'wav' | 'mp3' | 'ogg_opus'
+export type DubbingMode = 'auto' | 'custom_subtitle'
+
+export interface SeedAudioModelOption {
+  id: number
+  name: string
+  model: string
+  price_per_minute: number
+  price_per_second: number
+  discount: number
+  currency: string
+  group_id?: number | null
+  group_key?: string | null
+  group_name?: string | null
+  group_description?: string | null
+  group_multiplier?: number | null
+  is_default?: boolean
+}
+
+export interface AudioEnhancementVoiceRef {
+  tag: string
+  nickname: string
+  subjects: string[]
+}
+
+export interface AudioEnhancementVersion {
+  video_id: number
+  is_original: boolean
+  applied_to_scene: boolean
+  status: number
+  url?: string | null
+  poster_url?: string | null
+  prompt?: string | null
+  output_format?: string | null
+  actual_cost?: number | null
+  created_at?: string | null
+}
+
+export interface AudioEnhancementActiveTask {
+  task_id: string
+  stage: string
+  progress: number
+  error?: string | null
+}
+
+export interface AudioEnhancementDraft {
+  video_id: number
+  root_source_video_id?: number | null
+  scene_id: number
+  current_scene_video_id?: number | null
+  duration_seconds: number
+  default_prompt: string
+  source_prompt: string
+  voice_references: AudioEnhancementVoiceRef[]
+  models: SeedAudioModelOption[]
+  versions?: AudioEnhancementVersion[]
+  active_task?: AudioEnhancementActiveTask | null
+}
+
+export interface VideoAudioEnhancePayload {
+  model_config_id?: number | null
+  prompt: string
+  output_format?: AudioOutputFormat
+  sample_rate?: 8000 | 16000 | 24000 | 32000 | 44100 | 48000
+  loudness_rate?: number
+  pitch_rate?: number
+}
+
+export interface DubbingLanguageItem {
+  code: string
+  name: string
+  native_name: string
+  region: string
+  popular: boolean
+}
+
+export interface DubbingGlossaryEntry {
+  source: string
+  target?: string | null
+}
+
+export interface DubbingCapabilities {
+  available: boolean
+  models: SeedAudioModelOption[]
+  languages: DubbingLanguageItem[]
+  dialogue_enhancements: DialogueEnhancementLevel[]
+  output_formats: AudioOutputFormat[]
+  sample_rates: number[]
+  max_duration_seconds: number
+  min_duration_seconds: number
+  max_bytes: number
+  max_glossaries: number
+  extensions: string[]
+}
+
+export interface SubtitleUploadResult {
+  subtitle_ref: string
+  filename: string
+  cue_count: number
+  max_end_seconds: number
+}
+
+export interface DubbingSourceItemInput {
+  source_media_ref?: string | null
+  source_filename?: string | null
+  chapter_id?: number | null
+}
+
+export interface DubbingBatchCreatePayload {
+  items: DubbingSourceItemInput[]
+  target_languages: string[]
+  model_config_id?: number | null
+  mode: DubbingMode
+  dialogue_enhancement: DialogueEnhancementLevel
+  output_format: AudioOutputFormat
+  sample_rate: 8000 | 16000 | 24000 | 32000 | 44100 | 48000
+  custom_subtitle_ref?: string | null
+  glossaries: DubbingGlossaryEntry[]
+  include_subtitles: boolean
+  include_source_subtitles: boolean
+}
+
+export interface DubbingTaskItem {
+  id: string
+  status: TaskStatusEnum
+  stage: string
+  progress: number
+  novel_id?: number | null
+  novel_name?: string | null
+  chapter_id?: number | null
+  episode_number?: number | null
+  episode_title?: string | null
+  source_filename: string
+  source_url?: string | null
+  poster_url?: string | null
+  poster_thumbnail_url?: string | null
+  source_size_bytes: number
+  source_duration_seconds: number
+  source_width: number
+  source_height: number
+  target_language: string
+  target_language_label: string
+  mode: DubbingMode | string
+  dialogue_enhancement: DialogueEnhancementLevel | string
+  output_format: AudioOutputFormat | string
+  sample_rate: number
+  glossaries: DubbingGlossaryEntry[]
+  result_video_url?: string | null
+  result_audio_url?: string | null
+  result_subtitle_url?: string | null
+  result_source_subtitle_url?: string | null
+  download_video_url?: string | null
+  download_audio_url?: string | null
+  download_subtitle_url?: string | null
+  download_source_subtitle_url?: string | null
+  model_config_id?: number | null
+  model_name?: string | null
+  estimated_cost: string
+  actual_cost?: string | null
   error_message?: string | null
   created_at: string
   updated_at: string
