@@ -5,12 +5,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CreationAgentPanel from './CreationAgentPanel.vue'
 import { agentApi, runSubscription } from './api'
+import { skillsApi } from './skillsApi'
 import { api } from '@/api'
 import { useCreationAgentStore } from './store'
 
 const { push, scrollToBottom } = vi.hoisted(() => ({ push: vi.fn(), scrollToBottom: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('./api', () => ({ agentApi: { promptStatus: vi.fn(), capabilities: vi.fn(), conversations: vi.fn(), history: vi.fn(), snapshot: vi.fn() }, runSubscription: vi.fn() }))
+vi.mock('./skillsApi', () => ({ skillsApi: { list: vi.fn(), detail: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), setDefault: vi.fn() } }))
 vi.mock('@/api', () => ({ api: { assets: vi.fn(), scenes: vi.fn() }, getAuthToken: () => null, getActiveTeamId: () => null }))
 vi.mock('element-plus', () => ({ ElPopover: defineComponent({ props: ['visible'], emits: ['update:visible'], template: `<div><div @click="$emit('update:visible', !visible)"><slot name="reference" /></div><slot v-if="visible" /></div>` }) }))
 vi.mock('vue-element-plus-x', () => ({
@@ -30,6 +32,14 @@ beforeEach(() => {
   vi.mocked(agentApi.conversations).mockResolvedValue({ code: 0, message: '', data: [] })
   vi.mocked(api.assets).mockResolvedValue({ code: 0, message: '', data: { items: [], pagination: { page: 1, pages: 1, total: 0, page_size: 50 } } })
   vi.mocked(api.scenes).mockResolvedValue({ code: 0, message: '', data: { items: [{ id: 9, chapter_id: 3, sequence: 1, description: '夜晚车站', created_at: '', updated_at: '' }], pagination: { page: 1, pages: 1, total: 1, page_size: 100 } } })
+  vi.mocked(skillsApi.list).mockResolvedValue({ code: 0, message: '', data: {
+    default_skill_id: -1,
+    items: [
+      { id: -1, task: 'storyboard', name: '分镜解析 1.5', description: '', instructions: '', references: [], builtin: true, is_active: true },
+      { id: 0, task: 'storyboard', name: '分镜解析 1.0', description: '', instructions: '', references: [], builtin: true, is_active: true },
+    ],
+  } })
+  vi.mocked(skillsApi.setDefault).mockResolvedValue({ code: 0, message: '', data: null })
 })
 
 it('confirms a server-owned creation plan without sending client-authored operations', async () => {
@@ -682,4 +692,125 @@ it('orders receipt-only progress before history has loaded its child messages', 
     '分析故事记忆候选 · 处理中', '剧本改编 · 等待故事记忆',
   ])
   wrapper.unmount()
+})
+
+it('gives proposal parameters priority over videoDefaults and forwards storyboard_options intact', async () => {
+  const pinia = createPinia()
+  const references = [{ type: 'image' as const, url: '/media/reference.png' }]
+  const wrapper = mount(CreationAgentPanel, {
+    props: {
+      projectId: 7,
+      chapterId: 3,
+      videoDefaults: {
+        model_config_id: 22,
+        aspect_ratio: '9:16',
+        resolution: '720p',
+        duration: 8,
+        generation_mode: 'keyframes',
+        return_last_frame: true,
+        reference_media: references,
+      },
+    },
+    global: { plugins: [pinia] },
+  })
+  await flushPromises()
+  const store = useCreationAgentStore(pinia)
+  const send = vi.spyOn(store, 'send').mockResolvedValue(true)
+  store.messages = [{
+    id: 4,
+    role: 'assistant',
+    content: '请确认生成',
+    task_id: 'proposal-params',
+    status: 3,
+    changes: [],
+    usage: {},
+    created_at: '',
+    pending_production: {
+      confirmation_request_id: 'confirmed-params',
+      message: '确认执行所列生成任务',
+      labels: [
+        { operation: 'storyboard', target_label: '第1章 · 分镜解析 1.5 · ≤10s' },
+        { operation: 'video', target_label: '第1镜 · HappyWan · 2K' },
+      ],
+      intents: [
+        {
+          operation: 'storyboard',
+          target_id: 3,
+          request_id: 'intent-sb',
+          replace_existing: true,
+          storyboard_options: { skill_id: -1, shot_duration_max: 10, video_model_config_id: 33, generate_blocking_maps: true },
+        },
+        {
+          operation: 'video',
+          target_id: 9,
+          request_id: 'intent-vid',
+          media_model_config_id: 33,
+          video_options: { resolution: '2K' },
+        },
+      ],
+      chapter_id: 3,
+      targets: [],
+      write_scope: 'chapter',
+      model_config_id: 1,
+    },
+  }]
+  await flushPromises()
+  await wrapper.findAll('button').find(item => item.text().includes('确认生成并计费'))!.trigger('click')
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    production_intents: [
+      {
+        operation: 'storyboard',
+        target_id: 3,
+        request_id: 'intent-sb',
+        replace_existing: true,
+        storyboard_options: { skill_id: -1, shot_duration_max: 10, video_model_config_id: 33, generate_blocking_maps: true },
+      },
+      {
+        operation: 'video',
+        target_id: 9,
+        request_id: 'intent-vid',
+        media_model_config_id: 33,
+        video_options: expect.objectContaining({
+          resolution: '2K',
+          aspect_ratio: '9:16',
+          duration: 8,
+          generation_mode: 'keyframes',
+          return_last_frame: true,
+          reference_media: references,
+        }),
+      },
+    ],
+  }))
+  wrapper.unmount()
+})
+
+it.each(['light', 'dark'])('renders compact TaskSkillPicker capsule above composer and persists skill selection (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const host = document.createElement('div')
+  host.dataset.appTheme = theme
+  document.body.append(host)
+  const pinia = createPinia()
+  const wrapper = mount(CreationAgentPanel, {
+    attachTo: host,
+    props: { projectId: 7, chapterId: 3, phase: 'storyboard' },
+    global: { plugins: [pinia] },
+  })
+  try {
+    await flushPromises()
+    const capsule = wrapper.get('.creation-agent-panel__skill-capsule .task-skill-picker.is-capsule')
+    expect(capsule.text()).toContain('分镜生成技能')
+    expect(capsule.text()).not.toContain('复制并编辑')
+    const trigger = capsule.get('button[aria-label="分镜生成技能"]')
+    expect(trigger.text()).toContain('分镜解析 1.5')
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    const menu = document.querySelector('[role="listbox"][aria-label="分镜生成技能"]')!
+    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+    expect(options).toHaveLength(2)
+    options[1]!.click()
+    await flushPromises()
+    expect(skillsApi.setDefault).toHaveBeenCalledWith('storyboard', 0)
+  } finally {
+    wrapper.unmount()
+    host.remove()
+  }
 })

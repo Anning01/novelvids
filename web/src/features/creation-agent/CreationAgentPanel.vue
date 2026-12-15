@@ -21,6 +21,8 @@ import AgentQueryResults from './AgentQueryResults.vue'
 import AgentComposer from './AgentComposer.vue'
 import AgentConversationMenu from './AgentConversationMenu.vue'
 import AgentTargetPicker from './AgentTargetPicker.vue'
+import TaskSkillPicker from './TaskSkillPicker.vue'
+import type { TextTask } from './skillsApi'
 import AgentSetupState from './AgentSetupState.vue'
 import AgentDisclosure from './AgentDisclosure.vue'
 import AgentActivity from './AgentActivity.vue'
@@ -54,6 +56,10 @@ const pickerOpen = ref(false)
 const writeScope = ref<'chapter' | 'project' | 'read_only'>('chapter')
 
 const effectiveWriteScope = computed(() => !props.chapterId && writeScope.value === 'chapter' ? 'project' : writeScope.value)
+const skillTask = computed<TextTask | null>(() =>
+  props.phase === 'storyboard' ? 'storyboard' : props.phase === 'script' ? 'screenplay' : props.phase === 'settings' ? 'assets' : null)
+const panelSkillId = ref<number | undefined>(undefined)
+watch(skillTask, () => { panelSkillId.value = undefined })
 
 function changeWriteScope(next: string) {
   if (next === writeScope.value) return
@@ -252,12 +258,15 @@ async function confirmProduction(pending: import('./types').PendingProduction) {
     return
   }
   const productionIntents = pending.intents.map(intent => {
-    if (intent.operation !== 'video' || !props.videoDefaults ||
-      (intent.media_model_config_id && intent.media_model_config_id !== props.videoDefaults.model_config_id)) return intent
+    if (intent.operation !== 'video' || !props.videoDefaults) return intent
     const { model_config_id, ...options } = props.videoDefaults
     const overrides = Object.fromEntries(Object.entries(intent.video_options ?? {}).filter(([key, value]) =>
       value != null && !(key === 'reference_media' && Array.isArray(value) && !value.length)))
-    return { ...intent, media_model_config_id: model_config_id, video_options: { ...options, ...overrides } }
+    return {
+      ...intent,
+      media_model_config_id: intent.media_model_config_id ?? model_config_id,
+      video_options: { ...options, ...overrides },
+    }
   })
   await store.send({ request_id: pending.confirmation_request_id, message: pending.message,
     chapter_id: pending.chapter_id, targets: pending.targets, write_scope: pending.write_scope,
@@ -432,6 +441,9 @@ onMounted(() => {
       </AgentDisclosure>
       <AgentComposer ref="composer" v-model="draft" v-model:model-id="modelId" :models="store.capabilities?.models || []" :disabled="!ready || store.loading || store.sessionBusy || operationBusy || suspended" :busy="store.busy" :submitting="store.submitting" @submit="send" @stop="operation(store.stop)">
         <template #context>
+          <div v-if="skillTask && writable" class="creation-agent-panel__skill-capsule">
+            <TaskSkillPicker v-model="panelSkillId" :task="skillTask" :disabled="store.busy || store.submitting || suspended" capsule />
+          </div>
           <AgentDisclosure v-if="targets.length" class="creation-agent-panel__references" :title="tr('引用 {p0}', { p0: targets.length })" :summary="workspace.selection.map(option => option.label).join('、')">
           <div class="creation-agent-panel__selected" :aria-label="tr('已选修改对象')">
             <span v-for="option in workspace.selection" :key="targetKey(option.target)" :title="option.label"><span class="creation-agent-panel__selected-label">{{ option.label.replace(/@\{([^{}]+)\}/g, '$1') }}</span><button type="button" :disabled="store.busy" :aria-label="tr('移除{p0}', { p0: option.label })" @click="removeTarget(option)"><X :size="12" /></button></span>
@@ -487,6 +499,7 @@ onMounted(() => {
 .creation-agent-panel__status { color: var(--app-text-secondary); margin-bottom: 8px; font-size: 12px; }
 .creation-agent-panel__constraint-notice button { color: inherit; background: transparent; font: inherit; cursor: pointer; }.creation-agent-panel__constraint-notice button span { color: var(--app-accent); margin-left: 6px; }
 .creation-agent-panel__boundary { display: flex; justify-content: space-between; gap: 6px; margin: 5px 2px 0; font-size: 10px; color: var(--app-text-muted); }
+.creation-agent-panel__skill-capsule { padding: 6px 8px 0; min-width: 0; }
 .creation-agent-panel__references { padding: 2px 8px 0; box-sizing: border-box; }
 .creation-agent-panel__focus-hint { padding: 3px 10px 0; color: var(--app-text-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .creation-agent-panel__run-details { margin-bottom: 4px; }

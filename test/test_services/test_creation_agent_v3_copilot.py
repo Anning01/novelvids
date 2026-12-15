@@ -624,3 +624,152 @@ async def test_create_scene_links_catalog_assets_without_prereading_asset_prompt
             }]}),
             tool_call_id='foreign-asset-link-blocked',
         )
+
+
+@pytest.mark.parametrize('language', ['zh', 'en'])
+def test_authorization_prompt_contract_preserves_language_and_parameter_rules(language):
+    from prompts.skill_pack import SkillSnapshot, instructions as render_skill, snapshot_skills
+
+    snapshot = SkillSnapshot.model_validate(snapshot_skills())
+    rendered = render_skill(snapshot, language, 'authorization')
+    assert f'language={language}' in rendered
+    for keyword in (
+        'source_quote',
+        'focused_targets',
+        'storyboard_options',
+        'video_options',
+        'media_model_config_id',
+        'replace_existing',
+        'storyboard_skills',
+        'video_models',
+    ):
+        assert keyword in rendered
+
+
+@pytest.mark.asyncio
+async def test_storyboard_and_video_proposal_parameters_require_confirmation_sanitize_ids_and_passthrough():
+    from unittest.mock import AsyncMock, patch
+    from models.ai_task import AiTask
+    from models.creation_agent import AgentMessage
+    from schemas.agent_workflow import ProductionAuthorization, ProductionIntent
+    from schemas.creation_agent import AgentRunRequest
+    from services.creation_agent.authorization import pending_production, resolve_production_intents
+    from services.creation_agent.intent_tools import submit_intent
+    from services.creation_agent.production import conversation_for_task
+    from services.creation_agent.skill_execution import SkillExecution, current_execution, prepare_workflow
+    from test.test_services.test_skill_workflow import enabled_project
+
+    novel, chapter, _ = await enabled_project()
+    focused_scene = await Scene.create(chapter=chapter, sequence=1, description='雨夜站台', duration=6, prompt='雨夜站台')
+    active_video = await AiModelConfig.create(
+        name='HappyWan 2.6',
+        model='happywan-2.6-i2v',
+        task_type=AiTaskTypeEnum.video.value,
+        video_model_type='wan_3',
+        api_protocol='dashscope',
+        base_url='https://video.invalid/v1',
+        api_key='sk-test',
+        is_active=True,
+    )
+    inactive_image = await AiModelConfig.create(
+        name='Disabled Sheet Model',
+        model='disabled-image',
+        task_type=AiTaskTypeEnum.reference_image.value,
+        api_protocol='openai',
+        base_url='https://img.invalid/v1',
+        api_key='sk-test',
+        is_active=False,
+    )
+
+    msg_text = '请用分镜解析 1.5 重新生成本章分镜，单镜最长 10 秒，目标视频模型选 HappyWan 2.6，并开启空间定位图；再把当前镜头按 1080p 生成视频'
+    workflow = await prepare_workflow({'novel_id': novel.id, 'prompt_language': 'zh'})
+    task = await AiTask.create(task_type=7, status=2, request_params=workflow)
+    assistant = await conversation_for_task(task)
+    user_msg = await AgentMessage.get(task=task, role='user')
+    request = AgentRunRequest(
+        request_id=uuid4(),
+        message=msg_text,
+        chapter_id=chapter.id,
+        targets=[],
+        focus_targets=[AgentTarget(kind='scene', id=focused_scene.id)],
+        workspace_context=WorkspaceContext(phase='storyboard'),
+        write_scope='chapter',
+    )
+    user_msg.run_input = request.model_dump(mode='json')
+    await user_msg.save()
+
+    execution = SkillExecution({**workflow, 'task_id': str(task.id)}, assistant, AsyncMock())
+    execution.generate = AsyncMock(return_value=ProductionAuthorization.model_validate({
+        'intents': [
+            {
+                'operation': 'storyboard',
+                'target_id': chapter.id,
+                'source_quote': '请用分镜解析 1.5 重新生成本章分镜，单镜最长 10 秒，目标视频模型选 HappyWan 2.6，并开启空间定位图',
+                'replace_existing': True,
+                'storyboard_options': {
+                    'skill_id': -1,
+                    'shot_duration_max': 10,
+                    'video_model_config_id': active_video.id,
+                    'generate_blocking_maps': True,
+                    # Inactive image model ID must be sanitized to None
+                    'sheet_model_config_id': inactive_image.id,
+                },
+            },
+            {
+                'operation': 'video',
+                'target_id': focused_scene.id,
+                'source_quote': '再把当前镜头按 1080p 生成视频',
+                'media_model_config_id': active_video.id,
+                'video_options': {'resolution': '1080p'},
+            },
+        ],
+    }))
+
+    token = current_execution.set(execution)
+    try:
+        # 1. Unconfirmed proposal MUST NOT grant execution or create child tasks
+        resolved = await resolve_production_intents(request, novel.id, user_msg)
+        assert resolved.production_intents == []
+        assert await AiTask.filter(task_type__in=[3, 4]).count() == 0
+
+        # Verify classifier received real catalogs & focused_targets
+        gen_ctx = execution.generate.call_args.args[1]
+        assert any(s['id'] == -1 for s in gen_ctx['storyboard_skills'])
+        assert any(m['id'] == active_video.id for m in gen_ctx['video_models'])
+        assert gen_ctx['focused_targets'][0]['id'] == focused_scene.id
+
+        # 2. Pending confirmation card exposes human-readable summary & omits unrequested video defaults
+        proposal = await pending_production(task.id)
+        sb_label = proposal['labels'][0]['target_label']
+        assert '覆盖重拆' in sb_label
+        assert '分镜解析 1.5' in sb_label
+        assert '≤10s' in sb_label
+        assert 'HappyWan 2.6' in sb_label
+        assert '空间定位图' in sb_label
+        vid_label = proposal['labels'][1]['target_label']
+        assert 'HappyWan 2.6' in vid_label and '1080p' in vid_label
+
+        raw_sb_proposal = proposal['intents'][0]
+        assert raw_sb_proposal['storyboard_options']['sheet_model_config_id'] is None
+        raw_vid_proposal = proposal['intents'][1]
+        assert raw_vid_proposal['video_options'] == {'resolution': '1080p'}
+
+        # 3. After confirmation, submit_intent forwards every storyboard parameter to scene_controller.generate
+        sb_intent = ProductionIntent.model_validate(raw_sb_proposal)
+        confirmed = request.model_copy(update={'production_intents': [sb_intent]})
+        fake_sb_task = await AiTask.create(task_type=3, status=1, request_params={'chapter_id': chapter.id})
+        with patch('controllers.scene.scene_controller.generate', new_callable=AsyncMock, return_value=fake_sb_task) as mock_gen:
+            receipt = await submit_intent(sb_intent, request=confirmed, novel_id=novel.id)
+            assert receipt == {'task_id': str(fake_sb_task.id), 'status': 'submitted'}
+            mock_gen.assert_awaited_once_with(
+                chapter.id,
+                replace_existing=True,
+                team_id=None,
+                user_id=None,
+                skill_id=-1,
+                shot_duration_max=10,
+                video_model_config_id=active_video.id,
+                generate_blocking_maps=True,
+            )
+    finally:
+        current_execution.reset(token)

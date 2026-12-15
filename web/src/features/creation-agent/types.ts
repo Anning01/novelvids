@@ -134,6 +134,14 @@ export interface AgentCapabilities {
   models: { id: number; name: string; model: string; concurrency: number; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }[]
 }
 
+export interface StoryboardProductionOptions {
+  skill_id?: number | null
+  shot_duration_max?: number | null
+  video_model_config_id?: number | null
+  generate_blocking_maps?: boolean | null
+  sheet_model_config_id?: number | null
+}
+
 export interface ProductionIntent {
   operation: 'story' | 'assets' | 'image' | 'storyboard' | 'remake' | 'video' | 'compose' | 'prepare_export' | 'enhance_export'
   enhancement?: { model_config_id: number; source_sha256: string; quote_version: string } | null
@@ -141,7 +149,8 @@ export interface ProductionIntent {
   request_id: string
   media_model_config_id?: number | null
   variant_id?: number | null
-  video_options?: VideoGenerationOptions | null
+  video_options?: Partial<VideoGenerationOptions> | null
+  storyboard_options?: StoryboardProductionOptions | null
   replace_existing?: boolean
 }
 

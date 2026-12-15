@@ -58,6 +58,7 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
         'selected_targets': [target.model_dump() for target in request.targets],
         **({'focused_targets': [target.model_dump() for target in request.focus_targets]} if getattr(request, 'focus_targets', None) else {}),
         **({'workspace_phase': ws_phase} if ws_phase else {}),
+        **({'authorized_production': [item.model_dump(mode='json', exclude_unset=True) for item in request.production_intents]} if request.production_intents else {}),
     }
     turn_ids = await AgentMessage.filter(conversation_id=conversation.id, role='user', id__lt=assistant.id).exclude(task_id=assistant.task_id).order_by('-id').limit(deps.limits.history_runs).values_list('task_id', flat=True)
     recent = await AgentMessage.filter(conversation_id=conversation.id, role='assistant', task_id__in=turn_ids).order_by('-id').select_related('task')

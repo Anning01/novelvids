@@ -1071,5 +1071,6 @@
   "远程切分的关键帧拼图传输不完整": "Incomplete transfer of remote keyframe contact sheets.",
   "团队可用余额不足：余额 {p1} 元，其中 {p2} 元任务在途，本次需要 {p3} 元，请充值或等待在途任务结算": "Insufficient available team balance: balance is ¥{p1} with ¥{p2} reserved by in-flight tasks; this request requires ¥{p3}. Please top up or wait for pending tasks to settle.",
   "同名自定义风格已存在": "A custom style with this name already exists",
-  "自定义风格不存在": "Custom visual style not found"
+  "自定义风格不存在": "Custom visual style not found",
+  "覆盖重拆": "Replace existing"
 }
