@@ -29,6 +29,7 @@ from services.creation_agent.handler import configured_model
 from services.oss import make_upload_key, oss
 from services.voice_design_protocol import VOICE_PROTOCOLS, synthesize_voice
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
+from utils.image_protocol import is_cat_media_model
 from services.platform.call_errors import platform_error_text
 from utils.messages import localized_message as msg
 
@@ -175,11 +176,19 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
         path = Path(directory) / "sample.wav"
         path.write_bytes(sample.data)
         duration = await _validate_audio_file(path)
-        return await _bind_sample(payload, ctx, project, path, duration, draft)
+        return await _bind_sample(
+            payload,
+            ctx,
+            project,
+            path,
+            duration,
+            draft,
+            keep_local=is_cat_media_model(voice_config),
+        )
 
 
-async def _bind_sample(payload, ctx, project, path, duration, draft):
-    remote = oss.enabled
+async def _bind_sample(payload, ctx, project, path, duration, draft, *, keep_local: bool = False):
+    remote = oss.enabled and not keep_local
     destination = Path(settings.MEDIA_PATH) / "audio-references" / f"{uuid4().hex}.wav"
     key = make_upload_key(project.team_id, "voice-design.wav") if remote else f"/media/audio-references/{destination.name}"
     try:

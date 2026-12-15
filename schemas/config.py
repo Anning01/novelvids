@@ -235,6 +235,7 @@ class VideoGenerationModelOut(BaseModel):
     group_multiplier: Optional[float] = None
     group_description: Optional[str] = None
     is_default: bool = False
+    optimizer_skill: Optional[str] = Field(None, description="已匹配的模型专项提示词优化技能标识")
     capabilities: VideoGenerationCapabilitiesOut = Field(..., description="视频生成参数能力")
 
 

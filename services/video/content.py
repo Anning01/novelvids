@@ -10,6 +10,11 @@ from typing import Any
 # 匹配 @{Name} 和 @Name（兼容旧格式）。
 _ENTITY_RE = re.compile(r"@\{([^}]+)\}|@([\w\u4e00-\u9fff·]+)")
 _MEDIA_REFERENCE_RE = re.compile(r"^(?:图|图片|视频|音频)\d+$")
+_DURATION_TOKEN_RE = re.compile(r"^(?:镜头|视频)时长(?::(\d+(?:\.\d+)?)s?)?$")
+_TRAILING_TOTAL_DURATION_RE = re.compile(
+    r"\n+[ \t]*(?:总时长|Total duration)\s*[：:]\s*(?:@\{(?:镜头|视频)时长(?::[^{}\n]+)?\}|\d+(?:\.\d+)?(?:s|秒)?)[ \t]*\Z",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,10 @@ def process_subject_prompt(
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(2)
+        duration_match = _DURATION_TOKEN_RE.fullmatch(name)
+        if duration_match:
+            seconds = duration_match.group(1)
+            return f"{seconds}s" if seconds else ""
         if _MEDIA_REFERENCE_RE.fullmatch(name) or (name not in subject_map and re.match(r"^(?:图|图片|视频|音频)\d+", name)):
             return match.group(0)
         subject = subject_map.get(name)
@@ -72,7 +81,8 @@ def process_subject_prompt(
             return f"[图{index}]"
         return subject.get("description") or subject["name"]
 
-    return _ENTITY_RE.sub(replace, prompt), reference_images
+    cleaned_prompt = _TRAILING_TOTAL_DURATION_RE.sub("", prompt)
+    return _ENTITY_RE.sub(replace, cleaned_prompt), reference_images
 
 
 def prepare_video_content(

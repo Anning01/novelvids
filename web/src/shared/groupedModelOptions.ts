@@ -134,6 +134,9 @@ function isFreePricing(raw?: ModelPricing | Record<string, unknown> | null): boo
   if (p.type === 'voice_design' || p.type === 'remove_watermark' || p.type === 'remove_subtitles') {
     return typeof p.price_per_second === 'number' && p.price_per_second === 0
   }
+  if (p.type === 'audio_enhancement' || p.type === 'drama_dubbing') {
+    return typeof p.price_per_minute === 'number' && p.price_per_minute === 0
+  }
   return false
 }
 
@@ -286,7 +289,7 @@ export function formatDetailedModelPricing(
     }
   }
 
-  if (p.type === 'asr' && typeof p.price_per_minute === 'number') {
+  if ((p.type === 'asr' || p.type === 'audio_enhancement' || p.type === 'drama_dubbing') && typeof p.price_per_minute === 'number') {
     const v = p.price_per_minute * mult
     return {
       billingModeBadge: '按分钟',

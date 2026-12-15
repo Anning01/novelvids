@@ -131,8 +131,10 @@ async def clear_db():
     await StorySubject.all().delete()
     from models.studio_call import StudioCall
     from models.user_skill import UserSkill, TaskSkillPreference
+    from models.visual_style import CustomVisualStyle
     await TaskSkillPreference.all().delete()
     await UserSkill.all().delete()
+    await CustomVisualStyle.all().delete()
     from models.work_sync import WorkSyncObject, WorkSyncRequest
     await WorkSyncRequest.all().delete()
     await WorkSyncObject.all().delete()

@@ -7,10 +7,14 @@ import {
   Clapperboard,
   Download,
   Eraser,
+  FileText,
   Film,
+  Languages,
   Play,
   Sparkles,
+  SplitSquareHorizontal,
   Trash2,
+  Volume2,
   X,
 } from 'lucide-vue-next'
 import { api, mediaUrl, statusLabel } from '@/api'
@@ -20,7 +24,10 @@ import ProjectCover from '@/components/ProjectCover.vue'
 import { money } from '@/features/billing/recordDisplay'
 import {
   erasureKindLabel,
+  erasureTaskStatusLabel,
+  isDubbingTaskActive,
   isErasureTaskActive,
+  isErasureTaskDraft,
   resolveErasureAspectMeta,
   resolveProjectAspectMeta,
   resolveProjectCoverSources,
@@ -36,7 +43,7 @@ import { fallbackImage } from '@/shared/mediaFallback'
 import { notice } from '@/shared/notice'
 import { projectDate, projectSourceLabel } from '@/shared/projectOverview'
 import { projectEntryRoute, projectSource } from '@/shared/shortDramaProject'
-import { TaskStatusEnum, type ErasureTaskItem, type ProjectOverviewItem } from '@/types'
+import { TaskStatusEnum, type DubbingTaskItem, type ErasureTaskItem, type ProjectOverviewItem } from '@/types'
 
 const props = withDefaults(defineProps<{
   entries: UnifiedWorkItem[]
@@ -62,6 +69,7 @@ const emit = defineEmits<{
   cancelDownload: [projectId: number]
   remove: [project: ProjectOverviewItem]
   erasureRemoved: [taskId: string]
+  dubbingRemoved: [taskId: string]
   changeSort: [value: string]
 }>()
 
@@ -69,7 +77,10 @@ const failedThumbs = ref<Set<string>>(new Set())
 const portraitLoadedThumbs = ref<Set<string>>(new Set())
 const downloadingErasureIds = ref<Set<string>>(new Set())
 const deletingErasureIds = ref<Set<string>>(new Set())
+const downloadingDubbingKeys = ref<Set<string>>(new Set())
+const deletingDubbingIds = ref<Set<string>>(new Set())
 const previewTask = ref<ErasureTaskItem | null>(null)
+const previewDubbingTask = ref<DubbingTaskItem | null>(null)
 const previewMode = ref<'result' | 'source'>('result')
 
 function isProjectPortraitThumb(key: string, project: ProjectOverviewItem): boolean {
@@ -140,8 +151,64 @@ function formatProjectCost(projectId: number): { text: string; pending: boolean 
 }
 
 function openErasurePreview(task: ErasureTaskItem) {
+  previewDubbingTask.value = null
   previewTask.value = task
   previewMode.value = task.result_url ? 'result' : 'source'
+}
+
+function openDubbingPreview(task: DubbingTaskItem) {
+  previewTask.value = null
+  previewDubbingTask.value = task
+  previewMode.value = task.result_video_url ? 'result' : 'source'
+}
+
+function dubbingDisplayTitle(task: DubbingTaskItem): string {
+  if (task.novel_name) {
+    const ep = task.episode_number ? tr('第 {p0} 集', { p0: task.episode_number }) : ''
+    const sub = task.episode_title || task.source_filename
+    return [task.novel_name, ep, sub].filter(Boolean).join(' · ')
+  }
+  return task.source_filename
+}
+
+async function downloadDubbing(task: DubbingTaskItem, artifact: 'video' | 'subtitle') {
+  const key = `${task.id}:${artifact}`
+  if (downloadingDubbingKeys.value.has(key)) return
+  downloadingDubbingKeys.value = new Set([...downloadingDubbingKeys.value, key])
+  try {
+    const stem = task.source_filename.replace(/\.[^.]+$/, '') || 'episode'
+    const filename = artifact === 'video'
+      ? `${stem}-${task.target_language}.mp4`
+      : `${stem}.${task.target_language}.srt`
+    await api.downloadDubbingArtifact(task.id, artifact, filename)
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('下载文件失败'))
+  } finally {
+    downloadingDubbingKeys.value = new Set([...downloadingDubbingKeys.value].filter(item => item !== key))
+  }
+}
+
+async function deleteDubbing(task: DubbingTaskItem) {
+  if (deletingDubbingIds.value.has(task.id) || isDubbingTaskActive(task) || !props.editable) return
+  if (!await appConfirm({
+    title: tr('删除该出海译制记录？'),
+    message: tr('将移除「{p0}」的 {p1} 译制记录及生成产物。', {
+      p0: task.source_filename,
+      p1: task.target_language_label,
+    }),
+    confirmLabel: tr('确认删除'),
+    tone: 'danger',
+  })) return
+  deletingDubbingIds.value = new Set([...deletingDubbingIds.value, task.id])
+  try {
+    await api.deleteDubbingTask(task.id)
+    emit('dubbingRemoved', task.id)
+    notice.success(tr('译制记录已删除'))
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('删除失败'))
+  } finally {
+    deletingDubbingIds.value = new Set([...deletingDubbingIds.value].filter(id => id !== task.id))
+  }
 }
 
 async function downloadErasure(task: ErasureTaskItem) {
@@ -149,7 +216,10 @@ async function downloadErasure(task: ErasureTaskItem) {
   downloadingErasureIds.value = new Set([...downloadingErasureIds.value, task.id])
   try {
     const stem = task.source_filename.replace(/\.[^.]+$/, '') || 'video'
-    const suffix = task.kind === 'remove_watermark' ? 'no-watermark' : 'no-subtitles'
+    let suffix = 'no-subtitles'
+    if (task.kind === 'remove_watermark') suffix = 'no-watermark'
+    else if (task.kind === 'enhance_video') suffix = `enhanced-${String(task.params?.resolution || '1080p').toLowerCase()}`
+    else if (task.kind === 'enhance_audio') suffix = 'audio-enhanced'
     await api.downloadErasureVideo(task.id, `${stem}-${suffix}.mp4`)
   } catch (error) {
     notice.error(error instanceof Error ? error.message : tr('下载失败'))
@@ -371,7 +441,7 @@ async function deleteErasure(task: ErasureTaskItem) {
 
             <!-- Erasure Task Row (Watermark / Subtitle Removal) -->
             <tr
-              v-else
+              v-else-if="entry.kind === 'erasure'"
               class="projects-table__row"
               data-test="projects-table-row"
             >
@@ -389,7 +459,9 @@ async function deleteErasure(task: ErasureTaskItem) {
                     />
                     <span v-else class="work-cell__icon is-erasure" aria-hidden="true">
                       <Eraser v-if="entry.task.kind === 'remove_watermark'" :size="15" />
-                      <Captions v-else :size="15" />
+                      <Captions v-else-if="entry.task.kind === 'remove_subtitles'" :size="15" />
+                      <Sparkles v-else-if="entry.task.kind === 'enhance_video'" :size="15" />
+                      <Volume2 v-else :size="15" />
                     </span>
                   </div>
                   <div class="work-cell__copy">
@@ -397,7 +469,7 @@ async function deleteErasure(task: ErasureTaskItem) {
                       <strong class="work-cell__title" :title="entry.task.source_filename">{{ entry.task.source_filename }}</strong>
                     </div>
                     <span class="work-cell__sub">
-                      {{ describeErasureParamsSummary(entry.task.params, tr) }}
+                      {{ describeErasureParamsSummary(entry.task.params, tr, entry.task.kind) }}
                     </span>
                   </div>
                 </div>
@@ -406,14 +478,16 @@ async function deleteErasure(task: ErasureTaskItem) {
               <td class="col-source">
                 <AppBadge size="sm" tone="neutral">
                   <Eraser v-if="entry.task.kind === 'remove_watermark'" :size="11" aria-hidden="true" />
-                  <Captions v-else :size="11" aria-hidden="true" />
+                  <Captions v-else-if="entry.task.kind === 'remove_subtitles'" :size="11" aria-hidden="true" />
+                  <Sparkles v-else-if="entry.task.kind === 'enhance_video'" :size="11" aria-hidden="true" />
+                  <Volume2 v-else :size="11" aria-hidden="true" />
                   {{ erasureKindLabel(entry.task.kind) }}
                 </AppBadge>
               </td>
 
               <td class="col-state">
-                <AppBadge size="sm" :tone="erasureStatusTone(entry.task.status)">
-                  {{ statusLabel(entry.task.status) }}
+                <AppBadge size="sm" :tone="isErasureTaskDraft(entry.task) ? 'neutral' : erasureStatusTone(entry.task.status)">
+                  {{ erasureTaskStatusLabel(entry.task, statusLabel) }}
                 </AppBadge>
               </td>
 
@@ -426,6 +500,7 @@ async function deleteErasure(task: ErasureTaskItem) {
                     <i :style="{ width: `${entry.task.progress}%` }" />
                   </span>
                   <small v-if="entry.task.error_message" class="progress-cell__sub is-danger">{{ entry.task.error_message }}</small>
+                  <small v-else-if="isErasureTaskDraft(entry.task)" class="progress-cell__sub">{{ tr('草稿待确认提示词，尚未扣费') }}</small>
                   <small v-else class="progress-cell__sub">{{ entry.task.result_url ? tr('成片已生成，支持原片对比') : tr('视频智能消除') }}</small>
                 </div>
               </td>
@@ -444,6 +519,13 @@ async function deleteErasure(task: ErasureTaskItem) {
 
               <td class="col-actions">
                 <div class="row-actions">
+                  <RouterLink
+                    :to="`/video-edit/${entry.task.id}`"
+                    class="row-detail-link"
+                    :title="tr('前后效果对比详情')"
+                  >
+                    <SplitSquareHorizontal :size="13" aria-hidden="true" />{{ tr('对比') }}
+                  </RouterLink>
                   <AppButton
                     variant="ghost"
                     size="sm"
@@ -475,6 +557,138 @@ async function deleteErasure(task: ErasureTaskItem) {
                     :aria-label="tr('删除任务')"
                     :title="tr('删除任务')"
                     @click="deleteErasure(entry.task)"
+                  >
+                    <Trash2 :size="14" aria-hidden="true" />
+                  </AppButton>
+                </div>
+              </td>
+            </tr>
+
+            <!-- Drama Dubbing Task Row (短剧出海) -->
+            <tr
+              v-else
+              class="projects-table__row"
+              data-test="projects-table-row"
+            >
+              <td class="col-work">
+                <div class="work-cell is-clickable" @click="openDubbingPreview(entry.task)">
+                  <div class="work-cell__thumb" :class="{ 'is-portrait': resolveErasureAspectMeta(entry.task).orientation === 'portrait' }">
+                    <img
+                      v-if="(entry.task.poster_thumbnail_url || entry.task.poster_url) && !failedThumbs.has(entry.key)"
+                      :src="mediaUrl((entry.task.poster_thumbnail_url || entry.task.poster_url)!)"
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      @load="onThumbLoad($event, entry.key)"
+                      @error="onThumbError($event, entry.key, entry.task.poster_url || null)"
+                    />
+                    <span v-else class="work-cell__icon is-erasure" aria-hidden="true">
+                      <Languages :size="15" />
+                    </span>
+                  </div>
+                  <div class="work-cell__copy">
+                    <div class="work-cell__title-line">
+                      <strong class="work-cell__title" :title="dubbingDisplayTitle(entry.task)">
+                        {{ dubbingDisplayTitle(entry.task) }}
+                      </strong>
+                    </div>
+                    <span class="work-cell__sub">
+                      {{ entry.task.target_language_label }} · {{ entry.task.mode === 'custom_subtitle' ? tr('外部 SRT 字幕配音') : tr('AI 自动翻译与声纹克隆') }}
+                    </span>
+                  </div>
+                </div>
+              </td>
+
+              <td class="col-source">
+                <AppBadge size="sm" tone="accent">
+                  <Languages :size="11" aria-hidden="true" />
+                  {{ tr('短剧出海') }}
+                </AppBadge>
+              </td>
+
+              <td class="col-state">
+                <AppBadge size="sm" :tone="isErasureTaskDraft(entry.task) ? 'neutral' : erasureStatusTone(entry.task.status)">
+                  {{ erasureTaskStatusLabel(entry.task, statusLabel) }}
+                </AppBadge>
+              </td>
+
+              <td class="col-progress">
+                <div class="progress-cell">
+                  <span class="progress-cell__head">
+                    {{ isDubbingTaskActive(entry.task) ? `${tr('处理进度')} ${entry.task.progress}%` : `${entry.task.source_duration_seconds.toFixed(1)}s · ${entry.task.source_width}×${entry.task.source_height}` }}
+                  </span>
+                  <span v-if="isDubbingTaskActive(entry.task)" class="progress-cell__bar" aria-hidden="true">
+                    <i :style="{ width: `${entry.task.progress}%` }" />
+                  </span>
+                  <small v-if="entry.task.error_message" class="progress-cell__sub is-danger">{{ entry.task.error_message }}</small>
+                  <small v-else class="progress-cell__sub">{{ entry.task.result_video_url ? tr('译制成片已就绪，支持原片对比与字幕下载') : tr('多语种声纹翻配') }}</small>
+                </div>
+              </td>
+
+              <td v-if="showBilling" class="col-cost">
+                <span class="cost-cell">
+                  {{ money(Number(entry.task.actual_cost ?? entry.task.estimated_cost ?? 0)) }}
+                </span>
+              </td>
+
+              <td class="col-updated">
+                <time class="date-cell" :datetime="entry.task.updated_at" :title="entry.task.updated_at">
+                  {{ projectDate(entry.task.updated_at) }}
+                </time>
+              </td>
+
+              <td class="col-actions">
+                <div class="row-actions">
+                  <RouterLink
+                    :to="`/drama-translation/${entry.task.id}`"
+                    class="row-detail-link"
+                    :title="tr('短剧出海译制前后对比详情')"
+                  >
+                    <SplitSquareHorizontal :size="13" aria-hidden="true" />{{ tr('对比') }}
+                  </RouterLink>
+                  <AppButton
+                    variant="ghost"
+                    size="sm"
+                    :aria-label="tr('预览视频')"
+                    @click="openDubbingPreview(entry.task)"
+                  >
+                    <Play :size="13" aria-hidden="true" />{{ tr('预览') }}
+                  </AppButton>
+                  <AppButton
+                    v-if="entry.task.result_subtitle_url"
+                    variant="ghost"
+                    size="sm"
+                    icon-only
+                    :loading="downloadingDubbingKeys.has(`${entry.task.id}:subtitle`)"
+                    :aria-label="tr('下载译文字幕 (.srt)')"
+                    :title="tr('下载译文字幕 (.srt)')"
+                    @click="downloadDubbing(entry.task, 'subtitle')"
+                  >
+                    <FileText :size="14" aria-hidden="true" />
+                  </AppButton>
+                  <AppButton
+                    v-if="entry.task.result_video_url"
+                    variant="ghost"
+                    size="sm"
+                    icon-only
+                    :loading="downloadingDubbingKeys.has(`${entry.task.id}:video`)"
+                    :aria-label="tr('下载')"
+                    :title="tr('下载')"
+                    @click="downloadDubbing(entry.task, 'video')"
+                  >
+                    <Download :size="14" aria-hidden="true" />
+                  </AppButton>
+                  <AppButton
+                    v-if="editable"
+                    variant="ghost"
+                    size="sm"
+                    icon-only
+                    class="row-delete-btn"
+                    :disabled="isDubbingTaskActive(entry.task) || deletingDubbingIds.has(entry.task.id)"
+                    :loading="deletingDubbingIds.has(entry.task.id)"
+                    :aria-label="tr('删除译制记录')"
+                    :title="tr('删除译制记录')"
+                    @click="deleteDubbing(entry.task)"
                   >
                     <Trash2 :size="14" aria-hidden="true" />
                   </AppButton>
@@ -519,6 +733,41 @@ async function deleteErasure(task: ErasureTaskItem) {
               preload="metadata"
               :poster="mediaUrl((previewMode === 'source' ? previewTask.source_poster_url : previewTask.poster_url) || previewTask.poster_thumbnail_url || '') || undefined"
               :src="mediaUrl(previewMode === 'source' || !previewTask.result_url ? previewTask.source_url : previewTask.result_url)"
+            />
+          </div>
+        </div>
+      </div>
+      <div
+        v-if="previewDubbingTask"
+        class="table-erasure-modal"
+        role="dialog"
+        aria-modal="true"
+        :aria-label="dubbingDisplayTitle(previewDubbingTask)"
+        @click.self="previewDubbingTask = null"
+      >
+        <div class="table-erasure-modal__card">
+          <header class="table-erasure-modal__head">
+            <div class="table-erasure-modal__title">
+              <AppBadge size="sm" tone="accent">{{ previewDubbingTask.target_language_label }}</AppBadge>
+              <strong>{{ dubbingDisplayTitle(previewDubbingTask) }}</strong>
+            </div>
+            <div class="table-erasure-modal__head-right">
+              <div v-if="previewDubbingTask.result_video_url" class="table-erasure-modal__switch">
+                <button type="button" :class="{ 'is-active': previewMode === 'result' }" @click="previewMode = 'result'">{{ tr('译制后') }}</button>
+                <button type="button" :class="{ 'is-active': previewMode === 'source' }" @click="previewMode = 'source'">{{ tr('原片') }}</button>
+              </div>
+              <button type="button" class="table-erasure-modal__close" :aria-label="tr('关闭')" @click="previewDubbingTask = null">
+                <X :size="16" />
+              </button>
+            </div>
+          </header>
+          <div class="table-erasure-modal__stage">
+            <video
+              controls
+              autoplay
+              preload="metadata"
+              :poster="mediaUrl(previewDubbingTask.poster_url || previewDubbingTask.poster_thumbnail_url || '') || undefined"
+              :src="mediaUrl(previewMode === 'source' || !previewDubbingTask.result_video_url ? previewDubbingTask.source_url : previewDubbingTask.result_video_url)"
             />
           </div>
         </div>
@@ -853,6 +1102,27 @@ async function deleteErasure(task: ErasureTaskItem) {
   align-items: center;
   justify-content: flex-end;
   gap: 5px;
+}
+
+.row-detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 7px;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
+  font-size: 12px;
+  font-weight: 620;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.row-detail-link:hover {
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
+  background: var(--app-accent-soft);
 }
 
 .row-action-link {

@@ -3,7 +3,7 @@ import AppButton from './AppButton.vue'
 import { defineComponent } from 'vue'
 import { describe, expect, it } from 'vitest'
 import SceneVideoParameterPicker from './SceneVideoParameterPicker.vue'
-import type { VideoGenerationModel } from '@/types'
+import type { SeedAudioModelOption, VideoGenerationModel } from '@/types'
 import MediaGenerationModelSelector from '@/features/workbench/components/MediaGenerationModelSelector.vue'
 
 const model = {
@@ -13,64 +13,118 @@ const model = {
   model_type: 'seedance_2_5',
   concurrency: 2,
   capabilities: {
-    resolutions: ['480p', '720p'], aspect_ratios: ['16:9', '9:16', '1:1', 'adaptive'],
+    resolutions: ['480p', '720p', '1080p'],
+    aspect_ratios: ['16:9', '9:16', '1:1', 'adaptive'],
     aspect_ratios_by_mode: { reference: ['16:9', '9:16', '1:1', 'adaptive'], keyframes: ['adaptive'] },
-    output_formats: ['mp4', 'mov'], generation_modes: ['reference', 'keyframes'], duration_min: 4, duration_max: 30,
-    supports_auto_duration: true, supports_audio: true, supports_return_last_frame: true,
-    max_reference_images: 30, max_reference_videos: 10, max_reference_audios: 10,
-    reference_video_duration_max: 30, reference_video_total_duration_max: 30,
-    reference_audio_duration_max: 30, reference_audio_total_duration_max: 30,
-    reference_image_formats: ['jpg', 'png'], reference_video_formats: ['mp4', 'mov'],
-    reference_video_codecs: ['h264', 'hevc'], reference_video_audio_codecs: ['aac', 'mp3'],
-    reference_video_resolutions: ['480p', '720p', '1080p', '4k'], reference_image_max_size_mb: 30,
-    reference_video_max_size_mb: 200, reference_media_duration_min: 2, reference_media_ratio_min: 0.4,
-    reference_media_ratio_max: 2.5, reference_media_side_min: 300, reference_media_side_max: 6000,
-    reference_video_pixels_min: 409600, reference_video_pixels_max: 8295044,
-    reference_video_fps_min: 24, reference_video_fps_max: 60,
-    default_resolution: '720p', default_aspect_ratio: 'adaptive', default_output_format: 'mp4',
+    output_formats: ['mp4', 'mov'],
+    generation_modes: ['reference', 'keyframes'],
+    duration_min: 4,
+    duration_max: 30,
+    supports_auto_duration: true,
+    supports_audio: true,
+    supports_return_last_frame: true,
+    max_reference_images: 30,
+    max_reference_videos: 10,
+    max_reference_audios: 10,
+    reference_video_duration_max: 30,
+    reference_video_total_duration_max: 30,
+    reference_audio_duration_max: 30,
+    reference_audio_total_duration_max: 30,
+    reference_image_formats: ['jpg', 'png'],
+    reference_video_formats: ['mp4', 'mov'],
+    reference_video_codecs: ['h264', 'hevc'],
+    reference_video_audio_codecs: ['aac', 'mp3'],
+    reference_video_resolutions: ['480p', '720p', '1080p', '4k'],
+    reference_image_max_size_mb: 30,
+    reference_video_max_size_mb: 200,
+    reference_media_duration_min: 2,
+    reference_media_ratio_min: 0.4,
+    reference_media_ratio_max: 2.5,
+    reference_media_side_min: 300,
+    reference_media_side_max: 6000,
+    reference_video_pixels_min: 409600,
+    reference_video_pixels_max: 8295044,
+    reference_video_fps_min: 24,
+    reference_video_fps_max: 60,
+    default_resolution: '720p',
+    default_aspect_ratio: 'adaptive',
+    default_output_format: 'mp4',
     default_generate_audio: true,
   },
 } satisfies VideoGenerationModel
 
+const audioModels: SeedAudioModelOption[] = [{
+  id: 25,
+  name: 'SeedAudio-1.5 音频增强',
+  model: 'doubao-seed-audio-1-5-261128',
+  price_per_minute: 4.8,
+  price_per_second: 0.08,
+  discount: 1,
+  currency: 'CNY',
+}]
+
 describe('SceneVideoParameterPicker', () => {
-  it('offers only the supported Muse durations and emits the selected seconds', async () => {
+  it('offers discrete duration pill choices when duration_choices is set', async () => {
     const wrapper = mount(SceneVideoParameterPicker, {
-      props: { model: { ...model, capabilities: { ...model.capabilities, duration_min: 5,
-        duration_max: 10, duration_choices: [5, 6, 8, 10] } },
-        mode: 'reference', duration: 7, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false },
+      props: {
+        model: {
+          ...model,
+          capabilities: { ...model.capabilities, duration_min: 5, duration_max: 10, duration_choices: [5, 6, 8, 10] },
+        },
+        mode: 'reference',
+        duration: 7,
+        aspectRatio: '16:9',
+        resolution: '720p',
+        returnLastFrame: false,
+      },
       global: { components: { AppButton }, stubs: { Teleport: true } },
     })
-    expect(wrapper.findAll('select')).toHaveLength(0)
     await wrapper.get('button').trigger('click')
-    const durationTrigger = wrapper.get('[aria-label="视频时长"][aria-haspopup="listbox"]')
-    await durationTrigger.trigger('click')
-    const options = wrapper.findAll('[role="option"]')
-    expect(options.map(option => option.text().trim())).toEqual(['5 秒', '6 秒', '8 秒', '10 秒'])
-    await options[2]!.trigger('click')
+    const durationGroup = wrapper.get('[role="radiogroup"][aria-label="视频时长"]')
+    const pills = durationGroup.findAll('[role="radio"]')
+    expect(pills.map(p => p.text().trim())).toEqual(['5 秒', '6 秒', '8 秒', '10 秒'])
+    await pills[2]!.trigger('click')
     expect(wrapper.emitted('update:duration')).toEqual([[8]])
     wrapper.unmount()
   })
 
-  it('can select an enhancement target from a nested teleported menu without closing the parameter panel', async () => {
+  it('selects video enhancement tiers directly via segmented pills without closing the parameter panel', async () => {
     const host = document.createElement('div')
     document.body.append(host)
-    const wrapper = mount(SceneVideoParameterPicker, { attachTo: host, props: { model,
-      mode: 'reference', duration: 8, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false,
-      autoEnhancement: { model_config_id: 8, resolution: '1080p' },
-      enhancementModels: [{ id: 8, name: 'HD', resolutions: [{ value: '1080p', short_side: 1080 }, { value: '2k', short_side: 1440 }] }] },
-      global: { components: { AppButton } } })
-    await wrapper.get('button').trigger('click'); await flushPromises()
-    document.querySelector<HTMLButtonElement>('[aria-label="自动高清化目标"][aria-haspopup="listbox"]')!.click()
+    const wrapper = mount(SceneVideoParameterPicker, {
+      attachTo: host,
+      props: {
+        model,
+        mode: 'reference',
+        duration: 8,
+        aspectRatio: '16:9',
+        resolution: '720p',
+        returnLastFrame: false,
+        autoEnhancement: { model_config_id: 8, resolution: '1080p' },
+        enhancementModels: [{
+          id: 8,
+          name: 'HD',
+          resolutions: [
+            { value: '1080p', short_side: 1080 },
+            { value: '2k', short_side: 1440 },
+            { value: '4k', short_side: 2160 },
+          ],
+        }],
+      },
+      global: { components: { AppButton } },
+    })
+    await wrapper.get('button').trigger('click')
     await flushPromises()
-    const menu = document.querySelector<HTMLElement>('.video-parameter-child-menu')!
-    expect(menu.style.zIndex).toBe('1500')
-    const option = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.includes('2K'))!
-    option.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })); option.click(); await flushPromises()
+    const tier2k = document.querySelector<HTMLButtonElement>('[data-enhance-tier="2k"]')!
+    tier2k.click()
+    await flushPromises()
     expect(document.querySelector('[role="dialog"][aria-label="视频生成参数"]')).not.toBeNull()
     expect(wrapper.emitted('update:autoEnhancement')).toEqual([[{ model_config_id: 8, resolution: '2k' }]])
-    wrapper.unmount(); host.remove()
+    wrapper.unmount()
+    host.remove()
   })
-  it('renders model capabilities and emits parameter changes', async () => {
+
+  it('renders expanded aspect ratios, video format, audio enhancement, and emits all parameter updates', async () => {
     const wrapper = mount(SceneVideoParameterPicker, {
       props: {
         model,
@@ -78,37 +132,53 @@ describe('SceneVideoParameterPicker', () => {
         duration: 6,
         aspectRatio: '16:9',
         resolution: '720p',
+        outputFormat: 'mp4',
         returnLastFrame: false,
+        audioEnhancementModels: audioModels,
       },
       global: { stubs: { Teleport: true } },
     })
 
     expect(wrapper.text()).toContain('6秒 · 16:9 · 720p')
     await wrapper.get('[aria-label="设置视频时长、比例、分辨率和尾帧衔接"]').trigger('click')
-    expect(wrapper.text()).toContain('当前 6 秒')
-    expect(wrapper.text()).toContain('最短 4 秒')
-    expect(wrapper.text()).toContain('最长 30 秒')
+    expect(wrapper.text()).toContain('视频时长')
+    expect(wrapper.text()).toContain('视频清晰度')
     expect(wrapper.text()).toContain('画面比例')
-    expect(wrapper.text()).toContain('480p')
     expect(wrapper.text()).toContain('返回尾帧')
+    expect(wrapper.text()).toContain('音频增强')
+    expect(wrapper.text()).toContain('视频格式')
+
+    // All standard aspect ratios are rendered; unsupported ones (e.g. 21:9 on this fixture) are disabled
+    const ratioButtons = wrapper.findAll('.ratio-grid button')
+    expect(ratioButtons.map(b => b.text())).toEqual(['16:9', '4:3', '1:1', '3:4', '9:16', '21:9', 'AUTO自适应'])
+    const ratio219 = ratioButtons.find(b => b.text() === '21:9')!
+    expect(ratio219.attributes('disabled')).toBeDefined()
+
     const lightPanelStyle = wrapper.get('[role="dialog"][aria-label="视频生成参数"]').attributes('style')
     expect(lightPanelStyle).toContain('--app-surface-raised: #fff')
     expect(lightPanelStyle).toContain('color-scheme: light')
 
     await wrapper.get('input[type="range"]').setValue('12')
-    const ratioButton = wrapper.findAll('button').find(button => button.text() === '9:16')
-    const resolutionButton = wrapper.findAll('button').find(button => button.text() === '480p')
-    await ratioButton?.trigger('click')
-    await resolutionButton?.trigger('click')
+    await ratioButtons.find(b => b.text() === '9:16')!.trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '480p')!.trigger('click')
     await wrapper.get('[role="switch"]').trigger('click')
+    await wrapper.get('[data-audio-enhance="on"]').trigger('click')
+    await wrapper.get('[data-output-format="mov"]').trigger('click')
 
     expect(wrapper.emitted('update:duration')).toEqual([[12]])
     expect(wrapper.emitted('update:aspectRatio')).toEqual([['9:16']])
     expect(wrapper.emitted('update:resolution')).toEqual([['480p']])
     expect(wrapper.emitted('update:returnLastFrame')).toEqual([[true]])
+    expect(wrapper.emitted('update:autoAudioEnhancement')).toEqual([[{
+      enabled: true,
+      model_config_id: 25,
+      output_format: 'wav',
+      sample_rate: 44100,
+    }]])
+    expect(wrapper.emitted('update:outputFormat')).toEqual([['mov']])
   })
 
-  it('uses mode-specific ratios from the selected model', async () => {
+  it('disables standard ratios when keyframes mode only supports adaptive', async () => {
     const wrapper = mount(SceneVideoParameterPicker, {
       props: {
         model,
@@ -123,11 +193,11 @@ describe('SceneVideoParameterPicker', () => {
 
     expect(wrapper.text()).toContain('30秒 · 自适应 · 720p')
     await wrapper.get('[aria-label="设置视频时长、比例、分辨率和尾帧衔接"]').trigger('click')
-    expect(wrapper.findAll('.ratio-grid button')).toHaveLength(1)
-    expect(wrapper.get('.ratio-grid button').text()).toBe('AUTO自适应')
+    const enabledRatios = wrapper.findAll('.ratio-grid button').filter(b => b.attributes('disabled') === undefined)
+    expect(enabledRatios.map(b => b.text())).toEqual(['AUTO自适应'])
   })
 
-  it('updates the compact trigger icon when the aspect ratio changes', async () => {
+  it('updates the compact trigger icon and summary format badge when changed', async () => {
     const wrapper = mount(SceneVideoParameterPicker, {
       props: {
         model,
@@ -135,11 +205,13 @@ describe('SceneVideoParameterPicker', () => {
         duration: 6,
         aspectRatio: '16:9',
         resolution: '720p',
+        outputFormat: 'mov',
         returnLastFrame: false,
       },
       global: { stubs: { Teleport: true } },
     })
 
+    expect(wrapper.text()).toContain('6秒 · 16:9 · 720p · mov')
     expect(wrapper.get('.summary-icon').attributes('style')).toContain('width: 21px')
     await wrapper.setProps({ aspectRatio: '9:16' })
     expect(wrapper.get('.summary-icon').attributes('style')).toContain('width: 12px')
@@ -185,7 +257,7 @@ describe('SceneVideoParameterPicker', () => {
     wrapper.unmount()
   })
 
-  it('carries the workflow surface theme into the teleported parameter panel', async () => {
+  it('carries the workflow surface dark theme into the teleported parameter panel', async () => {
     const surface = document.createElement('div')
     surface.className = 'viral-workbench-surface-theme'
     surface.style.setProperty('--vf-bg-elevated', '#211e1b')
@@ -224,7 +296,8 @@ it('dismisses on a press in the surrounding editor even when it stops pointer ev
   document.body.append(editor)
   editor.addEventListener('pointerdown', event => event.stopPropagation())
   const wrapper = mount(SceneVideoParameterPicker, {
-    attachTo: editor, props: { model, mode: 'reference', duration: 6, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false },
+    attachTo: editor,
+    props: { model, mode: 'reference', duration: 6, aspectRatio: '16:9', resolution: '720p', returnLastFrame: false },
   })
   try {
     const trigger = wrapper.get('button')

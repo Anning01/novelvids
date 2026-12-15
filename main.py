@@ -115,9 +115,16 @@ async def _initialize_database_schema() -> None:
     await ensure_story_memory_schema()
     from services.schema_compat import ensure_video_erasure_schema
     await ensure_video_erasure_schema()
-    from services.schema_compat import ensure_recharge_order_schema, ensure_user_email_schema
+    from services.schema_compat import (
+        ensure_recharge_order_schema,
+        ensure_user_email_schema,
+        ensure_custom_visual_style_schema,
+        ensure_drama_dubbing_schema,
+    )
     await ensure_recharge_order_schema()
     await ensure_user_email_schema()
+    await ensure_custom_visual_style_schema()
+    await ensure_drama_dubbing_schema()
 
 
 @asynccontextmanager
@@ -290,6 +297,10 @@ from services.video_erasure.handler import VideoErasureHandler
 _erasure_handler = VideoErasureHandler()
 ai_task_executor.register(AiTaskTypeEnum.watermark_removal, _erasure_handler)
 ai_task_executor.register(AiTaskTypeEnum.subtitle_removal, _erasure_handler)
+from services.seed_audio.audio_enhancement import AudioEnhancementTaskHandler
+from services.seed_audio.dubbing import DramaDubbingTaskHandler
+ai_task_executor.register(AiTaskTypeEnum.audio_enhancement, AudioEnhancementTaskHandler())
+ai_task_executor.register(AiTaskTypeEnum.drama_dubbing, DramaDubbingTaskHandler())
 
 
 # 为媒体（图像、视频、音频）安装静态文件

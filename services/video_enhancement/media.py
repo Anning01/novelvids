@@ -68,8 +68,8 @@ class ExportMedia(ResourceStorage):
             return path
         return super().local_path(ref)
 
-    def ref(self, export, name: str) -> str:
-        prefix = f'uploads/{export.team_id or 0}/exports' if oss.enabled else '/media/exports'
+    def ref(self, export, name: str, *, keep_local: bool = False) -> str:
+        prefix = f'uploads/{export.team_id or 0}/exports' if (oss.enabled and not keep_local) else '/media/exports'
         return f'{prefix}/{export.id}/{name}.mp4'
 
     async def store(self, ref: str, path: Path) -> None:
@@ -118,7 +118,9 @@ class ExportMedia(ResourceStorage):
                 await asyncio.to_thread(video_merger.merge_paths, paths, str(output))
             probe = await asyncio.to_thread(inspect_media, output)
             sha = await asyncio.to_thread(file_digest, output)
-            ref = self.ref(export, 'source')
+            manifest = list(getattr(export, 'manifest', None) or [])
+            keep_local = bool(manifest) and all(str(item.get('ref') or '').startswith('/media/') for item in manifest)
+            ref = self.ref(export, 'source', keep_local=keep_local)
             await self.store(ref, output)
             return {'ref': ref, 'sha256': sha, 'probe': probe.model_dump(mode='json')}
 
@@ -134,7 +136,8 @@ class ExportMedia(ResourceStorage):
         return value
 
     async def save_enhanced(self, export, http) -> dict:
-        url = (export.provider_result.get('result') or {}).get('video_url')
+        res = export.provider_result.get('result') or {}
+        url = res.get('video_url') or res.get('url')
         parsed = urlsplit(url or '')
         if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError(localized_message('供应商未返回有效的增强视频地址'))
@@ -174,7 +177,8 @@ class ExportMedia(ResourceStorage):
                 actual = await asyncio.to_thread(inspect_media, final)
                 if actual.audio_streams != source.audio_streams or abs(float(actual.duration - source.duration)) > tolerance:
                     raise ValueError(localized_message('增强视频的声音或时序与原片不符'))
-            ref = self.ref(export, resolution)
+            keep_local = str(getattr(export, 'source_media_ref', '') or '').startswith('/media/')
+            ref = self.ref(export, resolution, keep_local=keep_local)
             await self.store(ref, final)
             return {'ref': ref, 'sha256': await asyncio.to_thread(file_digest, final), 'probe': actual.model_dump(mode='json')}
 

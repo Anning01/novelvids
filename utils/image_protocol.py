@@ -19,6 +19,7 @@ class ImageApiProtocol(StrEnum):
     volcengine_openspeech = "volcengine_openspeech"
     mimo_voice_design = "mimo_voice_design"
     wenew_erasure = "wenew_erasure"
+    volcengine_seed_audio = "volcengine_seed_audio"
 
 
 def cat_api_root(base_url: str) -> str:

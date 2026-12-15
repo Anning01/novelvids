@@ -1,16 +1,24 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Captions, Coins, Download, Eraser, Play, Trash2 } from 'lucide-vue-next'
+import { Captions, Coins, Download, Eraser, Play, Sparkles, SplitSquareHorizontal, Trash2, Volume2 } from 'lucide-vue-next'
 import AppBadge from '@/components/AppBadge.vue'
 import AppButton from '@/components/AppButton.vue'
 import { api, mediaUrl, statusLabel } from '@/api'
 import { money } from '@/features/billing/recordDisplay'
-import { resolveErasureAspectMeta, resolveStageImageFitMode } from '@/features/projects/projectDisplay'
+import {
+  erasureKindLabel,
+  erasureTaskStatusLabel,
+  isErasureTaskActive,
+  isErasureTaskDraft,
+  resolveErasureAspectMeta,
+  resolveStageImageFitMode,
+} from '@/features/projects/projectDisplay'
 import { tr } from '@/i18n'
 import { appConfirm } from '@/shared/confirmDialog'
 import { fallbackImage } from '@/shared/mediaFallback'
 import { notice } from '@/shared/notice'
 import { projectDate } from '@/shared/projectOverview'
+import { canonicalMediaIdentity, useStableMediaUrl } from '@/shared/stableMediaUrl'
 import type { ErasureKind, ErasureTaskItem } from '@/types'
 import { TaskStatusEnum } from '@/types'
 import { describeErasureParamsSummary } from './erasureRegions'
@@ -32,12 +40,12 @@ const posterFailed = ref(false)
 const deleting = ref(false)
 const downloading = ref(false)
 
-function isActiveStatus(status: number): boolean {
-  return status === TaskStatusEnum.PENDING || status === TaskStatusEnum.PROCESSING || status === TaskStatusEnum.QUEUED
+function isActiveTask(task: Pick<ErasureTaskItem, 'status' | 'stage'>): boolean {
+  return isErasureTaskActive(task)
 }
 
 function kindLabel(kind: ErasureKind): string {
-  return kind === 'remove_watermark' ? tr('AI去水印') : tr('AI去字幕')
+  return erasureKindLabel(kind)
 }
 
 function publicModelLabel(raw: string | null | undefined, kind: ErasureKind): string {
@@ -49,11 +57,15 @@ function publicModelLabel(raw: string | null | undefined, kind: ErasureKind): st
   return cleaned
 }
 
-function stageLabel(stage: string): string {
+function stageLabel(stage: string, kind: ErasureKind): string {
   const map: Record<string, string> = {
     queued: tr('排队中'),
     uploading: tr('正在上传至处理节点'),
-    processing: tr('AI 正在自动检测并消除'),
+    processing: kind === 'enhance_video'
+      ? tr('AI 正在超分修复画质')
+      : kind === 'enhance_audio'
+        ? tr('AI 正在增强并混音音轨')
+        : tr('AI 正在自动检测并消除'),
     saving: tr('正在保存成片'),
     completed: tr('处理完成'),
     failed: tr('处理失败'),
@@ -61,10 +73,11 @@ function stageLabel(stage: string): string {
   return map[stage] || stage
 }
 
-function badgeTone(status: number): 'accent' | 'success' | 'danger' | 'neutral' {
-  if (status === TaskStatusEnum.COMPLETED) return 'success'
-  if (status === TaskStatusEnum.FAILED) return 'danger'
-  if (isActiveStatus(status)) return 'accent'
+function badgeTone(task: Pick<ErasureTaskItem, 'status' | 'stage'>): 'accent' | 'success' | 'danger' | 'neutral' {
+  if (isErasureTaskDraft(task)) return 'neutral'
+  if (task.status === TaskStatusEnum.COMPLETED) return 'success'
+  if (task.status === TaskStatusEnum.FAILED) return 'danger'
+  if (isActiveTask(task)) return 'accent'
   return 'neutral'
 }
 
@@ -87,11 +100,23 @@ const activePosterSources = computed(() => {
   return { primary, fallback }
 })
 
-watch(() => activePosterSources.value.primary, () => {
+watch(() => canonicalMediaIdentity(activePosterSources.value.primary), () => {
   posterFailed.value = false
 })
 
 const hasPoster = computed(() => Boolean(activePosterSources.value.primary && !posterFailed.value))
+const stablePrimaryPosterUrl = useStableMediaUrl(() => (
+  activePosterSources.value.primary ? mediaUrl(activePosterSources.value.primary) : ''
+))
+const stableFallbackPosterUrl = useStableMediaUrl(() => (
+  activePosterSources.value.fallback ? mediaUrl(activePosterSources.value.fallback) : ''
+))
+const stablePreviewVideoUrl = useStableMediaUrl(() => {
+  if (previewMode.value === 'source' || !props.task.result_url) {
+    return mediaUrl(props.task.source_url)
+  }
+  return mediaUrl(props.task.result_url)
+})
 
 function onPosterError(event: Event) {
   const fb = activePosterSources.value.fallback
@@ -113,19 +138,15 @@ const specChip = computed(() => {
 
 const modelDisplay = computed(() => publicModelLabel(props.task.model_name, props.task.kind))
 
-function activePreviewUrl(): string {
-  if (previewMode.value === 'source' || !props.task.result_url) {
-    return mediaUrl(props.task.source_url)
-  }
-  return mediaUrl(props.task.result_url)
-}
-
 async function downloadResult() {
   if (downloading.value || !props.task.result_url) return
   downloading.value = true
   try {
     const stem = props.task.source_filename.replace(/\.[^.]+$/, '') || 'video'
-    const suffix = props.task.kind === 'remove_watermark' ? 'no-watermark' : 'no-subtitles'
+    let suffix = 'no-subtitles'
+    if (props.task.kind === 'remove_watermark') suffix = 'no-watermark'
+    else if (props.task.kind === 'enhance_video') suffix = `enhanced-${String(props.task.params?.resolution || '1080p').toLowerCase()}`
+    else if (props.task.kind === 'enhance_audio') suffix = 'audio-enhanced'
     await api.downloadErasureVideo(props.task.id, `${stem}-${suffix}.mp4`)
   } catch (error) {
     notice.error(error instanceof Error ? error.message : tr('下载失败'))
@@ -135,7 +156,7 @@ async function downloadResult() {
 }
 
 async function removeTask() {
-  if (deleting.value || isActiveStatus(props.task.status) || !props.editable) return
+  if (deleting.value || isActiveTask(props.task) || !props.editable) return
   if (!await appConfirm({
     title: tr('删除处理记录「{p0}」？', { p0: props.task.source_filename }),
     get message() { return tr('删除会移除原视频与结果成片文件，账单消费记录将保留且不退费。') },
@@ -168,15 +189,15 @@ async function removeTask() {
         controls
         autoplay
         preload="metadata"
-        :poster="activePosterSources.fallback ? mediaUrl(activePosterSources.fallback) : undefined"
-        :src="activePreviewUrl()"
+        :poster="stableFallbackPosterUrl || undefined"
+        :src="stablePreviewVideoUrl"
       />
 
       <template v-else>
         <!-- Real ~10KB WebP Poster Cover -->
         <template v-if="hasPoster">
           <div v-if="fitMode !== 'bleed'" class="erasure-frosted-backdrop" aria-hidden="true">
-            <img :src="mediaUrl(activePosterSources.primary!)" alt="" class="erasure-frosted-backdrop__img" />
+            <img :src="stablePrimaryPosterUrl" alt="" class="erasure-frosted-backdrop__img" />
             <span class="erasure-frosted-backdrop__veil" />
           </div>
           <div
@@ -189,8 +210,8 @@ async function removeTask() {
             ]"
           >
             <img
-              :key="activePosterSources.primary!"
-              :src="mediaUrl(activePosterSources.primary!)"
+              :key="canonicalMediaIdentity(activePosterSources.primary)"
+              :src="stablePrimaryPosterUrl"
               alt=""
               class="erasure-card__poster"
               loading="lazy"
@@ -225,7 +246,9 @@ async function removeTask() {
 
       <span class="erasure-card__kind" :class="`is-${task.kind}`">
         <Eraser v-if="task.kind === 'remove_watermark'" :size="12" aria-hidden="true" />
-        <Captions v-else :size="12" aria-hidden="true" />
+        <Captions v-else-if="task.kind === 'remove_subtitles'" :size="12" aria-hidden="true" />
+        <Sparkles v-else-if="task.kind === 'enhance_video'" :size="12" aria-hidden="true" />
+        <Volume2 v-else :size="12" aria-hidden="true" />
         {{ kindLabel(task.kind) }}
       </span>
 
@@ -246,18 +269,22 @@ async function removeTask() {
     <div class="erasure-card__body">
       <div class="erasure-card__heading">
         <div class="erasure-card__title-row">
-          <h3 :title="task.source_filename">{{ task.source_filename }}</h3>
-          <AppBadge size="sm" :tone="badgeTone(task.status)">{{ statusLabel(task.status) }}</AppBadge>
+          <h3 :title="task.source_filename">
+            <RouterLink :to="`/video-edit/${task.id}`" class="erasure-card__title-link">
+              {{ task.source_filename }}
+            </RouterLink>
+          </h3>
+          <AppBadge size="sm" :tone="badgeTone(task)">{{ erasureTaskStatusLabel(task, statusLabel) }}</AppBadge>
         </div>
-        <p class="erasure-card__meta" :title="describeErasureParamsSummary(task.params, tr)">
-          {{ describeErasureParamsSummary(task.params, tr) }}
+        <p class="erasure-card__meta" :title="describeErasureParamsSummary(task.params, tr, task.kind)">
+          {{ describeErasureParamsSummary(task.params, tr, task.kind) }}
           <template v-if="modelDisplay"> · {{ modelDisplay }}</template>
         </p>
       </div>
 
-      <div v-if="isActiveStatus(task.status)" class="erasure-card__panel erasure-card__progress" aria-live="polite">
+      <div v-if="isActiveTask(task)" class="erasure-card__panel erasure-card__progress" aria-live="polite">
         <div class="erasure-card__progress-row">
-          <span>{{ stageLabel(task.stage) }}</span>
+          <span>{{ stageLabel(task.stage, task.kind) }}</span>
           <strong>{{ task.progress }}%</strong>
         </div>
         <span class="erasure-card__track" aria-hidden="true">
@@ -276,7 +303,9 @@ async function removeTask() {
         </div>
         <div>
           <span>{{ tr('分辨率') }}</span>
-          <strong>{{ task.source_width }}×{{ task.source_height }}</strong>
+          <strong>
+            {{ (task.result_width && task.result_height) ? `${task.result_width}×${task.result_height}` : `${task.source_width}×${task.source_height}` }}
+          </strong>
         </div>
       </div>
 
@@ -289,6 +318,13 @@ async function removeTask() {
           <time class="erasure-card__time" :datetime="task.updated_at">{{ projectDate(task.updated_at) }}</time>
         </div>
         <div class="erasure-card__actions">
+          <RouterLink
+            :to="`/video-edit/${task.id}`"
+            class="erasure-card__detail-link"
+            data-test="erasure-detail-link"
+          >
+            <SplitSquareHorizontal :size="13" aria-hidden="true" />{{ tr('对比详情') }}
+          </RouterLink>
           <AppButton
             v-if="task.result_url"
             variant="secondary"
@@ -304,7 +340,7 @@ async function removeTask() {
             size="sm"
             icon-only
             :aria-label="tr('删除任务')"
-            :disabled="isActiveStatus(task.status) || deleting"
+            :disabled="isActiveTask(task) || deleting"
             :loading="deleting"
             @click="removeTask"
           >
@@ -739,10 +775,44 @@ async function removeTask() {
   font-size: 11.5px;
 }
 
+.erasure-card__title-link {
+  color: inherit;
+  text-decoration: none;
+}
+.erasure-card__title-link:hover {
+  color: var(--app-accent);
+}
+
+.erasure-card__detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
+  font-size: 12px;
+  font-weight: 620;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+.erasure-card__detail-link:hover {
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
+  background: var(--app-accent-soft);
+}
+.erasure-card__detail-link:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 1px;
+}
+
 .erasure-card__actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 @media (prefers-reduced-motion: reduce) {

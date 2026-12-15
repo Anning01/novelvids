@@ -42,6 +42,7 @@ from utils.enums import (
 from utils.page import QueryParams, get_list_params
 from utils.response_format import PaginationResponse, ResponseSchema
 from schemas.platform_billing import PlatformAccountOut
+from schemas.visual_style import CustomVisualStyleInput
 
 router = APIRouter()
 
@@ -49,6 +50,8 @@ router = APIRouter()
 _LOGGED_IN = Depends(get_auth_context)
 # 设置类接口（模型配置 CRUD 与通用配置）仅团队管理员与超管可访问
 _ADMIN = Depends(require_roles("admin"))
+# 团队可复用自定义视觉风格供创作者与管理员维护
+_EDITOR = Depends(require_roles("admin", "creator"))
 
 
 def _check_config_ownership(instance: AiModelConfig, ctx: AuthContext) -> None:
@@ -210,11 +213,62 @@ async def get_generation_capabilities(_: AuthContext = _LOGGED_IN):
 
 @router.get(
     "/visual-styles",
-    summary="获取视觉风格清单（生图/生视频提示词注册表）",
+    summary="获取视觉风格清单（生图/生视频提示词注册表 + 团队自定义风格）",
     response_model=ResponseSchema,
 )
-async def get_visual_styles(_: AuthContext = _LOGGED_IN):
-    return ResponseSchema(data=await ai_model_config_controller.list_visual_styles())
+async def get_visual_styles(ctx: AuthContext = _LOGGED_IN):
+    return ResponseSchema(data=await ai_model_config_controller.list_visual_styles(team_id=ctx.team_id))
+
+
+@router.post(
+    "/visual-styles/custom",
+    summary="创建团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def create_custom_visual_style(
+    payload: CustomVisualStyleInput,
+    ctx: AuthContext = _EDITOR,
+):
+    data = await ai_model_config_controller.create_custom_visual_style(
+        payload,
+        team_id=ctx.team_id,
+        created_by=ctx.user.id if ctx.user else None,
+    )
+    return ResponseSchema(data=data)
+
+
+@router.put(
+    "/visual-styles/custom/{style_id}",
+    summary="更新团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def update_custom_visual_style(
+    style_id: int,
+    payload: CustomVisualStyleInput,
+    ctx: AuthContext = _EDITOR,
+):
+    data = await ai_model_config_controller.update_custom_visual_style(
+        style_id,
+        payload,
+        team_id=ctx.team_id,
+    )
+    return ResponseSchema(data=data)
+
+
+@router.delete(
+    "/visual-styles/custom/{style_id}",
+    summary="删除团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def delete_custom_visual_style(
+    style_id: int,
+    ctx: AuthContext = _EDITOR,
+):
+    await ai_model_config_controller.delete_custom_visual_style(
+        style_id,
+        team_id=ctx.team_id,
+    )
+    return ResponseSchema(data=None)
 
 
 @router.post("", summary="创建模型配置", response_model=ResponseSchema[AiModelConfigOut])

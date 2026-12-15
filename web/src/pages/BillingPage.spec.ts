@@ -375,3 +375,65 @@ it.each(['light','dark'])('uses the compact consumption console for the platform
   wrapper.unmount()
   delete document.documentElement.dataset.appTheme
 })
+
+it.each(['light', 'dark'] as const)('sparsifies dense daily trend X-axis date ticks while revealing hovered bar date without neighbor overlap (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const denseTrend = Array.from({ length: 28 }, (_, idx) => {
+    const day = String(idx + 1).padStart(2, '0')
+    return {
+      date: `2026-11-${day}`,
+      cost: idx === 13 ? 87.0 : 4.5,
+      count: idx + 1,
+      video_cost: 3.0,
+      image_cost: 0.5,
+      text_cost: idx === 13 ? 83.5 : 1.0,
+      other_cost: 0,
+    }
+  })
+  vi.mocked(api.billingSummary).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      total_cost: 208.5,
+      total_records: 28,
+      by_billing_type: [],
+      by_task_type: [],
+      by_model: [],
+      daily_trend: denseTrend,
+    },
+  })
+  vi.mocked(api.billingProjects).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [], pagination: { total: 0, page: 1, page_size: 20, pages: 0 } },
+  })
+  vi.mocked(api.billingRecords).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { items: [], pagination: { total: 0, page: 1, page_size: 20, pages: 0 } },
+  })
+
+  const wrapper = mount(BillingPage, { global: { plugins: [createPinia()], stubs: { RouterLink: true } } })
+  try {
+    await flushPromises()
+    const cols = wrapper.findAll('.trend-bar-col')
+    expect(cols).toHaveLength(28)
+
+    const visibleTexts = cols
+      .map(col => col.get('.trend-x-label').text().trim())
+      .filter(Boolean)
+    // Sparsified to <= 8 readable ticks, always preserving start (11-01) and end (11-28)
+    expect(visibleTexts.length).toBeLessThanOrEqual(8)
+    expect(visibleTexts[0]).toBe('11-01')
+    expect(visibleTexts[visibleTexts.length - 1]).toBe('11-28')
+
+    // Hovering bar index 13 (11-14) reveals 11-14 and suppresses adjacent tick index 12 (11-13) so labels never collide
+    await cols[13]!.trigger('mouseenter')
+    expect(cols[13]!.get('.trend-x-label').text()).toBe('11-14')
+    expect(cols[13]!.get('.trend-x-label').classes()).toContain('is-hovered')
+    expect(cols[12]!.get('.trend-x-label').text()).toBe('')
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})

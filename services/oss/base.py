@@ -99,6 +99,9 @@ class OSSProvider(abc.ABC):
             return self.public_url(raw)
         return raw
 
+    async def resolve_download_url(self, raw: str | None) -> str | None:
+        return self.resolve_url(raw)
+
     def normalize_media_ref(self, raw: str | None) -> str | None:
         """落库前把媒体地址统一为持久化引用（OSS 下为对象 key）。
 
@@ -183,6 +186,9 @@ class DynamicOSSProxy(OSSProvider):
     def resolve_url(self, raw: str | None) -> str | None:
         return self._delegate.resolve_url(raw)
 
+    async def resolve_download_url(self, raw: str | None) -> str | None:
+        return await self._delegate.resolve_download_url(raw)
+
     def normalize_media_ref(self, raw: str | None) -> str | None:
         return self._delegate.normalize_media_ref(raw)
 
@@ -254,6 +260,7 @@ def build_provider_from_system_settings(raw: dict) -> OSSProvider:
             public_base=str(raw.get("oss_public_base_url") or ""),
             access_key_id=str(raw.get("oss_access_key_id") or ""),
             access_key_secret=str(raw.get("oss_access_key_secret") or ""),
+            private_read=True,
         )
         hybrid = HybridProvider(
             primary=s3_prov,
@@ -285,6 +292,13 @@ def resolve_media_url(raw: str | None) -> str | None:
         base = settings.OSS_PUBLIC_BASE or f"https://{settings.OSS_BUCKET}.{settings.OSS_ENDPOINT}"
         return f"{base.rstrip('/')}/{raw}"
     return oss.resolve_url(raw)
+
+
+async def resolve_verified_media_url(raw: str | None) -> str | None:
+    """支持混合双桶自动跨桶回退的异步媒体地址解析（用于下载跳转与跨桶自愈）。"""
+    if not oss.enabled:
+        return resolve_media_url(raw)
+    return await oss.resolve_download_url(raw)
 
 
 def normalize_media_url(raw: str | None) -> str | None:

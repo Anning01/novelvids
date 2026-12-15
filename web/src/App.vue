@@ -9,7 +9,6 @@ import {
   BookOpen,
   Bot,
   Building2,
-  Captions,
   ChevronDown,
   ChevronRight,
   Clapperboard,
@@ -19,6 +18,7 @@ import {
   Headphones,
   Images,
   KeyRound,
+  Languages,
   Layers,
   LogOut,
   Receipt,
@@ -48,7 +48,7 @@ const route = useRoute()
 const auth = useAuthStore()
 const { resolvedTheme } = useAppThemeController()
 const isFullscreen = computed(() => route.meta.fullscreen === true)
-const hasWorkspaceThemeControl = computed(() => /^\/create\/short-drama\/(agent|manual|storyboard|video)\//.test(route.path))
+const hasWorkspaceThemeControl = computed(() => /^(?:\/create\/short-drama\/(agent|manual|storyboard|video)\/|\/video-edit\/|\/drama-translation\/)/.test(route.path))
 const isWorkflowSurface = computed(() => isWorkflowThemeSurface({
   name: route.name,
   path: route.path,
@@ -59,8 +59,19 @@ const confirmDialogDark = computed(() => resolvedTheme.value === 'dark')
 const creationItems = [
   { path: '/create/short-drama', get label() { return tr('短剧制作') }, icon: Clapperboard, active: () => route.path.startsWith('/create/short-drama') },
   { path: '/create/remake', get label() { return tr('重制工坊') }, icon: RefreshCcw, active: () => route.path.startsWith('/create/remake') },
-  { path: '/create/watermark-removal', get label() { return tr('AI 去水印') }, icon: Eraser, active: () => route.path.startsWith('/create/watermark-removal') },
-  { path: '/create/subtitle-removal', get label() { return tr('AI 去字幕') }, icon: Captions, active: () => route.path.startsWith('/create/subtitle-removal') },
+  {
+    path: '/create/video-edit',
+    get label() { return tr('视频编辑') },
+    get title() { return tr('去水印、去字幕、视频与音频增强') },
+    icon: Eraser,
+    active: () => ['/create/video-edit', '/create/video-erasure', '/create/watermark-removal', '/create/subtitle-removal', '/video-edit/'].some(prefix => route.path.startsWith(prefix)),
+  },
+  {
+    path: '/create/drama-translation',
+    get label() { return tr('短剧出海') },
+    icon: Languages,
+    active: () => route.path.startsWith('/create/drama-translation') || route.path.startsWith('/drama-translation/'),
+  },
 ]
 
 // 按角色渲染「我的」导航：成本（管理员/创作者/超管）、设置（管理员/超管）；
@@ -292,6 +303,7 @@ function handleTeamSwitch(teamId: string) {
                   :key="item.path"
                   :to="item.path"
                   :aria-label="item.label"
+                  :title="'title' in item && item.title ? item.title : undefined"
                   class="app-nav-item"
                   :class="{ 'is-active': item.active() }"
                 >

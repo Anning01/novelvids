@@ -15,7 +15,7 @@ from services.chapter_titles import normalize_chapter_title
 from services.document import analyze_oss_document
 from services.audio_references import audio_reference_accessible
 from services.oss import oss
-from services.project_config import validate_project_config
+from services.project_config import validate_project_config_for_team
 from services.nlp import (
     ChapterSplitError,
     RegexChapterRecognitionStrategy,
@@ -119,7 +119,7 @@ class NovelController(CRUDBase[Novel, NovelCreate, NovelUpdate]):
                 raise HTTPException(422, detail=localized_message('请提供剧本内容'))
             screenplay_chapters = await asyncio.to_thread(self._parse_chapters, text, screenplay=True)
             data.update(content="", episodes_managed=True, total_chapters=len(screenplay_chapters))
-        data = validate_project_config(data)
+        data = await validate_project_config_for_team(data, team_id=team_id)
         narrator_reference_id = data.get("narrator_audio_reference_id")
         if narrator_reference_id is not None:
             reference = await AudioReference.get_or_none(
@@ -185,9 +185,10 @@ class NovelController(CRUDBase[Novel, NovelCreate, NovelUpdate]):
         instance = await self.get(novel_id)
         await self._validate_video_model_preference(instance, obj_in)
         await self._validate_narrator_audio_reference(instance, obj_in)
-        data = validate_project_config(
+        data = await validate_project_config_for_team(
             obj_in.model_dump(exclude_unset=True, exclude={"id", "source_kind"}),
             current=instance,
+            team_id=instance.team_id,
         )
         return await super().update(instance, data)
 
@@ -201,9 +202,10 @@ class NovelController(CRUDBase[Novel, NovelCreate, NovelUpdate]):
                 raise HTTPException(status_code=404, detail="Item not found")
         await self._validate_video_model_preference(instance, obj_in)
         await self._validate_narrator_audio_reference(instance, obj_in)
-        data = validate_project_config(
+        data = await validate_project_config_for_team(
             obj_in.model_dump(exclude_unset=True, exclude={"id", "source_kind"}),
             current=instance,
+            team_id=instance.team_id,
         )
         return await super().patch(instance, data)
 

@@ -17,7 +17,7 @@ from pydantic_ai.ui.ag_ui import AGUIEventStream
 
 from models.ai_task import AiTask
 from prompts.skill_pack import read_skill
-from prompts.text_tasks import render_text_task
+from prompts.text_tasks import is_director_1_5_method, render_text_task
 from schemas.creation_agent import AgentConfiguration
 from schemas.text_task_contracts import output_contract
 from schemas.user_skill import SkillTrialInput
@@ -46,8 +46,6 @@ async def prepare_trial(body: SkillTrialInput, ctx):
         if getattr(body, field) is not None:
             setattr(chosen, field, getattr(body, field) or None)
     language = await generation_language()
-    specifications = json.loads(read_skill('asset_contract'))[language] if body.skill.task == 'assets' else None
-    contract = output_contract(body.skill.task, asset_specifications=specifications)
     skill = body.skill.model_dump()
     if body.skill.files is not None:
         from services.user_skills import package_from_input
@@ -55,6 +53,12 @@ async def prepare_trial(body: SkillTrialInput, ctx):
             skill.update(package_from_input(body.skill).as_method())
         except ValueError as error:
             raise HTTPException(400, localized_message(str(error))) from None
+    specifications = json.loads(read_skill('asset_contract'))[language] if body.skill.task == 'assets' else None
+    contract = output_contract(
+        body.skill.task,
+        asset_specifications=specifications,
+        director_1_5=(body.skill.task == 'storyboard' and is_director_1_5_method(skill)),
+    )
     instructions, content = render_text_task(language=language, skill=skill,
         context={'input': body.input, 'episode_pacing': body.episode_pacing.model_dump()},
         output_schema=contract['schema'] if chosen.schema_in_prompt else None)

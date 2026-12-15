@@ -137,10 +137,16 @@ def test_storyboard_prompt_uses_professional_chinese_structure():
     assert "【镜头1 · @{镜头时长:4s} · 中景正面机位" in chinese
     assert "【转场方式】" in chinese
     assert "【特效规范】" in chinese
-    assert "总时长：@{镜头时长:4s}" in chinese
+    assert "总时长：" not in chinese
     assert english.startswith("[Restrictions]")
     assert "[Character / Prop / Location references]" in english
-    assert "Total duration: @{镜头时长:4s}" in english
+    assert "Total duration:" not in english
+    # Legacy saved 1.0 prompts with trailing total duration are stripped on outbound conversion.
+    from services.video.content import process_subject_prompt
+    cleaned_zh, _ = process_subject_prompt(chinese + "\n\n总时长：@{镜头时长:4s}", None, 9)
+    cleaned_en, _ = process_subject_prompt(english + "\n\nTotal duration: @{镜头时长:4s}", None, 9)
+    assert "总时长：" not in cleaned_zh
+    assert "Total duration:" not in cleaned_en
     # Renderer localizes fixed labels without translating stored user prose.
     assert _shot().visual_prose in english
     assert "['" not in chinese

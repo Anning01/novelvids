@@ -36,13 +36,35 @@ async def ensure_billing_integration_schema() -> None:
     for model in (StudioPlatformConnection, StudioCall):
         await connection.execute_script(generator._get_table_sql(model, safe=True)['table_creation_string'])
 
-    await connection.execute_script(
-        "CREATE INDEX IF NOT EXISTS idx_mur_created_at ON model_usage_records (created_at);"
-        "CREATE INDEX IF NOT EXISTS idx_mur_team_created ON model_usage_records (team_id, created_at);"
-        "CREATE INDEX IF NOT EXISTS idx_mur_billing_created ON model_usage_records (billing_type, created_at);"
-        "CREATE INDEX IF NOT EXISTS idx_mur_model_config_id ON model_usage_records (model_config_id);"
-        "CREATE INDEX IF NOT EXISTS idx_mur_ai_task_id ON model_usage_records (ai_task_id);"
+    mur_indexes = (
+        ("idx_mur_created_at", ("created_at",)),
+        ("idx_mur_team_created", ("team_id", "created_at")),
+        ("idx_mur_billing_created", ("billing_type", "created_at")),
+        ("idx_mur_model_config_id", ("model_config_id",)),
+        ("idx_mur_ai_task_id", ("ai_task_id",)),
     )
+    if connection.capabilities.dialect == "sqlite":
+        mur_cols = {row["name"] for row in await connection.execute_query_dict("PRAGMA table_info(model_usage_records)")}
+        statements = [
+            f"CREATE INDEX IF NOT EXISTS {idx_name} ON model_usage_records ({', '.join(cols)});"
+            for idx_name, cols in mur_indexes
+            if set(cols).issubset(mur_cols)
+        ]
+    else:
+        mur_cols = {
+            row["column_name"]
+            for row in await connection.execute_query_dict(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'model_usage_records'"
+            )
+        }
+        statements = [
+            f"CREATE INDEX IF NOT EXISTS {idx_name} ON model_usage_records ({', '.join(cols)});"
+            for idx_name, cols in mur_indexes
+            if set(cols).issubset(mur_cols)
+        ]
+    if statements:
+        await connection.execute_script("".join(statements))
 
 
 async def ensure_resource_library_schema() -> None:
@@ -351,11 +373,19 @@ async def ensure_ai_model_config_schema() -> None:
 
 
 async def ensure_usage_record_schema() -> None:
-    """为已有 SQLite 数据库补齐计费流水的时长字段。"""
-    if not settings.DATABASE_URL.startswith("sqlite"):
+    """为已有数据库补齐计费流水的时长字段并扩展 billing_type 列宽。"""
+    connection = Tortoise.get_connection("default")
+    if connection.capabilities.dialect != "sqlite":
+        columns = await connection.execute_query_dict(
+            "SELECT character_maximum_length FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'model_usage_records' "
+            "AND column_name = 'billing_type' AND data_type = 'character varying'"
+        )
+        width = columns[0]["character_maximum_length"] if columns else None
+        if width is not None and width < 32:
+            await connection.execute_script("ALTER TABLE model_usage_records ALTER COLUMN billing_type TYPE VARCHAR(32);")
         return
 
-    connection = Tortoise.get_connection("default")
     columns = await connection.execute_query_dict("PRAGMA table_info(model_usage_records)")
     if not columns:
         return
@@ -872,3 +902,37 @@ async def ensure_user_email_schema() -> None:
             "CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);"
             "END IF; END $$;"
         )
+
+
+async def ensure_custom_visual_style_schema() -> None:
+    """为已有数据库安全补齐团队自定义视觉风格表与团队索引。"""
+    from models.visual_style import CustomVisualStyle
+
+    connection = Tortoise.get_connection("default")
+    generator = connection.schema_generator(connection)
+    await connection.execute_script(generator._get_table_sql(CustomVisualStyle, safe=True)["table_creation_string"])
+    await connection.execute_script(
+        "CREATE INDEX IF NOT EXISTS idx_custom_visual_styles_team ON custom_visual_styles (team_id, id);"
+    )
+
+
+async def ensure_drama_dubbing_schema() -> None:
+    """为已有数据库安全补齐短剧出海翻译任务表与常用查询索引，并确保计费流水 billing_type 列宽兼容。"""
+    from models.drama_dubbing import DramaDubbingTask
+
+    connection = Tortoise.get_connection("default")
+    generator = connection.schema_generator(connection)
+    await connection.execute_script(generator._get_table_sql(DramaDubbingTask, safe=True)["table_creation_string"])
+    await connection.execute_script(
+        "CREATE INDEX IF NOT EXISTS idx_ddt_team_created ON drama_dubbing_tasks(team_id, created_at);"
+        "CREATE INDEX IF NOT EXISTS idx_ddt_user_created ON drama_dubbing_tasks(user_id, created_at);"
+    )
+    if connection.capabilities.dialect != "sqlite":
+        columns = await connection.execute_query_dict(
+            "SELECT character_maximum_length FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'model_usage_records' "
+            "AND column_name = 'billing_type' AND data_type = 'character varying'"
+        )
+        width = columns[0]["character_maximum_length"] if columns else None
+        if width is not None and width < 32:
+            await connection.execute_script("ALTER TABLE model_usage_records ALTER COLUMN billing_type TYPE VARCHAR(32);")

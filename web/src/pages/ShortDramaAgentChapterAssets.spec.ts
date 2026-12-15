@@ -538,16 +538,41 @@ it('cancels and saves the title-row project format and custom visual style', asy
     await choose('画面比例', '16:9')
     await action('取消')
     expect(api.updateNovel).not.toHaveBeenCalled()
+    vi.spyOn(api, 'createCustomVisualStyle').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        id: 12,
+        key: 'custom:12',
+        label: '水墨淡彩',
+        category: 'custom',
+        source: 'custom',
+        thumbnail_url: '',
+        feature_image_urls: [],
+        image_prompt_preview: '水墨淡彩，宣纸晕染质感',
+        video_prompt_preview: '水墨淡彩，宣纸晕染质感',
+      },
+    })
     await action('编辑内容')
     await choose('画面比例', '16:9')
     await choose('分辨率', '1080p')
-    await choose('视觉风格', '自定义风格')
-    await wrapper.get('textarea[aria-label="自定义风格"]').setValue('水墨淡彩')
+    await wrapper.get('button[aria-label="视觉风格"]').trigger('click')
+    document.querySelector<HTMLButtonElement>('[data-test="open-create-custom-style"]')!.click()
+    await flushPromises()
+    const customName = document.querySelector<HTMLInputElement>('[data-test="custom-style-name-input"]')!
+    customName.value = '水墨淡彩'
+    customName.dispatchEvent(new Event('input'))
+    const customImgPrompt = document.querySelector<HTMLTextAreaElement>('[data-test="custom-style-image-prompt"]')!
+    customImgPrompt.value = '水墨淡彩，宣纸晕染质感'
+    customImgPrompt.dispatchEvent(new Event('input'))
+    await flushPromises()
+    document.querySelector<HTMLFormElement>('form.app-modal-card')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flushPromises()
     await action('保存修改')
     await flushPromises()
-    expect(api.updateNovel).toHaveBeenCalledExactlyOnceWith(9, {aspect_ratio: '16:9', resolution: '1080p', style_key: null, custom_style_prompt: '水墨淡彩'})
+    expect(api.updateNovel).toHaveBeenCalledExactlyOnceWith(9, {aspect_ratio: '16:9', resolution: '1080p', style_key: 'custom:12', custom_style_prompt: null})
     expect(wrapper.get('.episode-project-meta').text()).toContain('1080p')
-    expect(wrapper.get('[title="水墨淡彩"]').text()).toContain('自定义风格')
+    expect(wrapper.get('.episode-project-meta').text()).toContain('水墨淡彩')
   } finally { wrapper.unmount() }
 })
 

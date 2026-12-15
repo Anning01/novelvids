@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { hasLastFrameContinuity, injectLastFrameContinuityInstruction, rebaseLastFrameContinuity } from './lastFrameContinuity'
+import {
+  hasLastFrameContinuity,
+  injectLastFrameContinuityInstruction,
+  isPreviousSceneTailReference,
+  rebaseLastFrameContinuity,
+  stripLastFrameContinuityInstruction,
+  transitionTailFrameBetweenModes,
+} from './lastFrameContinuity'
+import { readVideoReferenceMedia } from './scenePromptReferences'
 
 it('requires a stored tail frame and confirmed injection into the selected next scene', () => {
   const metadata = { last_frame_url: '/media/tail.png', last_frame_source: 'provider',
@@ -56,5 +64,114 @@ it('reconciles a legacy protocol prefix without retaining the old JSON in either
   const instruction = '【首帧衔接】\n首帧参考：@{参考图片:new}'
   expect(rebaseLastFrameContinuity(base, base.replace('Original action', 'Local action'), `${instruction}\n\nOriginal action`, instruction)).toEqual({
     basePrompt: `${instruction}\n\nOriginal action`, prompt: `${instruction}\n\nLocal action`,
+  })
+})
+
+describe('transitionTailFrameBetweenModes & readVideoReferenceMedia', () => {
+  it('preserves source metadata in readVideoReferenceMedia and recognizes legacy tail frames', () => {
+    const parsed = readVideoReferenceMedia([{
+      type: 'image',
+      url: '/media/tail.png',
+      name: '分镜1生成尾帧.png',
+      source: 'previous_scene_last_frame',
+      source_scene_id: 109,
+      source_video_id: 37,
+    }])
+    expect(parsed[0]).toMatchObject({
+      source: 'previous_scene_last_frame',
+      source_scene_id: 109,
+      source_video_id: 37,
+    })
+    expect(isPreviousSceneTailReference(parsed[0])).toBe(true)
+    expect(isPreviousSceneTailReference({ type: 'image', url: '/media/videos/last-frames/last-frame-9.png' })).toBe(true)
+    expect(isPreviousSceneTailReference({ type: 'image', url: '/media/other.png', name: '分镜2生成尾帧.png' })).toBe(true)
+    expect(isPreviousSceneTailReference({ type: 'image', url: '/media/prop.png', name: '宝剑.png' })).toBe(false)
+  })
+
+  it('round-trips tail frame between reference bar and keyframes firstFrameUrl without loss or duplication', () => {
+    const tail = {
+      type: 'image' as const,
+      url: '/media/tail-1.png',
+      name: '分镜1生成尾帧.png',
+      source: 'previous_scene_last_frame',
+      source_scene_id: 1,
+    }
+    const userImage = { type: 'image' as const, url: '/media/user.png', name: '道具.png' }
+    const initialPrompt = '【首帧衔接】\n首帧参考：@{参考图片:%2Fmedia%2Ftail-1.png}\n\n人物推门而入'
+
+    const toKeyframes = transitionTailFrameBetweenModes({
+      targetMode: 'keyframes',
+      prompt: initialPrompt,
+      firstFrameUrl: '',
+      firstFrameSource: null,
+      referenceMedia: [tail, userImage],
+    })
+    expect(toKeyframes.firstFrameUrl).toBe('/media/tail-1.png')
+    expect(toKeyframes.firstFrameSource).toBe('previous_scene_last_frame')
+    expect(toKeyframes.referenceMedia).toEqual([userImage])
+    expect(toKeyframes.prompt).toBe('人物推门而入')
+    expect(toKeyframes.previousSceneTailFrame).toEqual(tail)
+
+    const backToReference = transitionTailFrameBetweenModes({
+      targetMode: 'reference',
+      prompt: toKeyframes.prompt,
+      firstFrameUrl: toKeyframes.firstFrameUrl,
+      firstFrameSource: toKeyframes.firstFrameSource,
+      referenceMedia: toKeyframes.referenceMedia,
+      previousSceneTailFrame: toKeyframes.previousSceneTailFrame,
+      promptInstruction: toKeyframes.previousSceneTailInstruction,
+    })
+    expect(backToReference.firstFrameUrl).toBe('')
+    expect(backToReference.firstFrameSource).toBeNull()
+    expect(backToReference.referenceMedia).toEqual([tail, userImage])
+    expect(backToReference.prompt).toBe(initialPrompt)
+
+    const toKeyframesAgain = transitionTailFrameBetweenModes({
+      targetMode: 'keyframes',
+      prompt: backToReference.prompt,
+      firstFrameUrl: backToReference.firstFrameUrl,
+      firstFrameSource: backToReference.firstFrameSource,
+      referenceMedia: backToReference.referenceMedia,
+      previousSceneTailFrame: backToReference.previousSceneTailFrame,
+      promptInstruction: backToReference.previousSceneTailInstruction,
+    })
+    expect(toKeyframesAgain).toEqual(toKeyframes)
+  })
+
+  it('preserves manually uploaded custom firstFrameUrl across mode switches', () => {
+    const tail = {
+      type: 'image' as const,
+      url: '/media/tail-1.png',
+      name: '分镜1生成尾帧.png',
+      source: 'previous_scene_last_frame',
+    }
+    const stripped = stripLastFrameContinuityInstruction('【首帧衔接】\n首帧参考：@{参考图片:x}\n\n正文')
+    expect(stripped).toBe('正文')
+
+    const toReference = transitionTailFrameBetweenModes({
+      targetMode: 'reference',
+      prompt: '正文',
+      firstFrameUrl: '/media/custom-first.png',
+      firstFrameSource: 'manual',
+      referenceMedia: [],
+      previousSceneTailFrame: tail,
+    })
+    expect(toReference.firstFrameUrl).toBe('/media/custom-first.png')
+    expect(toReference.firstFrameSource).toBe('manual')
+    expect(toReference.referenceMedia).toEqual([tail])
+    expect(toReference.prompt).toContain('【首帧衔接】')
+
+    const backToKeyframes = transitionTailFrameBetweenModes({
+      targetMode: 'keyframes',
+      prompt: toReference.prompt,
+      firstFrameUrl: toReference.firstFrameUrl,
+      firstFrameSource: toReference.firstFrameSource,
+      referenceMedia: toReference.referenceMedia,
+      previousSceneTailFrame: toReference.previousSceneTailFrame,
+    })
+    expect(backToKeyframes.firstFrameUrl).toBe('/media/custom-first.png')
+    expect(backToKeyframes.firstFrameSource).toBe('manual')
+    expect(backToKeyframes.referenceMedia).toEqual([])
+    expect(backToKeyframes.prompt).toBe('正文')
   })
 })

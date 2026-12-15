@@ -36,14 +36,17 @@ def normalize_last_frame_continuity_prompt(prompt: str, language: str = 'zh') ->
     return inject_last_frame_continuity_prompt(prompt, reference, language) if isinstance(reference, str) else prompt
 
 
+def strip_last_frame_continuity_prompt(prompt: str) -> str:
+    """Remove the automatic tail-frame continuity section when switching to native keyframes."""
+    return _LAST_FRAME_CONTINUITY_SECTION.sub("", (prompt or "").strip(), count=1).strip()
+
+
 def inject_last_frame_continuity_prompt(
     prompt: str, reference_mention: str, language: str = "zh"
 ) -> str:
     """Prepend or replace the generated tail-frame continuity section idempotently."""
     instruction = render_last_frame_continuity_instruction(reference_mention, language)
-    body = _LAST_FRAME_CONTINUITY_SECTION.sub(
-        "", (prompt or "").strip(), count=1
-    ).strip()
+    body = strip_last_frame_continuity_prompt(prompt)
     return f"{instruction}\n\n{body}".strip() if instruction else body
 
 

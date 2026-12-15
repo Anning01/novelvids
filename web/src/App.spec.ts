@@ -236,14 +236,14 @@ it.each(['light', 'dark'])('keeps update-banner space out of fullscreen workspac
   }
 })
 
-it('在创作导航中将 AI 去水印与 AI 去字幕放在重制工坊下方', () => {
+it('在创作导航中提供「视频编辑」入口放在重制工坊下方', () => {
   const wrapper = mountApp(setupStore({ enabled: false, ready: true }))
   const links = wrapper.findAll('[aria-labelledby="creation-nav-title"] .app-nav-item')
   expect(links.map(link => [link.text(), link.attributes('href')])).toEqual([
     ['短剧制作', '/create/short-drama'],
     ['重制工坊', '/create/remake'],
-    ['AI 去水印', '/create/watermark-removal'],
-    ['AI 去字幕', '/create/subtitle-removal'],
+    ['视频编辑', '/create/video-edit'],
+    ['短剧出海', '/create/drama-translation'],
   ])
   wrapper.unmount()
 })

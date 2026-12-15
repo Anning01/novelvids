@@ -91,6 +91,30 @@ describe('可编辑音色参考 Prompt', () => {
     expect(migrated).toContain('@音频1 对应角色 @{林冲}；该音频仅用于参考对应角色的音色。')
     expect(migrated).not.toContain('[音频1]')
   })
+
+  it('在分镜解析 1.5 的 ### 素材引用 区块内原位注入角色音色参考', () => {
+    const directorPrompt = [
+      '画风: 电影感',
+      '',
+      '### 素材引用',
+      '【人物】',
+      '@{苏玄}对应苏玄，只采用外貌、发型和服装。',
+      '【场景】',
+      '@{杂役峰山脚}参考杂役峰山脚，只采用空间布局、建筑和光线，不采用图中人物。',
+      '',
+      '### 画面描写',
+      '',
+      '[画面美学风格]：Shot on ARRI Alexa 65',
+    ].join('\n')
+    const injected = injectEditableVoiceReferenceInstruction(directorPrompt, [{
+      referenceId: 31,
+      kind: 'character',
+      subjects: ['苏玄'],
+    }])
+    expect(injected).not.toContain('【角色 / 道具 / 场景引用】')
+    expect(injected.indexOf('角色音色参考：')).toBeGreaterThan(injected.indexOf('### 素材引用'))
+    expect(injected.indexOf('角色音色参考：')).toBeLessThan(injected.indexOf('### 画面描写'))
+  })
 })
 
 it('recognizes English narrator and names with spaces from structured tracks', () => {

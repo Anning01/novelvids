@@ -13,6 +13,7 @@ import {
   EyeOff,
   Image,
   KeyRound,
+  Languages,
   Layers,
   Mic,
   Pencil,
@@ -25,6 +26,7 @@ import {
   Star,
   Trash2,
   Video,
+  Volume2,
   X,
   Zap,
 } from 'lucide-vue-next'
@@ -43,10 +45,14 @@ import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import type { AiModelConfig, ConfigEnumItem, EnumItem, GenerationCapabilities, ImageApiProtocol, ImageModelType, ModelPricing, VideoGenerationModelType } from '@/types'
 
-type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal'
+type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal' | 'audio_enhancement' | 'drama_dubbing'
 const ERASURE_PRICING_TYPES: Partial<Record<ModelCategoryId, 'remove_watermark' | 'remove_subtitles'>> = {
   watermark_removal: 'remove_watermark',
   subtitle_removal: 'remove_subtitles',
+}
+const SEED_AUDIO_PRICING_TYPES: Partial<Record<ModelCategoryId, 'audio_enhancement' | 'drama_dubbing'>> = {
+  audio_enhancement: 'audio_enhancement',
+  drama_dubbing: 'drama_dubbing',
 }
 
 interface ModelCategory {
@@ -120,6 +126,20 @@ categories.push({
   get description() { return tr('自动检测并去除视频中的硬字幕，按秒统一计费。') },
   taskTypes: [14], icon: Captions,
 })
+categories.push({
+  id: 'audio_enhancement', get label() { return tr('音频质感增强') }, eyebrow: 'SEED AUDIO',
+  get description() { return tr('调用 SeedAudio-1.5 修复瑕疵音轨、重配对白读错字并补充材质与环境音效，按分钟计费。') },
+  taskTypes: [15], icon: Volume2,
+})
+categories.push({
+  id: 'drama_dubbing', get label() { return tr('短剧出海翻译') }, eyebrow: 'OVERSEAS DUBBING',
+  get description() { return tr('调用 SeedAudio-1.5 进行 30 语种短剧翻译、声纹克隆配音与双语字幕导出，按分钟计费。') },
+  taskTypes: [16], icon: Languages,
+})
+const seedAudioProtocolOptions = [
+  { value: 'volcengine_ark', get label() { return tr('火山方舟 (Volcengine Ark)') } },
+  { value: 'novelvids', label: 'Cat API' },
+] as const
 const voiceProtocolOptions = [
   { value: 'mimo_voice_design', label: 'MiMo VoiceDesign' },
   { value: 'openai_compatible', get label() { return tr('OpenAI 兼容') } },
@@ -693,7 +713,14 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
     form.value.base_url = 'https://api.wenew.tv'
     form.value.model = ERASURE_PRICING_TYPES[category.id]!
   }
-  asrPrice.value = asrPreset?.pricing?.price_per_minute ?? 0
+  asrPrice.value = SEED_AUDIO_PRICING_TYPES[category.id]
+    ? (category.id === 'audio_enhancement' ? 6 : 4)
+    : (asrPreset?.pricing?.price_per_minute ?? 0)
+  if (SEED_AUDIO_PRICING_TYPES[category.id]) {
+    form.value.api_protocol = 'volcengine_ark'
+    form.value.base_url = 'https://ark.cn-beijing.volces.com/api/v3'
+    form.value.model = 'doubao-seed-audio-1-5-261128'
+  }
   if (category.id === 'asr' && asrPreset) Object.assign(form.value, { base_url: asrPreset.base_url, model: asrPreset.model, api_protocol: asrPreset.api_protocol })
   textPricing.value = { input_price_per_1m: 0, cache_input_price_per_1m: '', output_price_per_1m: 0 }
   tierPrices.value = category.id === 'image' || category.id === 'video' || category.id === 'asr'
@@ -890,6 +917,8 @@ async function saveConfig() {
       pricing = { type: 'media_processing', currency: 'CNY', billing_unit: 'minute', tiers: enhancementPricing.value }
     } else if (selectedCategoryId.value === 'asr') {
       pricing = { type: 'asr', currency: 'CNY', billing_unit: 'minute', price_per_minute: asrPrice.value }
+    } else if (SEED_AUDIO_PRICING_TYPES[selectedCategoryId.value]) {
+      pricing = { type: SEED_AUDIO_PRICING_TYPES[selectedCategoryId.value]!, currency: 'CNY', billing_unit: 'minute', price_per_minute: Number(asrPrice.value) || 0 }
     } else if (selectedCategoryId.value === 'voice_design') {
       pricing = { type: 'voice_design', currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
     } else if (ERASURE_PRICING_TYPES[selectedCategoryId.value]) {
@@ -1504,11 +1533,11 @@ onUnmounted(() => {
             />
             <small>{{ tr('支持 Seedance 系列与 MiniMax H3；分辨率、比例、时长和请求格式由后台能力与适配器定义。') }}</small>
           </label>
-          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id])" class="is-full">
+          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id]) || Boolean(SEED_AUDIO_PRICING_TYPES[selectedCategory.id])" class="is-full">
             <span>{{ tr('接口协议') }}</span>
             <AppSelect
               :model-value="form.api_protocol"
-              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : voiceProtocolOptions)]"
+              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : SEED_AUDIO_PRICING_TYPES[selectedCategory.id] ? seedAudioProtocolOptions : voiceProtocolOptions)]"
               :ariaLabel="tr('接口协议')"
               @update:model-value="form.api_protocol = $event as ImageApiProtocol"
             />
@@ -1643,7 +1672,7 @@ onUnmounted(() => {
             <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" :name="ERASURE_PRICING_TYPES[selectedCategoryId] ? 'erasure-price' : 'voice-design-price'" type="number" required min="0" step="any" /></label>
           </div>
         </section>
-        <section v-if="selectedCategoryId === 'asr'" class="pricing-editor"><span class="pricing-title">{{ tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>
+        <section v-if="selectedCategoryId === 'asr' || Boolean(SEED_AUDIO_PRICING_TYPES[selectedCategoryId])" class="pricing-editor"><span class="pricing-title">{{ SEED_AUDIO_PRICING_TYPES[selectedCategoryId] ? tr('按分钟计费（元 / 分钟）') : tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>
         <section v-else-if="selectedCategoryId === 'llm'" class="pricing-editor">
           <span class="pricing-title">{{ tr('费用设置（元 / 百万 token）') }}</span>
           <AppButton v-if="selectedTextPricingPreset" variant="secondary" size="sm" type="button" @click="applyTextPricingPreset">{{ tr('填入官方基准价') }}</AppButton>

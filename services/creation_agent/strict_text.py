@@ -62,16 +62,34 @@ async def prepare_text_workflow(params: dict, task: str, skill_id: int | None = 
                          'aspect_ratio': chapter.novel.aspect_ratio or '16:9'}
         else:
             params = {**params, 'chapter_input_version': fingerprint([chapter.name, chapter.production_text, chapter.episode_pacing])}
-    contract = output_contract(task, asset_specifications=rendering.get('asset_specifications'),
-        duration_range=params.get('shot_duration_range', (1, 30)), blocking_maps=params.get('generate_blocking_maps', False))
+    optimizer = params.get('video_optimizer') if task == 'storyboard' else None
+    has_fused_optimizer = isinstance(optimizer, dict) and optimizer.get('mode') == 'optimize' and bool(optimizer.get('files'))
+    creative_method = await snapshot_method(
+        params.get('user_id') or 0,
+        task,
+        skill_id,
+        blocking_maps=params.get('generate_blocking_maps', False),
+    )
+    from prompts.text_tasks import is_director_1_5_method
+    director_1_5 = task == 'storyboard' and is_director_1_5_method(creative_method)
+    contract = output_contract(
+        task,
+        asset_specifications=rendering.get('asset_specifications'),
+        duration_range=params.get('shot_duration_range', (1, 30)),
+        blocking_maps=params.get('generate_blocking_maps', False),
+        include_model_prompt=has_fused_optimizer,
+        director_1_5=director_1_5,
+    )
     if rendering:
         contract['rendering'] = rendering
+    if has_fused_optimizer:
+        from prompts.video_optimizer import fuse_storyboard_method_with_optimizer
+        creative_method = fuse_storyboard_method_with_optimizer(creative_method, optimizer)
     return {**params, **(submission.get() or {}), **inherited,
             'workflow_version': WORKFLOW_VERSION, 'assistant_model_config_id': chosen.id,
             'agent_configuration': limits.model_dump(),
             'prompt_language': language,
-            'creative_method': await snapshot_method(params.get('user_id') or 0, task, skill_id,
-                                                     blocking_maps=params.get('generate_blocking_maps', False)),
+            'creative_method': creative_method,
             'output_contract': contract}
 
 
@@ -112,18 +130,46 @@ async def generate(execution, facts: dict) -> dict:
         params = {**params, 'output_contract': contract}
     key = f'model:strict:{operation}'
     project = await Novel.get(id=params['novel_id'])
-    project_facts = {'name': project.name, 'setting': project.project_setting,
-                     'style': project.custom_style_prompt or project.style_key}
+    from services.visual_styles import parse_custom_style_id, visual_style_service
+    resolved_custom = (
+        await visual_style_service.resolve_style(project.style_key, team_id=project.team_id, language=execution.language)
+        if parse_custom_style_id(project.style_key) is not None
+        else None
+    )
+    project_facts = {
+        'name': project.name,
+        'setting': project.project_setting,
+        'style': project.custom_style_prompt or (resolved_custom.image_prompt if resolved_custom else project.style_key),
+    }
     if operation in {'assets', 'storyboard'}:
         from prompts.skill_pack import read_skill
         from prompts.project_settings import audiovisual_guidance
         styles = json.loads(read_skill('styles'))
         style_kind = 'image' if operation == 'assets' else 'video'
-        project_facts.update(aspect_ratio=project.aspect_ratio,
-            style=(project.custom_style_prompt or styles.get(project.style_key, {}).get(style_kind, '')),
-            audiovisual_guidance=audiovisual_guidance(project.audiovisual_guidance, execution.language))
+        custom_kind_prompt = (
+            (resolved_custom.image_prompt if style_kind == 'image' else resolved_custom.video_prompt)
+            if resolved_custom is not None
+            else ''
+        )
+        style_entry = styles.get(project.style_key, {}) if project.style_key else {}
+        style_label = (
+            resolved_custom.name
+            if resolved_custom is not None
+            else ('自定义风格' if project.custom_style_prompt else style_entry.get('label', ''))
+        )
+        project_facts.update(
+            aspect_ratio=project.aspect_ratio,
+            style_label=style_label,
+            style=(project.custom_style_prompt or custom_kind_prompt or style_entry.get(style_kind, '')),
+            audiovisual_guidance=audiovisual_guidance(project.audiovisual_guidance, execution.language),
+        )
         if operation == 'storyboard':
             project_facts['storyboard_strategy'] = json.loads(read_skill('strategies'))[params.get('storyboard_strategy') or project.storyboard_strategy or 'cinematic']
+            if contract.get('rendering_profile') == 'director_1_5':
+                from services.storyboard.generator import locked_project_visual_anchor
+                existing_anchor = await locked_project_visual_anchor(project, params.get('chapter_id'))
+                if existing_anchor:
+                    project_facts['visual_style_anchor'] = existing_anchor
     # 原生 response_format 已随请求下发；部分第三方网关不实际执行 strict 约束，
     # 模型仍会自造字段名。这类模型可开启 schema_in_prompt，让字段定义同时进入提示词。
     instructions, content = render_text_task(language=execution.language,

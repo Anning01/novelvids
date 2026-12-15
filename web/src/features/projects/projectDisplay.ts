@@ -1,7 +1,7 @@
 import { tr } from '@/i18n'
 import { projectKind, projectKindLabel, projectNumber, projectRuntime, projectSourceLabel } from '@/shared/projectOverview'
 import { projectSource, readShortDramaSettings } from '@/shared/shortDramaProject'
-import type { ErasureKind, ErasureTaskItem, ProjectOverviewItem } from '@/types'
+import type { DubbingTaskItem, ErasureKind, ErasureTaskItem, ProjectOverviewItem } from '@/types'
 import { TaskStatusEnum } from '@/types'
 
 export type CreationViewMode = 'cards' | 'table'
@@ -11,6 +11,7 @@ export type StandardAspectKey = '9:16' | '3:4' | '1:1' | '4:3' | '16:9' | '21:9'
 export type UnifiedWorkItem =
   | { kind: 'project'; key: string; project: ProjectOverviewItem }
   | { kind: 'erasure'; key: string; task: ErasureTaskItem }
+  | { kind: 'dubbing'; key: string; task: DubbingTaskItem }
 
 /**
  * Strictly returns ONLY the project's real cover (or for standalone clips, its single clip output).
@@ -113,7 +114,7 @@ export function resolveProjectAspectMeta(project: ProjectOverviewItem): {
   }
 }
 
-export function resolveErasureAspectMeta(task: Pick<ErasureTaskItem, 'source_width' | 'source_height'>) {
+export function resolveErasureAspectMeta(task: Pick<ErasureTaskItem | DubbingTaskItem, 'source_width' | 'source_height'>) {
   if (task.source_width > 0 && task.source_height > 0) {
     const classified = classifyAspectRatio(task.source_width, task.source_height)
     return {
@@ -266,9 +267,29 @@ export function matchesProjectSearch(project: ProjectOverviewItem, keyword: stri
 }
 
 export function erasureKindLabel(kind: ErasureKind): string {
-  return kind === 'remove_watermark' ? tr('AI去水印') : tr('AI去字幕')
+  if (kind === 'remove_watermark') return tr('AI去水印')
+  if (kind === 'remove_subtitles') return tr('AI去字幕')
+  if (kind === 'enhance_video') return tr('视频增强')
+  return tr('音频增强')
 }
 
-export function isErasureTaskActive(task: Pick<ErasureTaskItem, 'status'>): boolean {
+export function isErasureTaskDraft(task: { stage?: string | null }): boolean {
+  return task.stage === 'draft'
+}
+
+export function erasureTaskStatusLabel(
+  task: { status: number; stage?: string | null },
+  fallback: (status?: number) => string,
+): string {
+  if (isErasureTaskDraft(task)) return tr('待确认提示词')
+  return fallback(task.status)
+}
+
+export function isErasureTaskActive(task: { status: number; stage?: string | null }): boolean {
+  if (isErasureTaskDraft(task)) return false
+  return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.PROCESSING || task.status === TaskStatusEnum.QUEUED
+}
+
+export function isDubbingTaskActive(task: Pick<DubbingTaskItem, 'status'>): boolean {
   return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.PROCESSING || task.status === TaskStatusEnum.QUEUED
 }

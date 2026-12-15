@@ -151,4 +151,35 @@ describe('AssetBatchGenerateDialog', () => {
     expect(wrapper.findAll('button').find(button => button.text().includes('生成 0 个'))!.attributes('disabled')).toBeDefined()
   })
 
+  it.each(['light', 'dark'])('左下角提供场景四视图与单场景切换器并在提交时透传 (%s)', async theme => {
+    document.documentElement.dataset.appTheme = theme
+    const wrapper = await mountDialog()
+    try {
+      expect(wrapper.find('[data-test="batch-scene-layout-switch"]').exists()).toBe(true)
+      expect(wrapper.get('[data-test="batch-scene-layout-four"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('[data-test="batch-scene-layout-four"]').classes()).toContain('is-active')
+      expect(wrapper.get('[data-test="batch-scene-layout-single"]').attributes('aria-pressed')).toBe('false')
+
+      await wrapper.get('[data-test="batch-scene-layout-single"]').trigger('click')
+      expect(wrapper.get('[data-test="batch-scene-layout-single"]').attributes('aria-pressed')).toBe('true')
+      expect(wrapper.get('[data-test="batch-scene-layout-single"]').classes()).toContain('is-active')
+      expect(wrapper.get('[data-test="batch-scene-layout-four"]').attributes('aria-pressed')).toBe('false')
+
+      await wrapper.setProps({ submitting: true })
+      expect(wrapper.get('[data-test="batch-scene-layout-four"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-test="batch-scene-layout-single"]').attributes('disabled')).toBeDefined()
+      await wrapper.setProps({ submitting: false })
+
+      await wrapper.findAll('.batch-type')[1]!.get('input').setValue(true)
+      await wrapper.findAll('button').find(button => button.text().includes('生成 1 个'))!.trigger('click')
+      expect(wrapper.emitted('generate')?.[0]?.[0]).toMatchObject({
+        assetIds: [2],
+        sceneReferenceLayout: 'scene_single_view',
+      })
+    } finally {
+      wrapper.unmount()
+      delete document.documentElement.dataset.appTheme
+    }
+  })
+
 })

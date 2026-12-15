@@ -11,7 +11,7 @@ class ModelUsageRecord(AbstractBaseModel):
 
     novel_id = fields.IntField(db_index=True, description="项目归属（Novel.id）")
     task_type = fields.IntField(db_index=True, description="AI 任务类型")
-    billing_type = fields.CharField(max_length=16, description="计费维度：text/image/video")
+    billing_type = fields.CharField(max_length=32, description="计费维度：text/image/video/audio_enhancement/drama_dubbing")
     ai_task_id = fields.UUIDField(null=True, description="关联 AiTask")
     video_id = fields.IntField(null=True, description="关联 Video")
     model_config_id = fields.IntField(null=True, description="模型配置 ID 快照")

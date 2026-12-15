@@ -285,3 +285,45 @@ async def test_oss_finalize_extracts_text_via_fake_provider(client, monkeypatch,
     assert "这是正文" in data["text_content"]
     assert data["chapter_validation"]["valid"] is True
     assert data["url"] == "https://fake-cdn/uploads/0/20260818/x.txt"
+
+
+def test_presigned_get_urls_remain_stable_across_polling_within_window(monkeypatch):
+    from services.oss.aliyun import AliyunProvider
+    from services.oss.s3 import S3Provider
+
+    aliyun = AliyunProvider(
+        bucket="dramas-x",
+        endpoint="oss-cn-guangzhou.aliyuncs.com",
+        internal_endpoint="",
+        public_base="",
+        access_key_id="ak-test",
+        access_key_secret="sk-test",
+        private_read=True,
+    )
+    s3 = S3Provider(
+        endpoint="https://acc.r2.cloudflarestorage.com",
+        bucket="dramas-r2",
+        access_key_id="r2-ak",
+        secret_access_key="r2-sk",
+    )
+
+    # Simulate 2.5s polling ticks within the same 30-min / 1-hour bucket
+    base_ts = 1_800_000_000  # divisible by 3600 and 1800
+    monkeypatch.setattr("services.oss.aliyun.time.time", lambda: base_ts + 2)
+    monkeypatch.setattr("services.oss.s3.time.time", lambda: base_ts + 2)
+    aliyun_u1 = aliyun.public_url("uploads/drama-dubbing/sources/1/139.mp4")
+    r2_u1 = s3.public_url("uploads/drama-dubbing/sources/1/139.mp4")
+
+    monkeypatch.setattr("services.oss.aliyun.time.time", lambda: base_ts + 5)
+    monkeypatch.setattr("services.oss.s3.time.time", lambda: base_ts + 5)
+    aliyun_u2 = aliyun.public_url("uploads/drama-dubbing/sources/1/139.mp4")
+    r2_u2 = s3.public_url("uploads/drama-dubbing/sources/1/139.mp4")
+
+    assert aliyun_u1 == aliyun_u2
+    assert r2_u1 == r2_u2
+
+    # Advancing into the next window rotates signature cleanly
+    monkeypatch.setattr("services.oss.aliyun.time.time", lambda: base_ts + 1805)
+    monkeypatch.setattr("services.oss.s3.time.time", lambda: base_ts + 3605)
+    assert aliyun.public_url("uploads/drama-dubbing/sources/1/139.mp4") != aliyun_u1
+    assert s3.public_url("uploads/drama-dubbing/sources/1/139.mp4") != r2_u1

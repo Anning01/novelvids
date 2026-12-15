@@ -239,6 +239,21 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
     @classmethod
     def _validate_generation_payload(cls, data: dict, instance: AiModelConfig | None = None) -> None:
         tasks = data.get('task_types', (instance.task_types or [instance.task_type]) if instance else [])
+        if any(task in {AiTaskTypeEnum.audio_enhancement.value, AiTaskTypeEnum.drama_dubbing.value} for task in tasks):
+            from services.billing.pricing import validate_seed_audio_pricing
+            if len(tasks) != 1:
+                raise HTTPException(400, localized_message("音频质感增强与短剧出海翻译须各自独立配置"))
+            expected_kind = "audio_enhancement" if tasks[0] == AiTaskTypeEnum.audio_enhancement.value else "drama_dubbing"
+            protocol = str(data.get("api_protocol", instance.api_protocol if instance else "novelvids"))
+            if protocol not in {"novelvids", "volcengine_ark", "volcengine_seed_audio"}:
+                raise HTTPException(400, localized_message("请选择火山方舟或平台托管的 SeedAudio 协议"))
+            pricing = data.get("pricing", instance.pricing if instance else None)
+            if pricing is not None or data.get("is_active", instance.is_active if instance else False):
+                try:
+                    validate_seed_audio_pricing(pricing, expected_type=expected_kind)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+            return
         if any(task in {AiTaskTypeEnum.watermark_removal.value, AiTaskTypeEnum.subtitle_removal.value} for task in tasks):
             from services.billing.pricing import validate_erasure_pricing
             if len(tasks) != 1:
@@ -402,6 +417,7 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 capabilities = configured_video_capabilities(config)
             except HTTPException:
                 continue
+            from services.creation_agent.video_optimizer import optimizer_skill_for_config
             result.append({
                 "config_id": config.id,
                 "name": config.name,
@@ -415,15 +431,56 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 "group_multiplier": config.group_multiplier,
                 "group_description": config.group_description,
                 "is_default": bool(config.is_default),
+                "optimizer_skill": optimizer_skill_for_config(config),
                 "capabilities": capabilities.public_dict(),
             })
         return result
 
-    async def list_visual_styles(self) -> list[dict]:
-        """视觉风格清单（图片技能的 styles.json 为唯一事实来源）。"""
-        from prompts.styles import list_styles
+    async def list_visual_styles(self, *, team_id: int | None = None) -> list[dict]:
+        """视觉风格清单（内置图片技能 styles.json + 当前团队可复用自定义风格）。"""
+        from services.visual_styles import visual_style_service
 
-        return list_styles()
+        return await visual_style_service.list_styles(team_id=team_id)
+
+    async def create_custom_visual_style(
+        self,
+        payload,
+        *,
+        team_id: int | None = None,
+        created_by: int | None = None,
+    ) -> dict:
+        from services.visual_styles import visual_style_service
+
+        return await visual_style_service.create_custom_style(
+            payload,
+            team_id=team_id,
+            created_by=created_by,
+        )
+
+    async def update_custom_visual_style(
+        self,
+        style_id: int,
+        payload,
+        *,
+        team_id: int | None = None,
+    ) -> dict:
+        from services.visual_styles import visual_style_service
+
+        return await visual_style_service.update_custom_style(
+            style_id,
+            payload,
+            team_id=team_id,
+        )
+
+    async def delete_custom_visual_style(
+        self,
+        style_id: int,
+        *,
+        team_id: int | None = None,
+    ) -> None:
+        from services.visual_styles import visual_style_service
+
+        await visual_style_service.delete_custom_style(style_id, team_id=team_id)
 
     async def list_generation_capabilities(self) -> dict:
         from services.video_enhancement.contract import ENHANCEMENT_PRESET, RESOLUTION_SHORT_SIDE

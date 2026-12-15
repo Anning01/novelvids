@@ -11,6 +11,7 @@ import ImageLightbox from './ImageLightbox.vue'
 import { storyboardGalleryKey } from '@/shared/imageGallery'
 import { fallbackImage } from '@/shared/mediaFallback'
 import { DURATION_MENTION_SOURCE, parseDurationMention } from '@/shared/durationMention'
+import { findPlainDirectorCutDuration, splitDirectorDialogueLine } from '@/shared/directorPromptTokens'
 
 export type ScenePromptMentionKind = 'person' | 'scene' | 'item' | 'image' | 'video' | 'audio' | 'duration'
 
@@ -105,8 +106,12 @@ const durationStyle = computed(() => ({ left: `${durationPosition.value.left}px`
 const durationField = computed(() => {
   const prefix = durationAnchor.value?.previousSibling?.textContent ?? ''
   if (/(?:总时长|total duration)\s*[:：]\s*$/i.test(prefix)) return 'total'
-  if (/(?:【镜头|\[shot)\s*\d+\s*·\s*$/i.test(prefix)) {
-    return /(?:时间范围|time range)\s*[:：]/i.test(props.modelValue) ? 'internal' : 'total'
+  if (/(?:【镜头|\[shot)\s*\d+\s*[·•|｜]\s*$/i.test(prefix)) {
+    const segmentCount = (props.modelValue.match(/(?:【镜头|\[shot\s*)\d+\s*[·•|｜]/gi) || []).length
+    return /(?:时间范围|time range)\s*[:：]/i.test(props.modelValue) || segmentCount > 1 ? 'internal' : 'total'
+  }
+  if (/[|｜]\s*$/.test(prefix) && /(?:^|\n)\s*(?:镜号|Shot)\s*[：:]/i.test(props.modelValue)) {
+    return 'internal'
   }
   return 'other'
 })
@@ -126,14 +131,6 @@ function iconFor(kind: ScenePromptMentionKind) {
   if (kind === 'audio') return Volume2
   if (kind === 'duration') return Clock3
   return ImageIcon
-}
-
-function appendTextWithBreaks(fragment: DocumentFragment, value: string) {
-  const lines = value.split('\n')
-  lines.forEach((line, index) => {
-    if (line) fragment.append(document.createTextNode(line))
-    if (index < lines.length - 1) fragment.append(document.createElement('br'))
-  })
 }
 
 function createMentionNode(option: ScenePromptMentionOption) {
@@ -185,6 +182,12 @@ function createMentionNode(option: ScenePromptMentionOption) {
       image.addEventListener('error', event => fallbackImage(event, option.fallbackUrl || option.previewUrl))
       mention.append(image)
     }
+  } else if (option.kind !== 'duration' && option.kind !== 'audio') {
+    const icon = document.createElement('span')
+    icon.className = 'scene-prompt-editor__kind-icon'
+    icon.setAttribute('aria-hidden', 'true')
+    render(h(iconFor(option.kind), { size: 12, strokeWidth: 2.1 }), icon)
+    mention.append(icon)
   }
 
   const label = document.createElement('span')
@@ -238,23 +241,73 @@ function findNextMention(value: string, start: number) {
   return match
 }
 
+function createDialogueNode(speech: string) {
+  const pill = document.createElement('span')
+  pill.className = 'scene-prompt-editor__dialogue'
+  pill.dataset.dialoguePill = 'true'
+  pill.append(document.createTextNode(speech))
+  return pill
+}
+
+function appendRichSegment(target: DocumentFragment | HTMLElement, segment: string, lineTag: string) {
+  if (!segment) return
+  const plainDuration = findPlainDirectorCutDuration(segment)
+  const configuredDuration = props.options.find(item => item.kind === 'duration')
+  let offset = 0
+  while (offset < segment.length) {
+    let match = findNextMention(segment, offset)
+    if (
+      plainDuration
+      && plainDuration.index >= offset
+      && (!match || plainDuration.index < match.index)
+    ) {
+      match = {
+        index: plainDuration.index,
+        length: plainDuration.length,
+        option: {
+          id: `duration-${lineTag}-${plainDuration.index}-${plainDuration.raw}`,
+          kind: 'duration',
+          label: `${plainDuration.seconds}s`,
+          syntax: plainDuration.raw,
+          group: configuredDuration?.group || tr('镜头参数'),
+          description: configuredDuration?.description || tr('设置 1–30 秒'),
+        },
+      }
+    }
+    if (!match) {
+      target.append(document.createTextNode(segment.slice(offset)))
+      break
+    }
+    if (match.index > offset) {
+      target.append(document.createTextNode(segment.slice(offset, match.index)))
+    }
+    target.append(createMentionNode(match.option))
+    offset = match.index + match.length
+  }
+}
+
 function renderValue(value = props.modelValue) {
   if (!editor.value) return
   closeHoverPreview()
-  editor.value.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon').forEach(host => render(null, host))
+  editor.value.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon, .scene-prompt-editor__kind-icon').forEach(host => render(null, host))
   const fragment = document.createDocumentFragment()
-  let offset = 0
-  while (offset < value.length) {
-    const match = findNextMention(value, offset)
-    if (!match) {
-      appendTextWithBreaks(fragment, value.slice(offset))
-      break
-    }
-    appendTextWithBreaks(fragment, value.slice(offset, match.index))
-    fragment.append(createMentionNode(match.option))
-    offset = match.index + match.length
+  if (value) {
+    const lines = value.split('\n')
+    lines.forEach((line, lineIndex) => {
+      const dialogue = splitDirectorDialogueLine(line)
+      if (dialogue) {
+        appendRichSegment(fragment, dialogue.prefix, `L${lineIndex}`)
+        fragment.append(createDialogueNode(dialogue.speech))
+      } else {
+        appendRichSegment(fragment, line, `L${lineIndex}`)
+      }
+      if (lineIndex < lines.length - 1) {
+        fragment.append(document.createElement('br'))
+      }
+    })
+  } else {
+    fragment.append(document.createElement('br'))
   }
-  if (!value) fragment.append(document.createElement('br'))
   editor.value.replaceChildren(fragment)
   editor.value.dataset.empty = value ? 'false' : 'true'
 }
@@ -471,7 +524,10 @@ function activateMention(option: ScenePromptMentionOption) {
 }
 
 function parseDurationSyntax(value = '') {
-  return parseDurationMention(value)?.seconds?.toString() || ''
+  const mention = parseDurationMention(value)
+  if (mention?.seconds !== null && mention?.seconds !== undefined) return String(mention.seconds)
+  const plain = /^(\d+(?:\.\d+)?)s$/i.exec(value.trim())
+  return plain ? plain[1]! : ''
 }
 
 function placeDurationEditor(anchor: HTMLElement) {
@@ -503,7 +559,8 @@ function confirmDuration() {
   if (!durationIsValid.value || !durationAnchor.value) return
   const anchor = durationAnchor.value
   const normalized = durationNumber.value
-  anchor.dataset.syntax = tr('@{镜头时长:{p0}s}', { p0: normalized })
+  const plainSecondsSyntax = /^\d+(?:\.\d+)?s$/i.test((anchor.dataset.syntax || '').trim())
+  anchor.dataset.syntax = plainSecondsSyntax ? `${normalized}s` : tr('@{镜头时长:{p0}s}', { p0: normalized })
   anchor.dataset.mentionId = `duration-${normalized}`
   anchor.setAttribute('aria-label', tr('{p0}s，点击更改时间', { p0: normalized }))
   const label = anchor.querySelector(':scope > span:last-child')
@@ -710,7 +767,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopAudioReference()
-  editor.value?.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon').forEach(host => render(null, host))
+  editor.value?.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon, .scene-prompt-editor__kind-icon').forEach(host => render(null, host))
   document.removeEventListener('pointerdown', closeMenuFromOutside)
   window.removeEventListener('keydown', handleWindowKeydown)
 })
@@ -846,11 +903,17 @@ onBeforeUnmount(() => {
 .scene-prompt-editor__input[data-empty='true']::before { color: var(--app-text-muted); content: attr(data-placeholder); pointer-events: none; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention) { display: inline-flex; max-width: 220px; min-height: 24px; align-items: center; gap: 5px; margin: 0 2px; padding: 2px 7px 2px 3px; border-radius: 7px; color: var(--app-text-secondary); background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); font-size: 10px; font-weight: 650; line-height: 20px; vertical-align: middle; user-select: all; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention[role='button']) { cursor: zoom-in; }
-.scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio[role='button']) { cursor: pointer; }
+.scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio[role='button']),.scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-duration[role='button']) { cursor: pointer; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention[role='button']:hover),.scene-prompt-editor__input :deep(.scene-prompt-editor__mention[role='button']:focus-visible) { color: var(--app-accent); background: var(--app-accent-soft); box-shadow: inset 0 0 0 1px var(--app-border-strong); }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention img),.scene-prompt-editor__input :deep(.scene-prompt-editor__mention video) { width: 22px; height: 20px; flex: 0 0 22px; border-radius: 5px; object-fit: cover; pointer-events: none; }
+.scene-prompt-editor__input :deep(.scene-prompt-editor__kind-icon) { display: inline-grid; width: 18px; height: 18px; flex: 0 0 18px; place-items: center; border-radius: 5px; color: var(--app-accent); background: color-mix(in srgb,var(--app-accent) 10%,transparent); }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-duration) { padding-left: 7px; color: var(--app-accent); background: var(--app-accent-soft); }
+.scene-prompt-editor__input :deep(.scene-prompt-editor__dialogue) { display: inline; margin: 0 2px; padding: 2px 8px 2px 7px; border-radius: 7px; color: var(--app-text); background: color-mix(in srgb,var(--app-accent) 7%,var(--app-surface-muted)); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--app-accent) 20%,var(--app-border)); font-weight: 500; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.scene-prompt-editor__input :deep(.scene-prompt-editor__dialogue:empty) { display: none; }
+.scene-prompt-editor__input :deep(.scene-prompt-editor__dialogue::before) { content: ''; display: inline-block; width: 13px; height: 13px; margin-right: 5px; vertical-align: -2px; background-color: var(--app-accent); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='14' x='3' y='5' rx='3'/%3E%3Cpath d='M7 10h10M7 14h6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='14' x='3' y='5' rx='3'/%3E%3Cpath d='M7 10h10M7 14h6'/%3E%3C/svg%3E") center / contain no-repeat; }
+.scene-prompt-editor.is-focus-mode .scene-prompt-editor__input :deep(.scene-prompt-editor__mention) { min-height: 26px; font-size: 12px; }
+.scene-prompt-editor.is-focus-mode .scene-prompt-editor__input :deep(.scene-prompt-editor__dialogue::before) { width: 14px; height: 14px; vertical-align: -2.5px; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio) { min-height: 22px; gap: 4px; padding: 1px 7px 1px 3px; border-radius: 8px; color: var(--app-text-secondary); background: color-mix(in srgb,var(--app-accent) 6%,var(--app-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--app-accent) 16%,var(--app-border)); user-select: none; -webkit-user-select: none; }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio:hover),.scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio:focus-visible) { color: var(--app-accent); background: color-mix(in srgb,var(--app-accent) 9%,var(--app-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--app-accent) 28%,var(--app-border)); }
 .scene-prompt-editor__input :deep(.scene-prompt-editor__mention.is-audio.is-playing) { color: var(--app-accent); background: color-mix(in srgb,var(--app-accent) 11%,var(--app-surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--app-accent) 38%,var(--app-border)); }

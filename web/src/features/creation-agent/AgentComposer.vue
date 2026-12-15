@@ -91,6 +91,7 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
               class="agent-composer__model"
               density="compact"
               :model-value="modelId"
+              :placeholder="tr('选择助手模型')"
               :options="models.length ? models.map(model => toGroupedSelectOption(model)) : [{ value: '', label: tr('尚无可用模型') }]"
               :ariaLabel="tr('助手模型')"
               :disabled="busy || submitting || !models.length"

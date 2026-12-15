@@ -20,6 +20,7 @@ export interface CreativeSkill extends CreativeSkillInput {
   id: number
   builtin: boolean
   version?: number
+  version_label?: string
   is_summary?: boolean
   limits?: SkillPackageLimits
   updated_at?: string | null

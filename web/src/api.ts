@@ -6,7 +6,7 @@ import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectOverv
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
-import type { AiModelConfig, AiTask, AllEnums, Asset, AssetActiveGeneration, AssetGenerationRecord, AssetMergeResult, AssetReferencePromptPreview, AssetVariant, AudioReference, AuthMe, AuthStatus, BillingProject, BillingProjectDetail, BillingRecord, BillingSummary, Chapter, DigitalHuman, ErasureCapabilities, ErasureHistoryEpisode, ErasureHistoryProject, ErasureKind, ErasureTaskCreatePayload, ErasureTaskItem, ErasureUploadResult, GeneralConfig, GenerationCapabilities, ImageGenerationModel, InviteItem, MemberItem, Novel, NovelMeta, PaginationResponse, RechargeOrder, RechargeOrderDetail, RechargeOrderItem, RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeProgressSnapshot, RemakeProjectCreate, RemakeProjectCreateResult, RemakeUpload, Scene, SingleResponse, StoryboardStrategy, TeamItem, TeamRole, UploadPolicy, UploadResult, UserItem, UserStats, Video, VideoGenerationModel, VideoGenerationOptions, VideoMergeResult, VideoReferenceMedia, VisualStyleItem, WorkbenchBootstrap, WorkbenchCapabilities } from './types'
+import type { AiModelConfig, AiTask, AllEnums, Asset, AssetActiveGeneration, AssetGenerationRecord, AssetMergeResult, AssetReferencePromptPreview, AssetVariant, AudioAgentCapabilities, AudioAgentMessage, AudioAgentStreamEvent, AudioAgentTurnPayload, AudioDraftPatchPayload, AudioPromptOptimizeEvent, AudioPromptOptimizePayload, AudioReference, AudioTaskStartPayload, AuthMe, AuthStatus, BillingProject, BillingProjectDetail, BillingRecord, BillingSummary, Chapter, CustomVisualStylePayload, DigitalHuman, ErasureCapabilities, ErasureHistoryEpisode, ErasureHistoryProject, ErasureKind, ErasureTaskCreatePayload, ErasureTaskItem, ErasureUploadResult, GeneralConfig, GenerationCapabilities, ImageGenerationModel, InviteItem, MemberItem, Novel, NovelMeta, PaginationResponse, RechargeOrder, RechargeOrderDetail, RechargeOrderItem, RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeProgressSnapshot, RemakeProjectCreate, RemakeProjectCreateResult, RemakeUpload, Scene, SingleResponse, StoryboardStrategy, TeamItem, TeamRole, UploadPolicy, UploadResult, UserItem, UserStats, Video, VideoGenerationModel, VideoGenerationOptions, VideoMergeResult, VideoReferenceMedia, VisualStyleItem, WorkbenchBootstrap, WorkbenchCapabilities } from './types'
 
 // API 基地址：默认同源相对路径；分离部署时打包传入 VITE_API_BASE（后端根地址，不含 /api）
 // 例：VITE_API_BASE=https://api.example.com npm run build
@@ -326,6 +326,9 @@ export const api = {
   }),
   enums: () => request<SingleResponse<AllEnums>>('/config/enums/all'),
   visualStyles: () => request<SingleResponse<VisualStyleItem[]>>('/config/visual-styles'),
+  createCustomVisualStyle: (data: CustomVisualStylePayload) => request<SingleResponse<VisualStyleItem>>('/config/visual-styles/custom', { method: 'POST', body: JSON.stringify(data) }),
+  updateCustomVisualStyle: (styleId: number, data: CustomVisualStylePayload) => request<SingleResponse<VisualStyleItem>>(`/config/visual-styles/custom/${styleId}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCustomVisualStyle: (styleId: number) => request<SingleResponse<null>>(`/config/visual-styles/custom/${styleId}`, { method: 'DELETE' }),
   authStatus: () => request<SingleResponse<AuthStatus>>('/auth/status'),
   login: (username: string, password: string) => request<SingleResponse<import('./types').LoginResult>>('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   register: (data: RegisterInput) => request<SingleResponse<import('./types').LoginResult>>('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
@@ -429,7 +432,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ variant_id: variantId, reference_images: referenceImages }),
   }),
-  generateAssetBatch: (payload: { novel_id: number; asset_ids: number[]; variant_ids?: number[]; model_config_id: number; clarity: string; aspect_ratio: string; output_format: string }) => request<SingleResponse<{ tasks: AiTask[]; skipped_asset_ids: number[]; skipped_variant_ids?: number[] }>>('/asset/reference-batch', { method: 'POST', body: JSON.stringify(payload) }),
+  generateAssetBatch: (payload: { novel_id: number; asset_ids: number[]; variant_ids?: number[]; model_config_id: number; clarity: string; aspect_ratio: string; output_format: string; scene_reference_layout?: 'scene_four_view' | 'scene_single_view' }) => request<SingleResponse<{ tasks: AiTask[]; skipped_asset_ids: number[]; skipped_variant_ids?: number[] }>>('/asset/reference-batch', { method: 'POST', body: JSON.stringify(payload) }),
   activeAssetGenerations: (novelId: number) => request<SingleResponse<AssetActiveGeneration[]>>(`/asset/active-generations${qs({ novel_id: novelId })}`),
   scenes: (chapterId: number, page = 1) => request<PaginationResponse<Scene>>(`/scene${qs({ chapter_id: chapterId, page, page_size: 100, sort: 'sequence' })}`),
   scene: (id: number) => request<SingleResponse<Scene>>(`/scene/${id}`),
@@ -454,12 +457,36 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   generateChapterSheets: (chapterId: number, modelConfigId: number) => request<SingleResponse<string[]>>(`/scene/chapter/${chapterId}/storyboard-sheets${qs({model_config_id: modelConfigId})}`, {method: 'POST'}),
-  generateScenes: (chapterId: number, replaceExisting = false, assistantModelConfigId?: number, sheetModelConfigId?: number, generateBlockingMaps = false, skillId?: number) => request<SingleResponse<AiTask>>('/scene/generate/', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, skill_id: skillId, generate_blocking_maps: generateBlockingMaps, sheet_model_config_id: sheetModelConfigId, assistant_model_config_id: assistantModelConfigId, ...(replaceExisting ? { replace_existing: true } : {}) }) }),
+  generateScenes: (
+    chapterId: number,
+    replaceExisting = false,
+    assistantModelConfigId?: number,
+    sheetModelConfigId?: number,
+    generateBlockingMaps = false,
+    skillId?: number,
+    extra?: { videoModelConfigId?: number; shotDurationMax?: number; autoOptimizeVideoPrompts?: boolean },
+  ) => request<SingleResponse<AiTask>>('/scene/generate/', {
+    method: 'POST',
+    body: JSON.stringify({
+      chapter_id: chapterId,
+      skill_id: skillId,
+      generate_blocking_maps: generateBlockingMaps,
+      sheet_model_config_id: sheetModelConfigId,
+      assistant_model_config_id: assistantModelConfigId,
+      ...(extra?.videoModelConfigId ? { video_model_config_id: extra.videoModelConfigId } : {}),
+      ...(extra?.shotDurationMax ? { shot_duration_max: extra.shotDurationMax } : {}),
+      ...(typeof extra?.autoOptimizeVideoPrompts === 'boolean' ? { auto_optimize_video_prompts: extra.autoOptimizeVideoPrompts } : {}),
+      ...(replaceExisting ? { replace_existing: true } : {}),
+    }),
+  }),
   storyboardStrategies: () => request<SingleResponse<StoryboardStrategy[]>>('/scene/strategies'),
   videos: (sceneId?: number) => request<PaginationResponse<Video>>(`/video${qs({ page: 1, page_size: 100, sort: '-id', scene_id: sceneId })}`),
   videoGenerationHistory: (sceneId: number) => request<SingleResponse<Video[]>>(`/video/scene/${sceneId}/generation-history`),
   selectCurrentVideo: (videoId: number) => request<SingleResponse<Video>>(`/video/${videoId}/select-current`, { method: 'POST' }),
   extractVideoLastFrame: (videoId: number) => request<SingleResponse<Video>>(`/video/${videoId}/last-frame`, { method: 'POST' }),
+  audioEnhancementModels: () => request<SingleResponse<import('./types').SeedAudioModelOption[]>>('/video/audio-enhancement/models'),
+  videoAudioEnhancementDraft: (videoId: number) => request<SingleResponse<import('./types').AudioEnhancementDraft>>(`/video/${videoId}/audio-enhancement/draft`),
+  submitVideoAudioEnhancement: (videoId: number, data: import('./types').VideoAudioEnhancePayload) => request<SingleResponse<Video>>(`/video/${videoId}/audio-enhancement`, { method: 'POST', body: JSON.stringify(data) }),
   optimizeChapterPrompts: (chapterId: number, shots: Array<{
     scene_id: number; expected_prompt: string | null; cached_prompt?: string; model_config_id: number
     generic_prompt: string; generation_mode: 'reference' | 'keyframes'; duration: number; aspect_ratio: string
@@ -644,11 +671,154 @@ export const api = {
   erasureTasks: (kind?: ErasureKind | 'all', page = 1, pageSize = 20) => request<PaginationResponse<ErasureTaskItem>>(`/video-erasure/tasks${qs({ kind: kind && kind !== 'all' ? kind : undefined, page, page_size: pageSize })}`),
   createErasureTask: (data: ErasureTaskCreatePayload) => request<SingleResponse<ErasureTaskItem>>('/video-erasure/tasks', { method: 'POST', body: JSON.stringify(data) }),
   erasureTask: (id: string) => request<SingleResponse<ErasureTaskItem>>(`/video-erasure/tasks/${id}`),
+  erasureTaskVersions: (id: string) => request<SingleResponse<ErasureTaskItem[]>>(`/video-erasure/tasks/${id}/versions`),
+  patchErasureAudioDraft: (id: string, data: AudioDraftPatchPayload) => request<SingleResponse<ErasureTaskItem>>(`/video-erasure/tasks/${id}/draft`, { method: 'PATCH', body: JSON.stringify(data) }),
+  startErasureAudioTask: (id: string, data: AudioTaskStartPayload) => request<SingleResponse<ErasureTaskItem>>(`/video-erasure/tasks/${id}/start`, { method: 'POST', body: JSON.stringify(data) }),
+  erasureAudioAgentCapabilities: () => request<SingleResponse<AudioAgentCapabilities>>('/video-erasure/audio-agent/capabilities'),
+  erasureAudioAgentMessages: (id: string) => request<SingleResponse<AudioAgentMessage[]>>(`/video-erasure/tasks/${id}/agent/messages`),
+  undoErasureAudioAgentChange: (id: string, changeId: string) => request<SingleResponse<{ prompt: string; messages: AudioAgentMessage[] }>>(`/video-erasure/tasks/${id}/agent/changes/${encodeURIComponent(changeId)}/undo`, { method: 'POST' }),
+  runErasureAudioAgentTurn: async (
+    id: string,
+    payload: AudioAgentTurnPayload,
+    onEvent: (event: AudioAgentStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const response = await fetch(`${BASE}/video-erasure/tasks/${id}/agent/runs`, {
+      method: 'POST',
+      headers: {
+        ...authHeaders(),
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      signal,
+    })
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearAuthToken()
+        redirectToLogin()
+      }
+      let message = tr('创作助手请求失败（{p0}）', { p0: response.status })
+      try {
+        const errBody = await response.json() as { message?: string; detail?: string }
+        if (errBody?.message) message = errBody.message
+        else if (typeof errBody?.detail === 'string') message = errBody.detail
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(message)
+    }
+    if (!response.body) throw new Error(tr('浏览器无法读取创作助手流式响应'))
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const consume = (final = false) => {
+      buffer += final ? decoder.decode() : ''
+      const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n')
+      buffer = blocks.pop() || ''
+      for (const block of blocks) {
+        const data = block
+          .split('\n')
+          .filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trimStart())
+          .join('\n')
+        if (data) onEvent(JSON.parse(data) as AudioAgentStreamEvent)
+      }
+    }
+    while (!signal?.aborted) {
+      const { done, value } = await reader.read()
+      if (done) {
+        consume(true)
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      consume()
+    }
+  },
   deleteErasureTask: (id: string) => request<SingleResponse<null>>(`/video-erasure/tasks/${id}`, { method: 'DELETE' }),
   downloadErasureVideo: (id: string, filename: string) => downloadFile(`${BASE}/video-erasure/tasks/${id}/download`, filename, authHeaders()),
   erasureHistoryProjects: (keyword = '', page = 1, pageSize = 20) => request<PaginationResponse<ErasureHistoryProject>>(`/video-erasure/history/projects${qs({ keyword, page, page_size: pageSize })}`),
   erasureHistoryEpisodes: (novelId: number) => request<SingleResponse<ErasureHistoryEpisode[]>>(`/video-erasure/history/projects/${novelId}/episodes`),
   stageErasureHistoryEpisode: (chapterId: number) => request<SingleResponse<ErasureUploadResult>>('/video-erasure/history/stage', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId }) }),
+  optimizeErasureAudioPrompt: async (
+    payload: AudioPromptOptimizePayload,
+    onEvent: (event: AudioPromptOptimizeEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const response = await fetch(`${BASE}/video-erasure/audio-prompt/optimize`, {
+      method: 'POST',
+      headers: {
+        ...authHeaders(),
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream',
+      },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      signal,
+    })
+    if (!response.ok) {
+      if (response.status === 401) {
+        clearAuthToken()
+        redirectToLogin()
+      }
+      let message = tr('AI 提示词生成失败（{p0}）', { p0: response.status })
+      try {
+        const errBody = await response.json() as { message?: string; detail?: string }
+        if (errBody?.message) message = errBody.message
+        else if (typeof errBody?.detail === 'string') message = errBody.detail
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(message)
+    }
+    if (!response.body) throw new Error(tr('浏览器无法读取提示词流式响应'))
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const consume = (final = false) => {
+      buffer += final ? decoder.decode() : ''
+      const blocks = buffer.replace(/\r\n/g, '\n').split('\n\n')
+      buffer = blocks.pop() || ''
+      for (const block of blocks) {
+        const data = block
+          .split('\n')
+          .filter(line => line.startsWith('data:'))
+          .map(line => line.slice(5).trimStart())
+          .join('\n')
+        if (data) onEvent(JSON.parse(data) as AudioPromptOptimizeEvent)
+      }
+    }
+    while (!signal?.aborted) {
+      const { done, value } = await reader.read()
+      if (done) {
+        consume(true)
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      consume()
+    }
+  },
+  dubbingCapabilities: () => request<SingleResponse<import('./types').DubbingCapabilities>>('/drama-dubbing/capabilities'),
+  uploadDubbingVideo: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<SingleResponse<ErasureUploadResult>>('/drama-dubbing/upload', { method: 'POST', body: form })
+  },
+  uploadDubbingSubtitle: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return request<SingleResponse<import('./types').SubtitleUploadResult>>('/drama-dubbing/upload-subtitle', { method: 'POST', body: form })
+  },
+  dubbingHistoryProjects: (keyword = '', page = 1, pageSize = 20) => request<PaginationResponse<ErasureHistoryProject>>(`/drama-dubbing/history/projects${qs({ keyword, page, page_size: pageSize })}`),
+  dubbingHistoryEpisodes: (novelId: number) => request<SingleResponse<ErasureHistoryEpisode[]>>(`/drama-dubbing/history/projects/${novelId}/episodes`),
+  stageDubbingHistoryEpisode: (chapterId: number) => request<SingleResponse<ErasureUploadResult>>('/drama-dubbing/history/stage', { method: 'POST', body: JSON.stringify({ chapter_id: chapterId }) }),
+  dubbingTasks: (params: { target_language?: string; novel_id?: number; page?: number; page_size?: number } = {}) => request<PaginationResponse<import('./types').DubbingTaskItem>>(`/drama-dubbing/tasks${qs(params)}`),
+  createDubbingBatch: (data: import('./types').DubbingBatchCreatePayload) => request<SingleResponse<import('./types').DubbingTaskItem[]>>('/drama-dubbing/tasks/batch', { method: 'POST', body: JSON.stringify(data) }),
+  dubbingTask: (id: string) => request<SingleResponse<import('./types').DubbingTaskItem>>(`/drama-dubbing/tasks/${id}`),
+  deleteDubbingTask: (id: string) => request<SingleResponse<null>>(`/drama-dubbing/tasks/${id}`, { method: 'DELETE' }),
+  downloadDubbingArtifact: (id: string, artifact: 'video' | 'audio' | 'subtitle' | 'source_subtitle', filename: string) =>
+    downloadFile(`${BASE}/drama-dubbing/tasks/${id}/download${qs({ artifact })}`, filename, authHeaders()),
   async upload(file: File, modelConfigId?: number): Promise<UploadResult> {
     const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', size_bytes: file.size, model_config_id: modelConfigId })}`)
     if (policyResponse.data.direct) {

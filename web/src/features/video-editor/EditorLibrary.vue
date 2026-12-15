@@ -11,7 +11,12 @@ const emit = defineEmits<{ select: [item: EditorMedia]; add: [item: EditorMedia]
 const audition = ref<EditorMedia | null>(null), auditionError = ref(''), auditionPlayer = ref<HTMLAudioElement | null>(null)
 const tab = ref<ClipKind>('video'), sourceTab = ref('chapter'), search = ref(''), open = ref(false)
 const tabs = computed(() => [{ id: 'video' as const, label: tr('媒体'), icon: Film }, { id: 'audio' as const, label: 'BGM', icon: Music2 }, { id: 'subtitle' as const, label: tr('字幕'), icon: Type }, { id: 'sticker' as const, label: tr('贴纸'), icon: Sticker }])
-const items = computed(() => props.media.filter(item => item.kind === tab.value && (tab.value !== 'video' || (sourceTab.value === 'chapter' ? item.sequence !== undefined : item.sequence === undefined)) && item.name.toLowerCase().includes(search.value.toLowerCase())))
+const items = computed(() => {
+  const filtered = props.media.filter(item => item.kind === tab.value && (tab.value !== 'video' || (sourceTab.value === 'chapter' ? item.sequence !== undefined : item.sequence === undefined)) && item.name.toLowerCase().includes(search.value.toLowerCase()))
+  return tab.value === 'video' && sourceTab.value === 'chapter'
+    ? [...filtered].sort((a, b) => (a.sequence ?? 0) - (b.sequence ?? 0))
+    : filtered
+})
 const heading = computed(() => ({ video: tr('媒体素材'), audio: tr('背景音乐'), subtitle: tr('字幕'), sticker: tr('贴纸') })[tab.value])
 function choose(kind: ClipKind) { open.value = tab.value !== kind || !open.value; tab.value = kind; search.value = '' }
 function add(item: EditorMedia) { emit('add', item); if (innerWidth < 700) open.value = false }

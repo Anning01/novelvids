@@ -7,11 +7,13 @@ import {
   Clapperboard,
   Clock3,
   Coins,
+  Download,
   Eraser,
   Film,
   FolderOpen,
   Image,
   Info,
+  Languages,
   Plus,
   RotateCcw,
   Search,
@@ -33,6 +35,7 @@ import AppViewToggle from '@/components/AppViewToggle.vue'
 import ProjectOverviewCard from '@/components/ProjectOverviewCard.vue'
 import ProjectsTableView from '@/features/projects/ProjectsTableView.vue'
 import {
+  isDubbingTaskActive,
   isErasureTaskActive,
   matchesAspectFilter,
   matchesProjectSearch,
@@ -41,6 +44,8 @@ import {
   type CreationViewMode,
   type UnifiedWorkItem,
 } from '@/features/projects/projectDisplay'
+import DramaTranslationTaskCard from '@/features/drama-translation/DramaTranslationTaskCard.vue'
+import DramaTranslationTaskLibrary from '@/features/drama-translation/DramaTranslationTaskLibrary.vue'
 import ErasureTaskCard from '@/features/video-erasure/ErasureTaskCard.vue'
 import ErasureTaskLibrary from '@/features/video-erasure/ErasureTaskLibrary.vue'
 import { useAuthStore } from '@/features/auth/authStore'
@@ -49,7 +54,7 @@ import { appConfirm } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import { projectSource } from '@/shared/shortDramaProject'
 import { projectKind, projectNumber, projectRuntime, projectSourceLabel } from '@/shared/projectOverview'
-import type { ErasureKind, ErasureTaskItem, ProjectOverview, ProjectOverviewItem } from '@/types'
+import type { DubbingTaskItem, ErasureKind, ErasureTaskItem, ProjectOverview, ProjectOverviewItem } from '@/types'
 import { TaskStatusEnum } from '@/types'
 
 const auth = useAuthStore()
@@ -62,16 +67,16 @@ const costState = ref<'loading' | 'ready' | 'error'>('loading')
 const costError = ref('')
 const search = ref('')
 
-type SourceFilter = 'all' | ReturnType<typeof projectSource> | 'erasure'
+type SourceFilter = 'all' | ReturnType<typeof projectSource> | 'erasure' | 'dubbing'
 const sourceStorageKey = 'projects-source-filter'
 const viewModeStorageKey = 'projects-view-mode'
 
 function initialSource(): SourceFilter {
   const hashQuery = typeof window !== 'undefined' ? window.location.hash.split('?')[1] : ''
   const querySource = typeof window !== 'undefined' ? new URLSearchParams(hashQuery || window.location.search).get('source') : null
-  if (querySource === 'erasure') return 'erasure'
+  if (querySource === 'erasure' || querySource === 'dubbing') return querySource
   const savedSource = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(sourceStorageKey) : null
-  return savedSource === 'series' || savedSource === 'clip' || savedSource === 'remake' || savedSource === 'erasure' ? savedSource : 'all'
+  return savedSource === 'series' || savedSource === 'clip' || savedSource === 'remake' || savedSource === 'erasure' || savedSource === 'dubbing' ? savedSource : 'all'
 }
 
 function initialViewMode(): CreationViewMode {
@@ -86,6 +91,11 @@ const erasureLoading = ref(false)
 const erasureError = ref('')
 const erasureKindFilter = ref<'all' | ErasureKind>('all')
 const erasureStateFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
+const dubbingTasks = ref<DubbingTaskItem[]>([])
+const dubbingLoading = ref(false)
+const dubbingError = ref('')
+const dubbingLangFilter = ref('all')
+const dubbingStateFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
 const typeFilter = ref('all')
 const mediaFilter = ref('all')
 const aspectFilter = ref('all')
@@ -105,7 +115,7 @@ function projectMatchesAspect(project: ProjectOverviewItem): boolean {
   return matchesAspectFilter(aspectFilter.value, resolveProjectAspectMeta(project))
 }
 
-function erasureMatchesAspect(task: ErasureTaskItem): boolean {
+function erasureMatchesAspect(task: Pick<ErasureTaskItem | DubbingTaskItem, 'source_width' | 'source_height'>): boolean {
   return matchesAspectFilter(aspectFilter.value, resolveErasureAspectMeta(task))
 }
 
@@ -133,7 +143,7 @@ const filtered = computed(() => {
   })
 })
 
-function erasureMatchesState(task: ErasureTaskItem, targetState: string): boolean {
+function erasureMatchesState(task: Pick<ErasureTaskItem | DubbingTaskItem, 'status'>, targetState: string): boolean {
   if (targetState === 'all') return true
   if (targetState === 'not_started') return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.QUEUED
   if (targetState === 'in_progress') return task.status === TaskStatusEnum.PROCESSING
@@ -151,6 +161,17 @@ const filteredAllErasureTasks = computed(() => {
   ))
 })
 
+const filteredAllDubbingTasks = computed(() => {
+  if (sourceFilter.value !== 'all' || typeFilter.value !== 'all') return []
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return dubbingTasks.value.filter(task => {
+    const hay = `${task.source_filename} ${task.novel_name || ''} ${task.episode_title || ''} ${task.target_language_label}`.toLocaleLowerCase()
+    return (!keyword || hay.includes(keyword))
+      && erasureMatchesAspect(task)
+      && erasureMatchesState(task, stateFilter.value)
+  })
+})
+
 const filteredErasureTabEntries = computed<UnifiedWorkItem[]>(() => {
   const keyword = search.value.trim().toLocaleLowerCase()
   return erasureTasks.value
@@ -166,6 +187,24 @@ const filteredErasureTabEntries = computed<UnifiedWorkItem[]>(() => {
     .map(task => ({ kind: 'erasure', key: `erasure-${task.id}`, task }))
 })
 
+const filteredDubbingTabEntries = computed<UnifiedWorkItem[]>(() => {
+  const keyword = search.value.trim().toLocaleLowerCase()
+  return dubbingTasks.value
+    .filter(item => {
+      if (!erasureMatchesAspect(item)) return false
+      if (dubbingLangFilter.value !== 'all' && item.target_language !== dubbingLangFilter.value) return false
+      if (dubbingStateFilter.value === 'active' && !isDubbingTaskActive(item)) return false
+      if (dubbingStateFilter.value === 'completed' && item.status !== TaskStatusEnum.COMPLETED) return false
+      if (dubbingStateFilter.value === 'failed' && item.status !== TaskStatusEnum.FAILED && item.status !== TaskStatusEnum.CANCELLED) return false
+      if (keyword) {
+        const hay = `${item.source_filename} ${item.novel_name || ''} ${item.episode_title || ''} ${item.target_language_label}`.toLocaleLowerCase()
+        if (!hay.includes(keyword)) return false
+      }
+      return true
+    })
+    .map(task => ({ kind: 'dubbing', key: `dubbing-${task.id}`, task }))
+})
+
 function entryDate(entry: UnifiedWorkItem): string {
   if (entry.kind === 'project') {
     return sort.value === 'created' ? entry.project.created_at : entry.project.production.latest_activity_at
@@ -174,7 +213,9 @@ function entryDate(entry: UnifiedWorkItem): string {
 }
 
 function entryName(entry: UnifiedWorkItem): string {
-  return entry.kind === 'project' ? entry.project.name : entry.task.source_filename
+  if (entry.kind === 'project') return entry.project.name
+  if (entry.kind === 'dubbing' && entry.task.novel_name) return `${entry.task.novel_name} ${entry.task.source_filename}`
+  return entry.task.source_filename
 }
 
 function entryCost(entry: UnifiedWorkItem): number {
@@ -194,7 +235,12 @@ const unifiedEntries = computed<UnifiedWorkItem[]>(() => {
     key: `erasure-${task.id}`,
     task,
   }))
-  return [...projectEntries, ...erasureEntries].sort((left, right) => {
+  const dubbingEntries: UnifiedWorkItem[] = filteredAllDubbingTasks.value.map(task => ({
+    kind: 'dubbing',
+    key: `dubbing-${task.id}`,
+    task,
+  }))
+  return [...projectEntries, ...erasureEntries, ...dubbingEntries].sort((left, right) => {
     if (sortingByCost.value && auth.canAccessBilling && costState.value === 'ready') {
       const leftPending = left.kind === 'project' && pendingCosts.value.has(left.project.id)
       const rightPending = right.kind === 'project' && pendingCosts.value.has(right.project.id)
@@ -220,13 +266,17 @@ const hasFilters = computed(() =>
   || aspectFilter.value !== 'all'
   || stateFilter.value !== 'all'
   || erasureKindFilter.value !== 'all'
-  || erasureStateFilter.value !== 'all',
+  || erasureStateFilter.value !== 'all'
+  || dubbingLangFilter.value !== 'all'
+  || dubbingStateFilter.value !== 'all',
 )
 
 const erasureKindOptions = computed(() => [
   { value: 'all', label: tr('全部类型') },
   { value: 'remove_watermark', label: tr('AI去水印') },
   { value: 'remove_subtitles', label: tr('AI去字幕') },
+  { value: 'enhance_video', label: tr('视频增强') },
+  { value: 'enhance_audio', label: tr('音频增强') },
 ])
 const erasureStateOptions = computed(() => [
   { value: 'all', label: tr('全部状态') },
@@ -234,12 +284,35 @@ const erasureStateOptions = computed(() => [
   { value: 'completed', label: tr('已完成') },
   { value: 'failed', label: tr('失败') },
 ])
+const dubbingLangOptions = computed(() => {
+  const seen = new Map<string, string>()
+  for (const item of dubbingTasks.value) {
+    if (!seen.has(item.target_language)) {
+      seen.set(item.target_language, item.target_language_label || item.target_language)
+    }
+  }
+  return [
+    { value: 'all', label: tr('全部语种') },
+    ...[...seen.entries()].map(([value, label]) => ({ value, label })),
+  ]
+})
 const erasureStats = computed<AppStatRibbonItem[]>(() => {
   const activeCount = erasureTasks.value.filter(isErasureTaskActive).length
   const completedCount = erasureTasks.value.filter(t => t.status === TaskStatusEnum.COMPLETED).length
   const totalSpent = erasureTasks.value.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0) / 1_000_000
   return [
     { key: 'projects', label: tr('处理总数'), value: projectNumber(erasureTasks.value.length), icon: Eraser },
+    { key: 'chapters', label: tr('处理中'), value: projectNumber(activeCount), icon: Clock3 },
+    { key: 'assets', label: tr('已完成'), value: projectNumber(completedCount), icon: Clapperboard },
+    { key: 'cost', label: tr('累计实扣费用'), value: money(totalSpent), icon: Coins },
+  ]
+})
+const dubbingStats = computed<AppStatRibbonItem[]>(() => {
+  const activeCount = dubbingTasks.value.filter(isDubbingTaskActive).length
+  const completedCount = dubbingTasks.value.filter(t => t.status === TaskStatusEnum.COMPLETED).length
+  const totalSpent = dubbingTasks.value.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0) / 1_000_000
+  return [
+    { key: 'projects', label: tr('译制总数'), value: projectNumber(dubbingTasks.value.length), icon: Languages },
     { key: 'chapters', label: tr('处理中'), value: projectNumber(activeCount), icon: Clock3 },
     { key: 'assets', label: tr('已完成'), value: projectNumber(completedCount), icon: Clapperboard },
     { key: 'cost', label: tr('累计实扣费用'), value: money(totalSpent), icon: Coins },
@@ -258,7 +331,8 @@ const sourceCounts = computed<Record<SourceFilter, number>>(() => {
     else series++
   }
   const erasure = erasureTasks.value.length
-  return { all: allItems.length + erasure, series, clip, remake, erasure }
+  const dubbing = dubbingTasks.value.length
+  return { all: allItems.length + erasure + dubbing, series, clip, remake, erasure, dubbing }
 })
 
 const sourcePillItems = computed<AppFilterPillItem[]>(() => {
@@ -267,13 +341,18 @@ const sourcePillItems = computed<AppFilterPillItem[]>(() => {
     { value: 'series', label: projectSourceLabel('series'), icon: Clapperboard },
     { value: 'clip', label: projectSourceLabel('clip'), icon: Sparkles },
     { value: 'remake', label: projectSourceLabel('remake'), icon: Film },
-    { value: 'erasure', label: tr('去水印 / 去字幕'), icon: Eraser },
+    { value: 'erasure', label: tr('视频编辑'), icon: Eraser },
+    { value: 'dubbing', label: tr('短剧出海'), icon: Languages },
   ]
   return defs.map(d => ({
     value: d.value,
     label: d.label,
     icon: d.icon,
-    showCount: Boolean(overview.value || (d.value === 'erasure' && !erasureLoading.value)),
+    showCount: Boolean(
+      overview.value
+      || (d.value === 'erasure' && !erasureLoading.value)
+      || (d.value === 'dubbing' && !dubbingLoading.value),
+    ),
     count: projectNumber(sourceCounts.value[d.value]),
   }))
 })
@@ -297,6 +376,7 @@ const stats = computed<AppStatRibbonItem[]>(() => {
   const remakes = items.filter(item => projectSource(item) === 'remake')
   const clips = items.filter(item => projectSource(item) === 'clip')
   const erasures = sourceFilter.value === 'all' ? erasureTasks.value : []
+  const dubbings = sourceFilter.value === 'all' ? dubbingTasks.value : []
   const count = (key: string, label: string, value: number, icon: typeof Image, tooltip = ''): AppStatRibbonItem => ({
     key,
     label,
@@ -305,7 +385,7 @@ const stats = computed<AppStatRibbonItem[]>(() => {
     icon,
     tooltip,
   })
-  const result: AppStatRibbonItem[] = [count('projects', tr('作品总数'), items.length + erasures.length, FolderOpen)]
+  const result: AppStatRibbonItem[] = [count('projects', tr('作品总数'), items.length + erasures.length + dubbings.length, FolderOpen)]
   if (sourceFilter.value === 'clip') {
     result.push(
       count('images', tr('图片'), clips.filter(p => p.clip?.kind === 'image' || p.clip?.kind === 'gif').length, Image, tr('含 GIF 动图')),
@@ -318,9 +398,9 @@ const stats = computed<AppStatRibbonItem[]>(() => {
       count('analyzed', tr('已拆解原片'), remakes.reduce((n, p) => n + (p.remake?.analyzed_count ?? 0), 0), Clapperboard),
       count('shots', tr('分镜数'), remakes.reduce((n, p) => n + p.production.shot_count, 0), Image),
     )
-  } else if (sourceFilter.value === 'all' && (clips.length || remakes.length || erasures.length)) {
-    const activeTotal = items.filter(p => p.production.state === 'in_progress').length + erasures.filter(isErasureTaskActive).length
-    const readyTotal = items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length
+  } else if (sourceFilter.value === 'all' && (clips.length || remakes.length || erasures.length || dubbings.length)) {
+    const activeTotal = items.filter(p => p.production.state === 'in_progress').length + erasures.filter(isErasureTaskActive).length + dubbings.filter(isDubbingTaskActive).length
+    const readyTotal = items.filter(p => p.production.state === 'ready').length + erasures.filter(t => t.status === TaskStatusEnum.COMPLETED).length + dubbings.filter(t => t.status === TaskStatusEnum.COMPLETED).length
     result.push(
       count('active', tr('制作中'), activeTotal, Clock3),
       count('ready', tr('已有结果'), readyTotal, Clapperboard),
@@ -344,7 +424,12 @@ const stats = computed<AppStatRibbonItem[]>(() => {
     const pendingRecords = items.reduce((sum, p) => sum + (pendingCosts.value.get(p.id) ?? 0), 0)
     const projectTotal = items.reduce((sum, p) => sum + Math.round((costs.value.get(p.id) ?? 0) * 1_000_000), 0)
     const erasureTotal = erasures.reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0)
-    const total = (projectTotal + erasureTotal) / 1_000_000
+    // Project-linked dubbing tasks (`novel_id != null`) are already included in `api.billingProjects()` (`projectTotal`).
+    // Only add standalone uploaded dubbing tasks (`!t.novel_id`) so total spend is never double-counted.
+    const standaloneDubbingTotal = dubbings
+      .filter(t => !t.novel_id)
+      .reduce((sum, t) => sum + Math.round(Number(t.actual_cost ?? 0) * 1_000_000), 0)
+    const total = (projectTotal + erasureTotal + standaloneDubbingTotal) / 1_000_000
     const showPendingPlaceholder = costState.value === 'ready' && total === 0 && pendingRecords > 0
     const tooltip = pendingRecords > 0
       ? `${costHint.value} · ${tr('{p0} 条调用费用待结算，实际成本会自动更新。', { p0: pendingRecords })}`
@@ -384,6 +469,7 @@ const aspectOptions = computed(() => [
   { value: 'all', label: tr('全部画幅') },
   { value: '9:16', label: tr('9:16 竖屏') },
   { value: '3:4', label: tr('3:4 竖版') },
+  { value: '1:1', label: tr('1:1 方屏') },
   { value: '4:3', label: tr('4:3 标准') },
   { value: '16:9', label: tr('16:9 宽屏') },
   { value: '21:9', label: tr('21:9 超宽屏') },
@@ -447,6 +533,64 @@ function removeLocalErasureTask(taskId: string) {
   erasureTasks.value = erasureTasks.value.filter(task => task.id !== taskId)
 }
 
+let dubbingPollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopDubbingPolling() {
+  if (dubbingPollTimer !== null) {
+    clearInterval(dubbingPollTimer)
+    dubbingPollTimer = null
+  }
+}
+
+async function pollActiveDubbingTasks() {
+  const activeIds = dubbingTasks.value.filter(isDubbingTaskActive).map(task => task.id)
+  if (!activeIds.length) {
+    stopDubbingPolling()
+    return
+  }
+  const results = await Promise.allSettled(activeIds.map(id => api.dubbingTask(id)))
+  const updates = new Map<string, DubbingTaskItem>()
+  for (const res of results) {
+    if (res.status === 'fulfilled' && res.value.data) {
+      updates.set(res.value.data.id, res.value.data)
+    }
+  }
+  if (updates.size) {
+    dubbingTasks.value = dubbingTasks.value.map(task => updates.get(task.id) ?? task)
+  }
+}
+
+watch(
+  () => dubbingTasks.value.some(isDubbingTaskActive),
+  hasActive => {
+    if (hasActive && dubbingPollTimer === null) {
+      dubbingPollTimer = setInterval(() => { void pollActiveDubbingTasks() }, 2500)
+    } else if (!hasActive) {
+      stopDubbingPolling()
+    }
+  },
+  { immediate: true },
+)
+
+function removeLocalDubbingTask(taskId: string) {
+  dubbingTasks.value = dubbingTasks.value.filter(task => task.id !== taskId)
+}
+
+async function loadDubbing(revision: number, background = false) {
+  if (!background || !dubbingTasks.value.length) dubbingLoading.value = true
+  dubbingError.value = ''
+  try {
+    const response = await api.dubbingTasks({ page: 1, page_size: 60 })
+    if (revision === requestRevision) dubbingTasks.value = response.data.items
+  } catch (error) {
+    if (revision === requestRevision && sourceFilter.value === 'dubbing' && !background) {
+      dubbingError.value = error instanceof Error ? error.message : tr('加载失败，请重试')
+    }
+  } finally {
+    if (revision === requestRevision) dubbingLoading.value = false
+  }
+}
+
 async function loadErasure(revision: number, background = false) {
   if (!background || !erasureTasks.value.length) erasureLoading.value = true
   erasureError.value = ''
@@ -471,6 +615,7 @@ async function load(options: { background?: boolean } = {}) {
   }
   void loadCosts(revision, background)
   void loadErasure(revision, background)
+  void loadDubbing(revision, background)
   try {
     const result = (await api.projectOverview()).data
     if (revision === requestRevision) {
@@ -527,6 +672,8 @@ function resetFilters() {
   stateFilter.value = 'all'
   erasureKindFilter.value = 'all'
   erasureStateFilter.value = 'all'
+  dubbingLangFilter.value = 'all'
+  dubbingStateFilter.value = 'all'
   sort.value = 'updated'
   page.value = 1
 }
@@ -638,7 +785,7 @@ function refreshOnFocus() {
   if (!loading.value) void load({ background: true })
 }
 onMounted(() => { void load(); window.addEventListener('focus', refreshOnFocus) })
-onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevision; window.removeEventListener('focus', refreshOnFocus) })
+onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPolling(); ++requestRevision; window.removeEventListener('focus', refreshOnFocus) })
 </script>
 
 <template>
@@ -649,14 +796,26 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
         ? tr('下载作品包后，在本地猫影的项目列表中选择「导入作品」。')
         : tr('集中管理短剧剧集、视频重制、单次创作与去水印成片，支持卡片与表格双视图切换。')"
     >
-      <template v-if="editable && auth.deploymentRole === 'studio'" #actions>
-        <input ref="filePicker" type="file" hidden accept=".zip,application/zip" @change="uploadProject">
-        <AppButton variant="secondary" size="sm" :loading="importing" @click="filePicker?.click()">
-          <Upload v-if="!importing" :size="15" />{{ importing ? tr('正在导入') : tr('导入作品') }}
+      <template v-if="auth.deploymentRole === 'studio'" #actions>
+        <AppButton
+          variant="secondary"
+          size="sm"
+          :loading="exporting"
+          :title="tr('导出最近 100 条诊断日志')"
+          data-test="export-diagnostics-btn"
+          @click="downloadDiagnostics"
+        >
+          <Download v-if="!exporting" :size="15" />{{ tr('导出诊断日志') }}
         </AppButton>
-        <RouterLink to="/create/short-drama" class="projects-page__create">
-          <Plus :size="17" aria-hidden="true" />{{ tr('新建项目') }}
-        </RouterLink>
+        <template v-if="editable">
+          <input ref="filePicker" type="file" hidden accept=".zip,application/zip" @change="uploadProject">
+          <AppButton variant="secondary" size="sm" :loading="importing" @click="filePicker?.click()">
+            <Upload v-if="!importing" :size="15" />{{ importing ? tr('正在导入') : tr('导入作品') }}
+          </AppButton>
+          <RouterLink to="/create/short-drama" class="projects-page__create">
+            <Plus :size="17" aria-hidden="true" />{{ tr('新建项目') }}
+          </RouterLink>
+        </template>
       </template>
     </AppPageHeader>
 
@@ -682,12 +841,17 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
         <AppSearchInput
           v-model="search"
           :aria-label="tr('搜索项目名称')"
-          :placeholder="sourceFilter === 'erasure' ? tr('搜索视频文件名') : tr('搜索作品名称、标签、模式或画幅…')"
+          :placeholder="sourceFilter === 'erasure' || sourceFilter === 'dubbing' ? tr('搜索视频文件名') : tr('搜索作品名称、标签、模式或画幅…')"
         />
         <template v-if="sourceFilter === 'erasure'">
           <AppSelect v-model="erasureKindFilter" :options="erasureKindOptions" :ariaLabel="tr('处理类型')" />
           <AppSelect v-model="aspectFilter" :options="aspectOptions" :ariaLabel="tr('画幅比例')" />
           <AppSelect v-model="erasureStateFilter" :options="erasureStateOptions" :ariaLabel="tr('创作状态')" />
+        </template>
+        <template v-else-if="sourceFilter === 'dubbing'">
+          <AppSelect v-model="dubbingLangFilter" :options="dubbingLangOptions" :ariaLabel="tr('目标语种')" />
+          <AppSelect v-model="aspectFilter" :options="aspectOptions" :ariaLabel="tr('画幅比例')" />
+          <AppSelect v-model="dubbingStateFilter" :options="erasureStateOptions" :ariaLabel="tr('创作状态')" />
         </template>
         <template v-else>
           <AppSelect v-if="sourceFilter === 'series' || sourceFilter === 'all'" v-model="typeFilter" :options="typeOptions" :ariaLabel="tr('项目类型')" />
@@ -712,7 +876,7 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
     <template v-if="sourceFilter === 'erasure'">
       <AppStatRibbon
         :items="erasureStats"
-        :aria-label="tr('去水印与去字幕统计')"
+        :aria-label="tr('视频编辑统计')"
       />
       <div class="projects-library">
         <ProjectsTableView
@@ -742,6 +906,45 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
           :editable="editable"
           @update="erasureTasks = $event"
           @retry="loadErasure(requestRevision)"
+        />
+      </div>
+    </template>
+
+    <!-- Dedicated Drama Overseas Dubbing Tab -->
+    <template v-else-if="sourceFilter === 'dubbing'">
+      <AppStatRibbon
+        :items="dubbingStats"
+        :aria-label="tr('短剧出海统计')"
+      />
+      <div class="projects-library">
+        <ProjectsTableView
+          v-if="viewMode === 'table' && filteredDubbingTabEntries.length"
+          :entries="filteredDubbingTabEntries"
+          :editable="editable"
+          :show-billing="true"
+          :costs="costs"
+          :pending-costs="pendingCosts"
+          :cost-state="costState"
+          :deleting-ids="deletingIds"
+          :exporting-ids="exportsByProject"
+          :allow-sort="false"
+          @download="downloadProject"
+          @cancel-download="cancelDownload"
+          @remove="remove"
+          @erasure-removed="removeLocalErasureTask"
+          @dubbing-removed="removeLocalDubbingTask"
+        />
+        <DramaTranslationTaskLibrary
+          v-else
+          :tasks="dubbingTasks.filter(erasureMatchesAspect)"
+          :loading="dubbingLoading"
+          :error="dubbingError"
+          :lang-filter="dubbingLangFilter"
+          :state-filter="dubbingStateFilter"
+          :search="search"
+          :editable="editable"
+          @update="dubbingTasks = $event"
+          @retry="loadDubbing(requestRevision)"
         />
       </div>
     </template>
@@ -804,10 +1007,16 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
                   @remove="remove"
                 />
                 <ErasureTaskCard
-                  v-else
+                  v-else-if="entry.kind === 'erasure'"
                   :task="entry.task"
                   :editable="editable"
                   @removed="removeLocalErasureTask"
+                />
+                <DramaTranslationTaskCard
+                  v-else
+                  :task="entry.task"
+                  :editable="editable"
+                  @removed="removeLocalDubbingTask"
                 />
               </template>
             </div>
@@ -829,6 +1038,7 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
               @cancel-download="cancelDownload"
               @remove="remove"
               @erasure-removed="removeLocalErasureTask"
+              @dubbing-removed="removeLocalDubbingTask"
               @change-sort="sort = $event"
             />
           </template>
@@ -878,11 +1088,6 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
         <AppButton variant="secondary" :loading="loading" @click="load()">{{ tr('重新加载') }}</AppButton>
       </template>
     </AppEmptyState>
-
-    <details v-if="auth.deploymentRole === 'studio'" class="projects-support">
-      <summary>{{ tr('技术支持') }}</summary>
-      <AppButton variant="ghost" size="sm" :loading="exporting" @click="downloadDiagnostics">{{ tr('导出最近 100 条诊断日志') }}</AppButton>
-    </details>
   </main>
 </template>
 
@@ -1103,23 +1308,6 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); ++requestRevisi
 .projects-view-fade-leave-to {
   opacity: 0;
   transform: translateY(4px);
-}
-
-.projects-support {
-  margin-top: 24px;
-  color: var(--app-text-secondary);
-  font-size: 12px;
-}
-
-.projects-support summary {
-  width: fit-content;
-  padding: 5px 0;
-  cursor: pointer;
-}
-
-.projects-support summary:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
 }
 
 @container projects (min-width: 1380px) {

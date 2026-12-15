@@ -283,3 +283,33 @@ def compute_erasure_cost(seconds: float, pricing: dict | None, *, expected_type:
     if type(seconds) not in {int, float} or not isfinite(seconds) or seconds <= 0:
         raise ValueError("缺少有效的视频处理时长")
     return _money(_as_decimal(seconds) * _as_decimal(pricing["price_per_second"]) * _discount(pricing))
+
+
+SEED_AUDIO_PRICING_TYPES = {"audio_enhancement", "drama_dubbing"}
+
+
+def validate_seed_audio_pricing(pricing: dict | None, *, expected_type: str | None = None) -> dict:
+    """校验 SeedAudio-1.5 音频增强 / 短剧出海按分钟计费配置。"""
+    if not isinstance(pricing, dict):
+        raise ValueError("费用配置必须是对象")
+    kind = pricing.get("type")
+    if kind not in SEED_AUDIO_PRICING_TYPES or (expected_type and kind != expected_type):
+        raise ValueError("音频增强/短剧出海费用类型不匹配")
+    if pricing.get("billing_unit") != "minute" or pricing.get("currency", "CNY") != "CNY":
+        raise ValueError("音频增强/短剧出海必须按人民币每分钟计费")
+    price = pricing.get("price_per_minute")
+    if isinstance(price, bool) or not isinstance(price, (int, float)) or not isfinite(price) or price < 0:
+        raise ValueError("请填写有效的每分钟单价")
+    discount = pricing.get("discount", 1)
+    if isinstance(discount, bool) or not isinstance(discount, (int, float)) or not isfinite(discount) or discount <= 0:
+        raise ValueError("折扣倍数 discount 必须为正数")
+    return pricing
+
+
+def compute_seed_audio_cost(seconds: float, pricing: dict | None, *, expected_type: str | None = None) -> Decimal:
+    """按实际输出时长（秒折算分钟）计算 SeedAudio-1.5 音频增强或短剧出海费用。"""
+    validate_seed_audio_pricing(pricing, expected_type=expected_type)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not isfinite(seconds) or seconds <= 0:
+        raise ValueError("缺少有效的音频处理时长")
+    minutes = _as_decimal(seconds) / Decimal("60")
+    return _money(minutes * _as_decimal(pricing["price_per_minute"]) * _discount(pricing))

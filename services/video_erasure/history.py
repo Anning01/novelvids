@@ -18,20 +18,24 @@ from models.chapter_export import ChapterExport
 from models.novel import Novel
 from models.scene import Scene
 from models.video import Video
+from prompts.seed_audio import build_episode_seed_audio_enhancement_script
 from schemas.video_erasure import ErasureUploadOut
+from services.language import configured_language
 from services.oss import oss, resolve_media_url
 from services.remake.history import RemakeHistoryCatalog
 from services.remake.history_snapshot import RemakeHistorySnapshotService
 from services.video.merge import video_merger
 from services.video_enhancement.media import export_media
 from services.video_erasure.service import (
-    MAX_ERASURE_BYTES,
+    MAX_VIDEO_EDIT_UPLOAD_BYTES,
+    prefer_local_media_storage,
     probe_video_file,
+    probe_video_fps_safe,
     resolve_erasure_poster_pair,
     store_media_file,
     try_extract_erasure_poster,
 )
-from utils.enums import TaskStatusEnum
+from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 from utils.messages import localized_message
 
 
@@ -60,7 +64,7 @@ async def _inspect_chapter(chapter: Chapter) -> dict:
             path = export_media.local_path(export.media_ref)
             if path.is_file():
                 size_bytes = path.stat().st_size
-        reason = localized_message("视频文件不能超过 3 GB") if size_bytes > MAX_ERASURE_BYTES else None
+        reason = localized_message("视频文件不能超过 5 GB") if size_bytes > MAX_VIDEO_EDIT_UPLOAD_BYTES else None
         return {
             "chapter_id": chapter.id,
             "episode_number": chapter.number,
@@ -101,8 +105,8 @@ async def _inspect_chapter(chapter: Chapter) -> dict:
     if missing:
         labels = "、".join(f"镜头 {sequence}" for sequence in missing)
         reason = f"{labels} 尚无已完成视频"
-    elif total_size > MAX_ERASURE_BYTES:
-        reason = localized_message("视频文件不能超过 3 GB")
+    elif total_size > MAX_VIDEO_EDIT_UPLOAD_BYTES:
+        reason = localized_message("视频文件不能超过 5 GB")
     return {
         "chapter_id": chapter.id,
         "episode_number": chapter.number,
@@ -202,7 +206,7 @@ async def list_history_projects(
         if exp := export_by_chapter.get(cid):
             probe = exp.get("output_probe") or {}
             sz = int(probe.get("size_bytes") or probe.get("size") or 0)
-            return sz <= MAX_ERASURE_BYTES
+            return sz <= MAX_VIDEO_EDIT_UPLOAD_BYTES
         sc_list = scenes_by_chapter.get(cid)
         if not sc_list:
             return False
@@ -218,7 +222,7 @@ async def list_history_projects(
                 return False
             vmeta = chosen.get("metadata") if isinstance(chosen.get("metadata"), dict) else {}
             total_sz += int(vmeta.get("size_bytes") or vmeta.get("file_size") or 0)
-        return total_sz <= MAX_ERASURE_BYTES
+        return total_sz <= MAX_VIDEO_EDIT_UPLOAD_BYTES
 
     projects: list[dict] = []
     for novel in novels:
@@ -245,6 +249,20 @@ async def list_history_projects(
     }
 
 
+async def _build_chapter_audio_prompt(chapter_id: int, duration_seconds: float) -> str:
+    lang = await configured_language()
+    scenes = await Scene.filter(chapter_id=chapter_id).order_by("sequence", "id")
+    scene_prompts = [
+        (sc.sequence, float(sc.duration or 0), str(sc.prompt or sc.description or ""))
+        for sc in scenes
+    ]
+    return build_episode_seed_audio_enhancement_script(
+        scene_prompts,
+        total_duration_seconds=duration_seconds,
+        language=lang,
+    )
+
+
 async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUploadOut:
     chapter = await Chapter.get_or_none(id=chapter_id).select_related("novel")
     if chapter is None:
@@ -253,7 +271,17 @@ async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUpl
 
     export = await _completed_export(chapter.id)
     filename = f"{chapter.novel.name}-第{chapter.number}集.mp4"
-    key = f"{'uploads/' if oss.enabled else ''}video-erasure/sources/{ctx.team_id or 0}/{uuid4().hex}.mp4"
+    keep_local = await prefer_local_media_storage(
+        ctx.team_id,
+        task_types=(
+            AiTaskTypeEnum.drama_dubbing.value,
+            AiTaskTypeEnum.watermark_removal.value,
+            AiTaskTypeEnum.subtitle_removal.value,
+            AiTaskTypeEnum.video_enhancement.value,
+            AiTaskTypeEnum.audio_enhancement.value,
+        ),
+    )
+    key = f"video-erasure/sources/{ctx.team_id or 0}/{uuid4().hex}.mp4"
 
     if export is not None and export.media_ref:
         async with AsyncExitStack() as stack:
@@ -264,12 +292,14 @@ async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUpl
             else:
                 source_path = await stack.enter_async_context(export_media.materialize(export.media_ref))
             size_bytes = source_path.stat().st_size
-            if size_bytes > MAX_ERASURE_BYTES:
-                raise HTTPException(413, localized_message("视频文件不能超过 3 GB"))
+            if size_bytes > MAX_VIDEO_EDIT_UPLOAD_BYTES:
+                raise HTTPException(413, localized_message("视频文件不能超过 5 GB"))
             duration, width, height = await probe_video_file(source_path)
-            ref = await store_media_file(source_path, key, "video/mp4")
+            fps = await probe_video_fps_safe(source_path)
+            ref = await store_media_file(source_path, key, "video/mp4", keep_local=keep_local)
             await try_extract_erasure_poster(source_path, ref, f"hist-{chapter.id}")
         poster_url, poster_thumbnail_url = resolve_erasure_poster_pair(ref)
+        audio_prompt = await _build_chapter_audio_prompt(chapter.id, duration)
         return ErasureUploadOut(
             source_media_ref=ref,
             source_url=resolve_media_url(ref) or ref,
@@ -278,8 +308,11 @@ async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUpl
             duration_seconds=duration,
             width=width,
             height=height,
+            fps=fps,
             poster_url=poster_url,
             poster_thumbnail_url=poster_thumbnail_url,
+            default_audio_prompt=audio_prompt,
+            chapter_id=chapter.id,
         )
 
     scenes = await Scene.filter(chapter_id=chapter.id).order_by("sequence", "id")
@@ -312,12 +345,14 @@ async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUpl
         merged = tmp / "merged.mp4"
         await asyncio.to_thread(video_merger.merge_paths, local_paths, str(merged))
         size_bytes = merged.stat().st_size
-        if size_bytes > MAX_ERASURE_BYTES:
-            raise HTTPException(413, localized_message("视频文件不能超过 3 GB"))
+        if size_bytes > MAX_VIDEO_EDIT_UPLOAD_BYTES:
+            raise HTTPException(413, localized_message("视频文件不能超过 5 GB"))
         duration, width, height = await probe_video_file(merged)
-        ref = await store_media_file(merged, key, "video/mp4")
-        await try_extract_erasure_poster(merged, key if oss.enabled else ref, f"hist-merge-{chapter.id}")
+        fps = await probe_video_fps_safe(merged)
+        ref = await store_media_file(merged, key, "video/mp4", keep_local=keep_local)
+        await try_extract_erasure_poster(merged, ref, f"hist-merge-{chapter.id}")
     poster_url, poster_thumbnail_url = resolve_erasure_poster_pair(ref)
+    audio_prompt = await _build_chapter_audio_prompt(chapter.id, duration)
     return ErasureUploadOut(
         source_media_ref=ref,
         source_url=resolve_media_url(ref) or ref,
@@ -326,6 +361,9 @@ async def stage_history_episode(chapter_id: int, ctx: AuthContext) -> ErasureUpl
         duration_seconds=duration,
         width=width,
         height=height,
+        fps=fps,
         poster_url=poster_url,
         poster_thumbnail_url=poster_thumbnail_url,
+        default_audio_prompt=audio_prompt,
+        chapter_id=chapter.id,
     )

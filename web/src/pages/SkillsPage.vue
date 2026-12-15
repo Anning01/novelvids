@@ -72,6 +72,7 @@ const importing = ref(false)
 let loadVersion = 0
 
 const currentTaskMeta = computed(() => tasks.find(item => item.value === task.value) ?? tasks[0]!)
+const builtinDefaultId = computed(() => (task.value === 'storyboard' ? -1 : 0))
 
 const taskPillItems = computed(() =>
   tasks.map(item => ({
@@ -127,8 +128,8 @@ const summaryStats = computed<AppStatRibbonItem[]>(() => {
     {
       key: 'default',
       label: tr('当前默认生效'),
-      value: defaultSkill?.name || tr('内置默认'),
-      hint: defaultId.value === 0 ? tr('系统内置') : tr('自定义优先'),
+      value: defaultSkill?.name ? (defaultSkill.builtin ? tr(defaultSkill.name) : defaultSkill.name) : tr('内置默认'),
+      hint: defaultId.value <= 0 ? tr('系统内置') : tr('自定义优先'),
       icon: Star,
       tone: 'warning',
     },
@@ -297,8 +298,9 @@ function saved(skill: CreativeSkill) {
   if (exists) {
     skills.value = skills.value.map(item => (item.id === skill.id ? skill : item))
   } else {
-    const [first, ...rest] = skills.value
-    skills.value = first?.builtin ? [first, skill, ...rest] : [skill, ...skills.value]
+    const builtins = skills.value.filter(item => item.builtin)
+    const customs = skills.value.filter(item => !item.builtin)
+    skills.value = [...builtins, skill, ...customs]
   }
   status.value = tr('Skill 已保存，下一次生成时生效')
 }
@@ -309,7 +311,7 @@ async function setDefault(skill: CreativeSkill) {
   try {
     await skillsApi.setDefault(task.value, skill.id)
     defaultId.value = skill.id
-    status.value = skill.id === 0 ? tr('已恢复为系统内置默认 Skill') : tr('已设为我的默认 Skill')
+    status.value = skill.builtin ? tr('已恢复为系统内置默认 Skill') : tr('已设为我的默认 Skill')
   } catch (caught) {
     error.value = (caught as Error).message
   } finally {
@@ -318,7 +320,7 @@ async function setDefault(skill: CreativeSkill) {
 }
 
 async function restoreBuiltinDefault() {
-  const builtin = skills.value.find(item => item.builtin)
+  const builtin = skills.value.find(item => item.id === builtinDefaultId.value) ?? skills.value.find(item => item.builtin)
   if (builtin) {
     await setDefault(builtin)
   }
@@ -330,7 +332,7 @@ async function toggle(skill: CreativeSkill) {
   try {
     const { data } = await skillsApi.setActive(skill.id, !skill.is_active, skill.version ?? 1)
     skills.value = skills.value.map(item => (item.id === data.id ? data : item))
-    if (!data.is_active && defaultId.value === data.id) defaultId.value = 0
+    if (!data.is_active && defaultId.value === data.id) defaultId.value = builtinDefaultId.value
     status.value = data.is_active ? tr('Skill 已启用') : tr('Skill 已停用')
   } catch (caught) {
     error.value = (caught as Error).message
@@ -353,7 +355,7 @@ async function removeSkill(skill: CreativeSkill) {
   try {
     await skillsApi.remove(skill.id)
     skills.value = skills.value.filter(item => item.id !== skill.id)
-    if (defaultId.value === skill.id) defaultId.value = 0
+    if (defaultId.value === skill.id) defaultId.value = builtinDefaultId.value
     status.value = tr('已删除 Skill：{p0}', { p0: skill.name })
   } catch (caught) {
     error.value = (caught as Error).message
@@ -383,7 +385,7 @@ function resetFilters() {
       </template>
       <template #actions>
         <AppButton
-          v-if="defaultId !== 0"
+          v-if="defaultId !== builtinDefaultId"
           type="button"
           variant="ghost"
           size="sm"
@@ -557,14 +559,14 @@ function resetFilters() {
                 {{ skill.builtin ? tr('系统内置') : tr('我的 Skill') }}
               </AppBadge>
               <span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span>
-              <span v-if="!skill.builtin && skill.version" class="version-chip">v{{ skill.version }}</span>
+              <span v-if="skill.version_label" class="version-chip">{{ skill.version_label }}</span>
               <AppBadge :tone="skill.is_active ? 'success' : 'muted'" class="card-state-badge">
                 {{ skill.is_active ? tr('已启用') : tr('已停用') }}
               </AppBadge>
             </div>
 
-            <h3 class="card-title">{{ skill.name }}</h3>
-            <p class="card-desc">{{ skill.description || tr('暂无说明') }}</p>
+            <h3 class="card-title">{{ skill.builtin ? tr(skill.name) : skill.name }}</h3>
+            <p class="card-desc">{{ (skill.builtin && skill.description ? tr(skill.description) : skill.description) || tr('暂无说明') }}</p>
 
             <div class="card-footer">
               <span class="card-updated">{{ formatUpdatedAt(skill.updated_at, skill.builtin) }}</span>
@@ -612,11 +614,11 @@ function resetFilters() {
             <td>
               <div class="skill-name-cell">
                 <div class="skill-name">
-                  <span class="skill-name__text">{{ skill.name }}</span>
+                  <span class="skill-name__text">{{ skill.builtin ? tr(skill.name) : skill.name }}</span>
                   <span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span>
-                  <span v-if="!skill.builtin && skill.version" class="version-chip">v{{ skill.version }}</span>
+                  <span v-if="skill.version_label" class="version-chip">{{ skill.version_label }}</span>
                 </div>
-                <p class="skill-desc">{{ skill.description || tr('暂无说明') }}</p>
+                <p class="skill-desc">{{ (skill.builtin && skill.description ? tr(skill.description) : skill.description) || tr('暂无说明') }}</p>
               </div>
             </td>
             <td>

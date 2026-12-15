@@ -101,13 +101,36 @@ ASR_PRICING: dict[str, dict] = {
     },
 }
 
+# SeedAudio-1.5 模型（火山方舟刊例价：含视频多模态参考生音频 6.00 元/分钟，视频翻配 4.00 元/分钟）
+SEED_AUDIO_PRICING: dict[int, dict] = {
+    15: {
+        "type": "audio_enhancement",
+        "currency": "CNY",
+        "billing_unit": "minute",
+        "price_per_minute": 6.00,
+    },
+    16: {
+        "type": "drama_dubbing",
+        "currency": "CNY",
+        "billing_unit": "minute",
+        "price_per_minute": 4.00,
+    },
+}
+
+
 def pricing_for(config: AiModelConfig) -> dict | None:
     """返回给定模型的官方默认定价；未知模型返回 None。"""
     if config.image_model_type and config.image_model_type in IMAGE_PRICING:
         return IMAGE_PRICING[config.image_model_type]
     if config.video_model_type and config.video_model_type in VIDEO_PRICING:
         return VIDEO_PRICING[config.video_model_type]
-    if getattr(config, "task_type", None) == 9 or 9 in (getattr(config, "task_types", None) or []):
+    tasks = list(getattr(config, "task_types", None) or [])
+    if getattr(config, "task_type", None) is not None and config.task_type not in tasks:
+        tasks.append(config.task_type)
+    for seed_task, default_pricing in SEED_AUDIO_PRICING.items():
+        if seed_task in tasks and "seed-audio" in (config.model or "").lower():
+            return dict(default_pricing)
+    if 9 in tasks:
         model = (config.model or "").lower()
         for key, prices in ASR_PRICING.items():
             if key in model:

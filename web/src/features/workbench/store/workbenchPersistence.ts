@@ -13,6 +13,7 @@ export interface SavedNodeLayout {
 
 export interface SavedWorkbenchStateV2 {
   version: 2
+  autoGrouped?: boolean
   viewport: WorkbenchViewport
   canvasSize: { width: number; height: number }
   nodes: Record<string, SavedNodeLayout>
@@ -55,6 +56,7 @@ export function parseWorkbenchState(serialized: string): SavedWorkbenchStateV2 |
       || !Number.isFinite(viewport.zoom)) return null
     return {
       version: WORKBENCH_LAYOUT_VERSION,
+      ...(value.autoGrouped === true ? { autoGrouped: true } : {}),
       viewport,
       canvasSize: value.canvasSize && Number.isFinite(value.canvasSize.width) && Number.isFinite(value.canvasSize.height)
         ? value.canvasSize

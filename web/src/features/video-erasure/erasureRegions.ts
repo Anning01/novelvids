@@ -157,7 +157,29 @@ export function formatMsShort(ms?: number): string {
 export function describeErasureParamsSummary(
   params: ErasureParams | null | undefined,
   translate: (text: string, vars?: Record<string, string | number>) => string,
+  kind?: ErasureKind,
 ): string {
+  if (kind === 'enhance_video' || (!kind && params?.resolution)) {
+    const res = String(params?.resolution || '1080p').toUpperCase()
+    return translate('目标清晰度 {p0}', { p0: res })
+  }
+  if (kind === 'enhance_audio' || (!kind && (params?.prompt || params?.output_format || params?.intent_preset))) {
+    const fmt = params?.output_format === 'ogg_opus'
+      ? 'OGG'
+      : String(params?.output_format || 'wav').toUpperCase()
+    const sr = params?.sample_rate ? `${Number((params.sample_rate / 1000).toFixed(1))}kHz` : ''
+    const presetLabels: Record<string, string> = {
+      auto_foley: translate('智能拟音与环境声'),
+      clean_dialogue: translate('对白清晰与原声修复'),
+      cinematic_bgm: translate('补充契合氛围配乐'),
+      action_impact: translate('强化动作材质音效'),
+    }
+    const rawPrompt = (params?.prompt || params?.initial_wish || '').replace(/\s+/g, ' ').trim()
+    const snippet = rawPrompt
+      ? (rawPrompt.length > 24 ? `${rawPrompt.slice(0, 24)}…` : rawPrompt)
+      : (params?.intent_preset && presetLabels[params.intent_preset]) || translate('智能拟音与环境声')
+    return [fmt, sr, snippet].filter(Boolean).join(' · ')
+  }
   const effective = params ?? { mode: 'auto' as ErasureMode }
   const parts: string[] = [
     effective.mode === 'regions'

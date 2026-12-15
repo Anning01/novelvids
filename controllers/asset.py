@@ -785,6 +785,13 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
                     (skipped_variants if variant else skipped).append(variant.id if variant else asset.id)
             ordered = graph.missing_ordered([(asset.id, variant.id if variant else None) for asset, variant in targets])
             targets = [(graph.assets[asset_id], graph.variants.get(variant_id)) for asset_id, variant_id in ordered]
+            prompt_language = (
+                await general_config_controller.get_prompt_language()
+                if payload.scene_reference_layout
+                else None
+            )
+            from prompts.reference import apply_scene_reference_layout
+            from utils.enums import AssetTypeEnum
             settings = {'model_config_id': payload.model_config_id, 'clarity': payload.clarity,
                 'resolution': payload.clarity, 'aspect_ratio': payload.aspect_ratio,
                 'output_format': payload.output_format, 'generation_count': 1}
@@ -805,11 +812,38 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
                         (skipped_variants if variant else skipped).append(target.id)
                         continue
                     metadata = {**(target.metadata or {}), **settings}
+                    next_traits: str | None = None
+                    if payload.scene_reference_layout and asset.asset_type == AssetTypeEnum.scene.value:
+                        metadata['reference_layout'] = payload.scene_reference_layout
+                        source_traits = (target.base_traits or asset.base_traits or '').strip()
+                        if source_traits:
+                            next_traits = apply_scene_reference_layout(
+                                source_traits,
+                                layout=payload.scene_reference_layout,
+                                aspect_ratio=payload.aspect_ratio,
+                                language=prompt_language or 'zh',
+                            )
+                        if isinstance(metadata.get('editor_form'), dict):
+                            metadata['editor_form'] = {
+                                **metadata['editor_form'],
+                                'reference_layout': payload.scene_reference_layout,
+                                **({'base_traits': next_traits} if next_traits is not None else {}),
+                            }
                     if variant:
-                        await self.patch_variant(asset.id, variant.id, AssetVariantPatch(metadata=metadata))
+                        patch_payload = (
+                            AssetVariantPatch(metadata=metadata, base_traits=next_traits)
+                            if next_traits is not None
+                            else AssetVariantPatch(metadata=metadata)
+                        )
+                        await self.patch_variant(asset.id, variant.id, patch_payload)
                         task = await self.reference(asset.id, variant_id=variant.id, team_id=team_id, user_id=user_id)
                     else:
-                        await self.patch(asset.id, AssetPatch(metadata=metadata))
+                        patch_payload = (
+                            AssetPatch(metadata=metadata, base_traits=next_traits)
+                            if next_traits is not None
+                            else AssetPatch(metadata=metadata)
+                        )
+                        await self.patch(asset.id, patch_payload)
                         task = await self.reference(asset.id, team_id=team_id, user_id=user_id)
                     tasks.append(task)
                 finally:

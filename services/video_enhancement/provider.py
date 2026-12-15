@@ -82,6 +82,14 @@ class MediaKitClient:
 
     async def query(self, task_id: str) -> MediaKitTask:
         result = await self._request('GET', '/api/v1/tasks/' + quote(task_id, safe=''))
+        raw_status = str(result.get("status") or "").strip().lower()
+        if raw_status == "succeeded":
+            result = {**result, "status": "completed"}
+        elif raw_status in {"queued", "pending", "in_progress"}:
+            result = {**result, "status": "processing"}
+        inner = result.get("result")
+        if isinstance(inner, dict) and not inner.get("video_url") and isinstance(inner.get("url"), str) and inner["url"].strip():
+            result = {**result, "result": {**inner, "video_url": inner["url"].strip()}}
         if result.get("status") == "failed":
             # Some gateways put the reason next to status; others nest it under error.
             reason = platform_error_text(result, secret=self.api_key, request_id=self.last_request_id)

@@ -36,6 +36,7 @@ import { moveOrder, normalizeComposerConfig, orderedComposerInputs, type Compose
 import { nodeCapabilities } from '../config/nodeCapabilities'
 import { workbenchNodeHandles } from '../graph/handleCapabilities'
 import { isAbortError, pollUntilTerminal, WorkbenchLoadEpoch } from '../execution/workbenchAsync'
+import { hasWorkflowLayoutChanges, isWorkflowGroupSection } from '../layout/workflowGroupLayout'
 import { isManualNodeKind, parseWorkbenchState, type SavedNodeLayout, serializeWorkbenchState, WORKBENCH_LAYOUT_VERSION } from './workbenchPersistence'
 
 type AssetTask = Pick<AiTask, 'id' | 'error_message'> & { status?: TaskStatusEnum }
@@ -163,6 +164,9 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     mediaEdges: [] as WorkbenchEdge[],
     viewport: { x: 0, y: 0, zoom: 1 } as WorkbenchViewport,
     loadedLayoutSize: null as NodeSize | null,
+    autoGrouped: false,
+    needsInitialWorkflowGroups: false,
+    pendingGroupedKeys: [] as string[],
     loadEpoch: markRaw(new WorkbenchLoadEpoch()),
     pendingControllers: [] as AbortController[],
     pendingSceneSaves: markRaw(new Map<number, Promise<void>>()),
@@ -356,6 +360,13 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       layout.manualEdges = layout.manualEdges.filter(edge => !touches(edge))
       if (restoring) {
         layout.manualNodes.push(...entry.layout.manualNodes.filter(node => affected.has(node.key)))
+        for (const section of entry.layout.manualNodes.filter(isWorkflowGroupSection)) {
+          const members = Array.isArray(section.data.node_keys) ? section.data.node_keys : []
+          if (members.some(key => typeof key === 'string' && affected.has(key))
+            && !layout.manualNodes.some(existing => existing.key === section.key)) {
+            layout.manualNodes.push(cloneValue({ ...section, data: { ...section.data, node_keys: [] } }))
+          }
+        }
         for (const key of [...affected, ...entry.hiddenKeys]) {
           if (entry.layout.nodes[key]) layout.nodes[key] = entry.layout.nodes[key]
         }
@@ -374,6 +385,8 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         const members = (original?.data.node_keys ?? []) as string[]
         section.data.node_keys = restoring ? [...kept, ...members.filter(key => affected.has(key))] : kept
       }
+      layout.manualNodes = layout.manualNodes.filter(node => !isWorkflowGroupSection(node)
+        || ((node.data.node_keys as string[] | undefined)?.length ?? 0) > 0)
       this.scenes = scenes
       this.rebuildGraph()
       const visibleKeys = new Set([...this.nodes.filter(node => !isPersistableManualNode(node)), ...layout.manualNodes].map(node => node.key))
@@ -384,6 +397,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       try {
         localStorage.setItem(this.layoutKey(), serializeWorkbenchState({
           version: WORKBENCH_LAYOUT_VERSION,
+          ...(this.autoGrouped ? { autoGrouped: true } : {}),
           viewport: this.viewport,
           canvasSize: { width: 0, height: 0 },
           nodes: Object.fromEntries(this.nodes.map(item => [item.key, {
@@ -400,8 +414,21 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       try {
         const current = localStorage.getItem(this.layoutKey())
         const legacy = current ? null : localStorage.getItem(this.legacyLayoutKey())
+        const fromLocalStorage = Boolean(current || legacy)
         const saved = parseWorkbenchState(current || legacy || (imported ? JSON.stringify(imported) : ''))
-        if (!saved) return
+        if (!saved) {
+          this.autoGrouped = false
+          this.needsInitialWorkflowGroups = true
+          this.pendingGroupedKeys = []
+          return
+        }
+        const hasSections = saved.manualNodes.some(item => item.kind === 'section')
+        const hasImportedFraming = !fromLocalStorage && (
+          Object.keys(saved.nodes).length > 0
+          || (saved.canvasSize.width > 0 && saved.canvasSize.height > 0)
+        )
+        this.autoGrouped = Boolean(saved.autoGrouped || hasSections || hasImportedFraming)
+        this.needsInitialWorkflowGroups = !this.autoGrouped && !hasSections
         this.loadedLayoutSize = saved.canvasSize
         this.viewport = saved.viewport
         this.manualNodes = saved.manualNodes.filter(isPersistableManualNode)
@@ -415,7 +442,11 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
           }
           if (value) { item.position = value.position; if (value.size !== undefined && item.kind !== 'image_media' && item.kind !== 'video_media') item.size = value.size; item.zIndex = value.zIndex; item.data.ui = value.ui }
         })
-        placeNewMediaNodes(this.nodes, new Set(Object.keys(saved.nodes)))
+        const savedNodeKeys = new Set(Object.keys(saved.nodes))
+        placeNewMediaNodes(this.nodes, savedNodeKeys)
+        this.pendingGroupedKeys = !this.needsInitialWorkflowGroups && this.nodes.some(isWorkflowGroupSection)
+          ? this.nodes.filter(item => !savedNodeKeys.has(item.key)).map(item => item.key)
+          : []
         if (!current && legacy) localStorage.setItem(this.layoutKey(), serializeWorkbenchState(saved))
         if (current || legacy) return saved.nodes
       } catch { /* ignore invalid local layout */ }
@@ -424,6 +455,9 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       const epoch = this.loadEpoch.begin()
       this.pendingHistory = null
       this.loadedLayoutSize = null
+      this.autoGrouped = false
+      this.needsInitialWorkflowGroups = false
+      this.pendingGroupedKeys = []
       if (this.clipboardNode?.kind === 'asset' && (this.novelId !== novelId || this.chapterId !== chapterId)) this.clipboardNode = null
       this.loading = true; this.novelId = novelId; this.chapterId = chapterId
       this.assetGenerationErrors = {}
@@ -563,9 +597,36 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         }
       })
       this.nodes.push(...materializedNodes)
+      const liveKeys = new Set(this.nodes.filter(item => item.kind !== 'section').map(item => item.key))
+      const emptyWorkflowSections = new Set<string>()
+      for (const section of this.nodes) {
+        if (!isWorkflowGroupSection(section)) continue
+        const validMembers = (Array.isArray(section.data.node_keys) ? section.data.node_keys : [])
+          .filter((key): key is string => typeof key === 'string' && liveKeys.has(key))
+        section.data = { ...section.data, node_keys: validMembers }
+        if (!validMembers.length) emptyWorkflowSections.add(section.key)
+      }
+      if (emptyWorkflowSections.size) {
+        this.nodes = this.nodes.filter(item => !emptyWorkflowSections.has(item.key))
+        this.manualNodes = this.manualNodes.filter(item => !emptyWorkflowSections.has(item.key))
+      }
       this.edges = [...edges, ...validMediaEdges, ...materialized.edges]
     },
+    applyWorkflowGroupResult(sections: WorkbenchNode[], positions: Record<string, Point>, markAutoGrouped = true) {
+      const changed = hasWorkflowLayoutChanges(this.nodes, sections, positions)
+      const nonWorkflowNodes = this.nodes.filter(item => !isWorkflowGroupSection(item))
+      const clonedSections = sections.map(section => cloneValue(section))
+      this.nodes = [...nonWorkflowNodes, ...clonedSections]
+      for (const item of this.nodes) {
+        const next = positions[item.key]
+        if (next) item.position = { ...next }
+      }
+      this.manualNodes = this.nodes.filter(isPersistableManualNode)
+      if (markAutoGrouped && clonedSections.length > 0) this.autoGrouped = true
+      return changed
+    },
     applyWorkbenchBootstrap(bootstrap: WorkbenchBootstrap) {
+      const previousKeys = new Set(this.nodes.map(item => item.key))
       this.chapter = bootstrap.chapter
       this.projectConfig = bootstrap.project_config || defaultProjectConfig()
       this.remakeSource = bootstrap.remake_source || null
@@ -573,6 +634,12 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.scenes = bootstrap.scenes
       this.videos = bootstrap.videos
       this.rebuildGraph()
+      if (!this.autoGrouped && !this.nodes.some(item => item.kind === 'section')) {
+        this.needsInitialWorkflowGroups = true
+      } else if (this.nodes.some(isWorkflowGroupSection)) {
+        const added = this.nodes.filter(item => !previousKeys.has(item.key)).map(item => item.key)
+        if (added.length) this.pendingGroupedKeys = [...new Set([...this.pendingGroupedKeys, ...added])]
+      }
     },
     async refreshRemakeWorkingSet() {
       const response = await api.workbenchBootstrap(this.novelId, this.chapterId)

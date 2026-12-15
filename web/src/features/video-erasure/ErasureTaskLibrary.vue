@@ -52,7 +52,7 @@ function handleRemoved(taskId: string) {
 </script>
 
 <template>
-  <section class="erasure-library" :aria-label="tr('AI 去水印与去字幕')">
+  <section class="erasure-library" :aria-label="tr('视频编辑')">
     <div v-if="loading && !tasks.length" class="erasure-library__state" role="status">
       <RefreshCcw class="spin" :size="18" />
       <span>{{ tr('正在加载处理记录…') }}</span>
@@ -73,13 +73,15 @@ function handleRemoved(taskId: string) {
     <AppEmptyState
       v-else-if="!filtered.length"
       :icon="Film"
-      :title="tr('暂无去水印或去字幕记录')"
-      :description="tr('上传视频后，所有去水印和去字幕的处理进度与成片都会汇总在这里。')"
+      :title="tr('暂无视频编辑记录')"
+      :description="tr('上传视频或选择已制作剧集后，去水印、去字幕、视频画质增强与音频增强的进度和版本都会汇总在这里。')"
     >
       <template #actions>
         <div class="erasure-library__empty-links">
-          <RouterLink to="/create/watermark-removal">{{ tr('去去除水印') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
-          <RouterLink to="/create/subtitle-removal">{{ tr('去去除字幕') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'remove_watermark' } }">{{ tr('去去除水印') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'remove_subtitles' } }">{{ tr('去去除字幕') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'enhance_video' } }">{{ tr('去视频增强') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
+          <RouterLink :to="{ path: '/create/video-edit', query: { kind: 'enhance_audio' } }">{{ tr('去音频增强') }}<ArrowRight :size="14" aria-hidden="true" /></RouterLink>
         </div>
       </template>
     </AppEmptyState>

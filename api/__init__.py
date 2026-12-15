@@ -13,6 +13,7 @@ from api.scene import router as scene_router
 from api.video import router as video_router
 from api.video_export import router as video_export_router
 from api.video_erasure import router as video_erasure_router
+from api.drama_dubbing import router as drama_dubbing_router
 from api.media_library import router as media_library_router
 from api.workbench import router as workbench_router
 from api.remake import router as remake_router
@@ -51,6 +52,7 @@ api_router.include_router(system_settings_router, prefix="/system-settings", tag
 api_router.include_router(file_router, prefix="/file", tags=["文件管理"])
 api_router.include_router(video_export_router, prefix="/video/exports", tags=["成片导出"])
 api_router.include_router(video_erasure_router, prefix="/video-erasure", tags=["AI去水印与去字幕"])
+api_router.include_router(drama_dubbing_router, prefix="/drama-dubbing", tags=["短剧出海与多语种翻译"])
 api_router.include_router(video_router, prefix="/video", tags=["视频生成"])
 api_router.include_router(media_library_router, prefix="/media-library", tags=["媒体资源库"])
 api_router.include_router(workbench_router, prefix="/workbench", tags=["创作画布"])

@@ -47,7 +47,15 @@ class BillingStatements:
         if snapshot_id is None:
             latest = await BalanceTransaction.all().order_by('-id').first()
             snapshot_id = latest.id if latest else 0
-        query = BalanceTransaction.filter(type='consume', id__lte=snapshot_id)
+        refunded_usage_ids = BalanceTransaction.filter(
+            type='adjust',
+            change_amount__gt=0,
+            usage_record_id__not_isnull=True,
+            id__lte=snapshot_id,
+        ).values('usage_record_id')
+        query = BalanceTransaction.filter(type='consume', id__lte=snapshot_id).exclude(
+            usage_record_id__in=Subquery(refunded_usage_ids)
+        )
         if filters.team_id is not None:
             query = query.filter(team_id=filters.team_id)
         if filters.user_id is not None:
@@ -108,7 +116,18 @@ class BillingStatements:
             if not batch:
                 break
             for row in await self.rows(batch):
-                category = {'text': '文本', 'image': '生图', 'video': '视频', 'media_processing': '画质增强', 'asr': '语音识别', 'voice_design': '音色设计', 'remove_watermark': 'AI去水印', 'remove_subtitles': 'AI去字幕'}.get(row.billing_type)
+                category = {
+                    'text': '文本',
+                    'image': '生图',
+                    'video': '视频',
+                    'media_processing': '画质增强',
+                    'asr': '语音识别',
+                    'voice_design': '音色设计',
+                    'remove_watermark': 'AI去水印',
+                    'remove_subtitles': 'AI去字幕',
+                    'audio_enhancement': '音频增强',
+                    'drama_dubbing': '短剧出海',
+                }.get(row.billing_type)
                 task = AiTaskTypeEnum(row.task_type).nickname if row.task_type in AiTaskTypeEnum.values() else ''
                 status = TaskStatusEnum(row.task_status).nickname if row.task_status in TaskStatusEnum.values() else localized_message('未记录')
                 yield self.csv_row([row.id, row.created_at, row.team_id, row.team_name, row.user_id, row.user_name,

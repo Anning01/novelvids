@@ -128,6 +128,8 @@ function modalityLabel(value: string): string {
     voice_design: tr('音色设计'),
     remove_watermark: tr('AI去水印'),
     remove_subtitles: tr('AI去字幕'),
+    audio_enhancement: tr('音频增强'),
+    drama_dubbing: tr('短剧出海'),
   }
   return map[value] || value
 }
@@ -146,6 +148,8 @@ function taskLabel(value: number): string {
     12: tr('音色设计'),
     13: tr('AI去水印'),
     14: tr('AI去字幕'),
+    15: tr('音频质感增强'),
+    16: tr('短剧出海翻译'),
   }
   return map[value] || tr('任务 {p0}', { p0: value })
 }

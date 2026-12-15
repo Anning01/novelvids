@@ -29,7 +29,11 @@ async def settle_video(video):
             .first()
         )
         if usage is not None and usage.settlement_status != "legacy":
-            await ModelUsageRecord.filter(id=usage.id).update(status=accounting["status"])
+            if accounting["status"] in {4, 5}:
+                from services.billing.platform import waive_failed_usage_record
+                await waive_failed_usage_record(usage.id, status=accounting["status"])
+            else:
+                await ModelUsageRecord.filter(id=usage.id).update(status=accounting["status"])
         if usage is None:
             usage = await billing_recorder.record_video(
                 novel_id=metadata["novel_id"],

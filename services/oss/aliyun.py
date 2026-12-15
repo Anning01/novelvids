@@ -9,9 +9,11 @@ import base64
 import asyncio
 import hashlib
 import hmac
+import time
 from contextlib import asynccontextmanager
 from email.utils import formatdate
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 
@@ -41,6 +43,7 @@ class AliyunProvider(OSSProvider):
         public_base: str,
         access_key_id: str,
         access_key_secret: str,
+        private_read: bool = False,
     ):
         self.bucket = (bucket or "").strip()
         self.endpoint = _strip_endpoint_scheme(endpoint)
@@ -51,6 +54,7 @@ class AliyunProvider(OSSProvider):
         self.public_base = raw_pub
         self.access_key_id = (access_key_id or "").strip()
         self.access_key_secret = (access_key_secret or "").strip()
+        self.private_read = bool(private_read)
 
     @property
     def enabled(self) -> bool:
@@ -63,7 +67,33 @@ class AliyunProvider(OSSProvider):
 
     # ---- 公网访问地址（Bucket 为公共读，不签名） ----
 
+    def sign_get_url(self, key: str, expires_seconds: int = 14400) -> str:
+        """为私有阿里云 OSS 桶生成带有效期的 V1 签名读取地址（防止公共读盗刷流量）。
+
+        对长有效期读取地址按时间窗口对齐过期时间戳，使同一窗口内轮询返回完全相同的 URL，
+        避免前端 `<video>` / `<img>` 因签名每秒变化而重载重播或破坏浏览器缓存。
+        """
+        clean_key = key.lstrip("/")
+        ttl = max(60, int(expires_seconds))
+        now_ts = int(time.time())
+        if ttl >= 300:
+            window = min(1800, max(60, ttl // 4))
+            now_ts = (now_ts // window) * window
+        exp = now_ts + ttl
+        string_to_sign = f"GET\n\n\n{exp}\n/{self.bucket}/{clean_key}"
+        signature = _hmac_sign(self.access_key_secret, string_to_sign)
+        encoded_path = "/".join(quote(seg, safe="-_.~") for seg in clean_key.split("/"))
+        base = f"https://{self.bucket}.{self.endpoint}"
+        qs = (
+            f"OSSAccessKeyId={quote(self.access_key_id, safe='')}"
+            f"&Expires={exp}"
+            f"&Signature={quote(signature, safe='')}"
+        )
+        return f"{base}/{encoded_path}?{qs}"
+
     def public_url(self, key: str) -> str:
+        if self.private_read and self.enabled:
+            return self.sign_get_url(key)
         base = self.public_base or f"https://{self.bucket}.{self.endpoint}"
         return f"{base}/{key}"
 

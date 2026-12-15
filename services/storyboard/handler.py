@@ -90,21 +90,33 @@ class StoryboardTaskHandler(BaseTaskHandler):
             optimizer = execution.params.get('video_optimizer', {}) if execution else {}
             optimized = {}
             if optimizer.get('mode') == 'optimize':
-                from schemas.agent_workflow import CompletePrompt
-                from services.creation_agent.video_optimizer import optimizer_instructions
-                from prompts.video_optimizer import validate_asset_markers
-                for shot in storyboard.shots:
-                    async def validate_optimized(draft):
-                        validate_asset_markers(draft.prompt, shot.prompt)
-                    result = await execution.generate('video', {'segment': f'optimizer:{shot.sequence}', 'generic_prompt': shot.prompt,
-                        'submitted_media': [],
-                        'duration': shot.duration, 'selected_model_type': optimizer['model_type'],
-                        'reference_assets': [entity.model_dump() for entity in entities]}, CompletePrompt,
-                        additional_instructions=optimizer_instructions(optimizer), output_validator=validate_optimized,
-                        activity_label=localized_message('优化第 {p0}/{p1} 镜视频提示词',
-                                                         p0=shot.sequence, p1=len(storyboard.shots)))
-                    await validate_optimized(result)
-                    optimized[shot.sequence] = {'model_type': optimizer['model_type'], 'skill': optimizer['skill'], 'prompt': result.prompt}
+                fused_raw = api_metadata.get('fused_model_prompts') or {}
+                if fused_raw:
+                    from prompts.video_optimizer import normalize_fused_model_prompt
+                    for shot in storyboard.shots:
+                        normalized = normalize_fused_model_prompt(fused_raw.get(shot.sequence), shot.prompt)
+                        if normalized:
+                            optimized[shot.sequence] = {
+                                'model_type': optimizer['model_type'],
+                                'skill': optimizer['skill'],
+                                'prompt': normalized,
+                            }
+                else:
+                    from schemas.agent_workflow import CompletePrompt
+                    from services.creation_agent.video_optimizer import optimizer_instructions
+                    from prompts.video_optimizer import validate_asset_markers
+                    for shot in storyboard.shots:
+                        async def validate_optimized(draft):
+                            validate_asset_markers(draft.prompt, shot.prompt)
+                        result = await execution.generate('video', {'segment': f'optimizer:{shot.sequence}', 'generic_prompt': shot.prompt,
+                            'submitted_media': [],
+                            'duration': shot.duration, 'selected_model_type': optimizer['model_type'],
+                            'reference_assets': [entity.model_dump() for entity in entities]}, CompletePrompt,
+                            additional_instructions=optimizer_instructions(optimizer), output_validator=validate_optimized,
+                            activity_label=localized_message('优化第 {p0}/{p1} 镜视频提示词',
+                                                             p0=shot.sequence, p1=len(storyboard.shots)))
+                        await validate_optimized(result)
+                        optimized[shot.sequence] = {'model_type': optimizer['model_type'], 'skill': optimizer['skill'], 'prompt': result.prompt}
 
             # 4. 保存分镜到数据库
             scenes_created = await self._save_scenes(
@@ -261,6 +273,9 @@ class StoryboardTaskHandler(BaseTaskHandler):
                 prompt_params["segments"] = [segment.model_dump() for segment in shot.segments]
             if shot.visible_asset_names is not None:
                 prompt_params["visible_asset_names"] = shot.visible_asset_names
+            if api_metadata.get("visual_style_anchor"):
+                prompt_params["visual_style_anchor"] = api_metadata["visual_style_anchor"]
+                prompt_params["visual_style_anchor_sig"] = api_metadata.get("visual_style_anchor_sig", "")
             if shot.reference_only_types:
                 prompt_params["reference_only_types"] = list(shot.reference_only_types)
             duration_value = float(shot.duration.replace("s", ""))
@@ -292,22 +307,39 @@ class StoryboardTaskHandler(BaseTaskHandler):
             # 如果有拒绝信息，添加到 metadata
             if "refusal" in api_metadata:
                 scene_metadata["refusal"] = api_metadata["refusal"]
-            prompt = shot.prompt or format_storyboard_prompt(shot, prompt_language,
+            generic_prompt = shot.prompt or format_storyboard_prompt(shot, prompt_language,
                 entities=entities or [], strategy=strategy)
+            prompt = generic_prompt
             prompt_params['prompt_language'] = prompt_language
             prompt_params['rendering_version'] = 'agent-skills-v1'
             if execution:
                 prompt_params['prompt_contract_version'] = execution.params['output_contract']['version']
+                creative_method = execution.params.get('creative_method') or {}
+                if creative_method.get('version_label') or creative_method.get('name'):
+                    scene_metadata['storyboard_skill'] = {
+                        'id': creative_method.get('id', 0),
+                        'name': creative_method.get('name', ''),
+                        'version_label': creative_method.get('version_label', ''),
+                    }
             if optimized_prompts and shot.sequence in optimized_prompts:
-                prompt_params["model_optimized_prompt"] = optimized_prompts[shot.sequence]
-                prompt_params["generic_prompt"] = prompt
+                opt_entry = optimized_prompts[shot.sequence]
+                opt_text = opt_entry['prompt']
+                opt_model_type = opt_entry['model_type']
+                prompt_params["model_optimized_prompt"] = opt_entry
+                prompt_params["generic_prompt"] = generic_prompt
+                scene_metadata["generic_video_prompt"] = generic_prompt
+                scene_metadata["video_prompt_model"] = opt_model_type
+                scene_metadata["video_prompt_versions"] = {
+                    opt_model_type: {"prompt": opt_text, "input": ""},
+                }
+                prompt = opt_text
             if chapter.novel.storyboard_enabled:
                 import json
                 from prompts.skills.scripts.storyboard_sheets import prepare
                 from prompts.skill_pack import read_skill
                 templates = json.loads(read_skill("storyboard_sheet_templates"))[normalize_prompt_language(prompt_language)]
                 data = shot.model_dump()
-                data["prompt"] = prompt
+                data["prompt"] = generic_prompt
                 prompt_params["storyboard_sheet"] = prepare({"shots": [data]}, templates)[0]
             # 镜头实际引用的资产 ID，持久化到 scene.assets（与画布工作流共用同一份引用数据）
             referenced_asset_ids = list(dict.fromkeys(

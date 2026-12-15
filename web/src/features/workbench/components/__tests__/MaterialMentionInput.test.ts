@@ -220,4 +220,33 @@ describe('material mention input', () => {
     expect(container.querySelector('[data-asset-category="person"]')).toHaveClass('is-asset-person');
     expect(container.querySelector('[data-asset-category="item"]')).toHaveClass('is-asset-item');
   });
+
+  it.each(['light', 'dark'] as const)('edits inline duration capsule via click popover in %s theme', async (theme) => {
+    document.documentElement.dataset.appTheme = theme;
+    try {
+      const { container, emitted } = render(MaterialMentionInput, {
+        props: {
+          modelValue: '镜号：1 | 场次：夜晚 | 大殿 | @{镜头时长:3.5s} | 中景 | 平视 | 固定 | 推门 | 备注：无',
+          materials: [],
+          mentions: [],
+          label: '镜头画面 Prompt',
+        },
+      });
+
+      await waitFor(() => expect(container.querySelector('.workbench-inline-mention.is-duration')).not.toBeNull());
+      const durationPill = container.querySelector<HTMLElement>('.workbench-inline-mention.is-duration')!;
+      await fireEvent.click(durationPill);
+
+      const input = document.body.querySelector<HTMLInputElement>('.workbench-duration-editor input');
+      expect(input).not.toBeNull();
+      expect(input?.value).toBe('3.5');
+      await fireEvent.update(input!, '5.5');
+      await fireEvent.submit(document.body.querySelector<HTMLFormElement>('.workbench-duration-editor')!);
+
+      expect(emitted()['update:modelValue']?.at(-1)).toEqual([expect.stringContaining('@{镜头时长:5.5s}')]);
+      expect(document.body.querySelector('.workbench-duration-editor')).toBeNull();
+    } finally {
+      delete document.documentElement.dataset.appTheme;
+    }
+  });
 });

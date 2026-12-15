@@ -6,6 +6,7 @@ from services.oss.base import (
     normalize_media_url,
     oss,
     resolve_media_url,
+    resolve_verified_media_url,
 )
 
 __all__ = [
@@ -15,4 +16,5 @@ __all__ = [
     "normalize_media_url",
     "oss",
     "resolve_media_url",
+    "resolve_verified_media_url",
 ]

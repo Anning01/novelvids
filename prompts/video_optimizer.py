@@ -34,3 +34,77 @@ def render_optimizer_instructions(skill: str, files: dict[str, str]) -> str:
         'Submit the host structured output, not a bare YAML/text prompt, Markdown fence or explanation. '
         'Keep the official formatting within the string field.'
     )
+
+
+def fuse_storyboard_method_with_optimizer(method: dict, optimizer: dict) -> dict:
+    """Attach the complete video optimizer skill package to a single-pass storyboard generation run."""
+    if optimizer.get('mode') != 'optimize' or not optimizer.get('files'):
+        return method
+    skill_name = optimizer['skill']
+    optimizer_refs = [
+        {
+            'name': f'video-optimizer/{skill_name}/{rel_path}',
+            'content': content,
+            'render_placeholders': False,
+        }
+        for rel_path, content in sorted(optimizer['files'].items())
+    ]
+    fusion_note = (
+        f'\n\n## 单次融合直出目标视频模型提示词（{skill_name}）\n'
+        f'本次分镜拆解已选定目标视频模型（类型：{optimizer.get("model_type") or "default"}），'
+        f'参考资料中已完整附带该模型的官方提示词优化技能包 `video-optimizer/{skill_name}/*`。\n'
+        '请在同一次响应中同时完成以下两项职责：\n'
+        '1. **导演拆镜与结构化字段**：严格遵循上文分镜技能规范与 `shot_duration_range` 时长边界拆解剧本，'
+        '完整填写当前响应 Schema 要求的全部结构化字段与子镜头明细。\n'
+        f'2. **直出目标模型专项提示词（`model_prompt` 字段）**：严格按照 `video-optimizer/{skill_name}/*` 的完整写作规范、段落模板与多模态引用语法，'
+        '将本镜规划的全部子镜头（景别、机位角度、运镜、人物站位、微表情动作、台词语气、音效细节）无损编译为可提交给该视频模型的最终 `model_prompt` 正文（严禁将多子镜头退化压缩为笼统概述）：\n'
+        '   - 当前为自动化新视频生成场景，忽略技能包中升级命令（如 `npx`）、交互式追问或视频擦除/延长分支，只输出纯提示词正文，不含解释与代码块围栏；\n'
+        '   - 必须在 `model_prompt` 中保留本镜所有出场与发声资产的平台身份标记 `@{资产标准名}`（或 `@{资产标准名#形态名}`），'
+        '不可将花括号引用改写成无标记普通名字；若该模型语法需要 `@图片1` / `@音频1` 等编号，可按本镜出镜角色→场景→道具顺序绑定编号并同时保留 `@{资产标准名}`；\n'
+        '   - 严格遵循该模型技能对台词原文、音效标记及参数分离（不把画幅比例与总秒数写成接口指令句）的要求。'
+    )
+    return {
+        **method,
+        'instructions': method['instructions'] + fusion_note,
+        'references': [*method.get('references', []), *optimizer_refs],
+    }
+
+
+def normalize_fused_model_prompt(model_prompt: str | None, generic_prompt: str) -> str | None:
+    """Clean a fused one-pass model_prompt and deterministically restore any bare asset markers."""
+    raw = (model_prompt or '').strip()
+    if not raw:
+        return None
+    fenced = re.fullmatch(r'```(?:[a-zA-Z0-9_-]+)?\s*([\s\S]*?)\s*```', raw)
+    cleaned = (fenced[1] if fenced else raw).strip()
+    if not cleaned:
+        return None
+    required = sorted(asset_markers(generic_prompt), key=len, reverse=True)
+    present = asset_markers(cleaned)
+    still_missing: list[str] = []
+    for marker in required:
+        if marker in present:
+            continue
+        inner = marker[2:-1]  # strip @{ and }
+        at_plain = f'@{inner}'
+        if at_plain in cleaned:
+            cleaned = cleaned.replace(at_plain, marker)
+            present.add(marker)
+            continue
+        base_name = inner.split('#', 1)[0]
+        if inner in cleaned:
+            cleaned = cleaned.replace(inner, marker, 1)
+            present.add(marker)
+            continue
+        if base_name != inner and f'@{base_name}' in cleaned:
+            cleaned = cleaned.replace(f'@{base_name}', marker, 1)
+            present.add(marker)
+            continue
+        if base_name != inner and base_name in cleaned:
+            cleaned = cleaned.replace(base_name, marker, 1)
+            present.add(marker)
+            continue
+        still_missing.append(marker)
+    if still_missing:
+        cleaned = f'{cleaned}\n' + ' '.join(still_missing)
+    return cleaned

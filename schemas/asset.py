@@ -1,7 +1,7 @@
 
 from utils.messages import localized_message
 from datetime import datetime
-from typing import Optional, Any
+from typing import Any, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ConfigDict, PositiveInt, field_validator, model_validator
@@ -147,6 +147,7 @@ class AssetReferenceBatchCreate(BaseModel):
     clarity: str = Field(min_length=1)
     aspect_ratio: str = Field(min_length=1)
     output_format: str = Field(min_length=1)
+    scene_reference_layout: Optional[Literal['scene_four_view', 'scene_single_view']] = None
 
     @model_validator(mode='after')
     def require_targets(self):

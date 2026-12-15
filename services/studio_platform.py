@@ -407,6 +407,18 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                     await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
                     continue
 
+            if any(task in {AiTaskTypeEnum.audio_enhancement.value, AiTaskTypeEnum.drama_dubbing.value} for task in capabilities):
+                from services.billing.pricing import validate_seed_audio_pricing
+                expected_kind = "audio_enhancement" if capabilities[0] == AiTaskTypeEnum.audio_enhancement.value else "drama_dubbing"
+                try:
+                    if len(capabilities) != 1:
+                        raise ValueError
+                    validate_seed_audio_pricing(public_tariff(entry.pricing), expected_type=expected_kind)
+                except ValueError:
+                    unsupported[entry.id] = expected_kind
+                    await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
+                    continue
+
             if AiTaskTypeEnum.voice_design in capabilities:
                 from services.billing.pricing import validate_voice_design_pricing
                 try:
@@ -476,11 +488,12 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                 supports_tool_calls=entry.tool_calls,
                 supports_json_output=entry.json_output,
                 supports_strict_output=entry.strict_output,
-                # 非 OpenAI 原生协议分组（如 Anthropic/Gemini）经 chat_completions 转发时需在提示词附带 Schema；
-                # OpenAI 原生分组已由 response_format.json_schema 注入，避免重复下发大体积 Schema 拖慢首字延迟。
+                # 非 OpenAI 原生协议分组（如 Anthropic/Gemini）无论走 chat_completions 还是 responses 桥接，
+                # 上游本身没有 OpenAI 服务端 json_schema 语法约束，均需在提示词附带 Schema；
+                # OpenAI 原生分组已由 response_format / text.format 注入，避免重复下发大体积 Schema 拖慢首字延迟。
                 schema_in_prompt=bool(
                     entry.schema_in_prompt
-                    or (catalog.groups and entry.strict_output and entry.text_api == "chat_completions" and group_platform != "openai")
+                    or (catalog.groups and entry.strict_output and group_platform != "openai")
                 ),
                 text_api=entry.text_api,
                 processing_options=processing_options or None,

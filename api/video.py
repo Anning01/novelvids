@@ -1,7 +1,7 @@
 from api._production_request import production_request
 
 from utils.messages import localized_message
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 
 from pydantic import BaseModel, Field
 
@@ -174,6 +174,51 @@ async def get_video_generation_history(
 ):
     videos = await video_controller.generation_history(scene_id)
     return ResponseSchema(data=[VideoOut.model_validate(video) for video in videos])
+
+
+@router.get(
+    "/audio-enhancement/models",
+    summary="获取可用的 SeedAudio-1.5 音频质感增强模型与定价",
+    response_model=ResponseSchema,
+)
+async def get_audio_enhancement_models(ctx: AuthContext = Depends(get_auth_context)):
+    from services.seed_audio.audio_enhancement import list_audio_enhancement_models
+    return ResponseSchema(data=await list_audio_enhancement_models(ctx))
+
+
+@router.get(
+    "/{video_id}/audio-enhancement/draft",
+    summary="提取视频原始分镜台词与音色绑定草稿（用于手动修复读错字与音效补全）",
+    response_model=ResponseSchema,
+)
+async def get_video_audio_enhancement_draft(
+    video_id: int,
+    ctx: AuthContext = Depends(require_video_access),
+):
+    from services.seed_audio.audio_enhancement import build_video_audio_enhancement_draft
+    return ResponseSchema(data=await build_video_audio_enhancement_draft(video_id, ctx))
+
+
+@router.post(
+    "/{video_id}/audio-enhancement",
+    summary="对已有视频执行 SeedAudio-1.5 音频质感增强与台词重配（保留原视频并生成可切换新版本）",
+    response_model=ResponseSchema[VideoOut],
+)
+async def submit_video_audio_enhancement(
+    video_id: int,
+    payload: dict,
+    background_tasks: BackgroundTasks,
+    ctx: AuthContext = Depends(require_video_access),
+    __: AuthContext = _EDITOR,
+):
+    from schemas.drama_dubbing import VideoAudioEnhanceIn
+    from services.ai_task_executor import ai_task_executor
+    from services.seed_audio.audio_enhancement import enhance_existing_video_audio
+
+    parsed = VideoAudioEnhanceIn.model_validate(payload)
+    video, ai_task = await enhance_existing_video_audio(video_id, parsed, ctx)
+    background_tasks.add_task(ai_task_executor.run, ai_task)
+    return ResponseSchema(data=VideoOut.model_validate(video))
 
 
 @router.post(

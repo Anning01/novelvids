@@ -198,7 +198,7 @@ async def test_alipay_rsa2_sign_verify_and_page_or_precreate_orders(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_s3_hybrid_and_dynamic_oss_proxy_routing(monkeypatch):
+async def test_s3_hybrid_and_dynamic_oss_proxy_routing(monkeypatch, tmp_path):
     import httpx
     from services.oss.aliyun import AliyunProvider
     from services.oss.base import configure_oss_from_raw, oss
@@ -273,17 +273,42 @@ async def test_s3_hybrid_and_dynamic_oss_proxy_routing(monkeypatch):
         access_key_id="ali_ak",
         access_key_secret="ali_sk",
     )
-    hybrid = HybridProvider(primary=s3, temp_oss=ali, large_threshold_mb=1)  # 1MB threshold for test
+    registry_file = tmp_path / "hybrid_temp_keys.json"
+    hybrid = HybridProvider(
+        primary=s3,
+        temp_oss=ali,
+        large_threshold_mb=1,
+        registry_path=registry_file,
+    )  # 1MB threshold for test
 
     # 小图片 (<= 1MB) 走 Cloudflare R2
     await hybrid.put_bytes("uploads/1/small.webp", b"x" * 1024, "image/webp")
     assert "r2.cloudflarestorage.com" in calls[-1][1]
     assert hybrid.resolve_url("uploads/1/small.webp") == "https://cdn.cat.example/uploads/1/small.webp"
 
-    # 大参考视频 (> 1MB) 自动分流至阿里云广州 OSS
+    # 大参考视频 (> 1MB) 自动分流至阿里云广州 OSS，且重启后新实例仍保留路由记录
     await hybrid.put_bytes("uploads/1/big_ref.mp4", b"v" * (1024 * 1024 + 64), "video/mp4")
     assert "cat-gz-temp.oss-cn-guangzhou.aliyuncs.com" in calls[-1][1]
     assert hybrid.resolve_url("uploads/1/big_ref.mp4") == "https://gz-temp.cat.example/uploads/1/big_ref.mp4"
+
+    restarted_hybrid = HybridProvider(
+        primary=s3,
+        temp_oss=ali,
+        large_threshold_mb=1,
+        registry_path=registry_file,
+    )
+    assert restarted_hybrid.resolve_url("uploads/1/big_ref.mp4") == "https://gz-temp.cat.example/uploads/1/big_ref.mp4"
+
+    # 正式成片（/results/、/merged/ 等）即使 > 1MB 也必须永久写入 Cloudflare R2 主桶，绝不误入 2 天过期的临时桶
+    await hybrid.put_bytes(
+        "uploads/drama-dubbing/results/2/ep1-video.mp4",
+        b"v" * (1024 * 1024 + 64),
+        "video/mp4",
+    )
+    assert "r2.cloudflarestorage.com" in calls[-1][1]
+    assert hybrid.resolve_url("uploads/drama-dubbing/results/2/ep1-video.mp4") == (
+        "https://cdn.cat.example/uploads/drama-dubbing/results/2/ep1-video.mp4"
+    )
 
     # R2 404 时自动回退到阿里云 OSS 读取
     data = await hybrid.get_bytes("uploads/1/fallback.mp4")

@@ -15,6 +15,7 @@ from models.creation_agent import AgentMessage
 from models.usage_record import ModelUsageRecord
 from models.video import Video
 from models.video_erasure import VideoErasureTask
+from models.drama_dubbing import DramaDubbingTask
 from schemas.billing import ModelUsageRecordOut
 from utils.enums import AiTaskTypeEnum
 
@@ -63,7 +64,7 @@ def _sanitize_local_media_url(raw: Any) -> str | None:
 
 
 def _extract_prompt_preview(billing_type: str, task_type: int, req_params: Any, video_meta: Any) -> str | None:
-    if task_type == AiTaskTypeEnum.creation_agent.value or billing_type not in {'image', 'video'}:
+    if task_type == AiTaskTypeEnum.creation_agent.value or billing_type not in {'image', 'video', 'audio_enhancement'}:
         return None
     candidates: list[Any] = []
     if isinstance(video_meta, dict):
@@ -175,9 +176,14 @@ class BillingRecordView:
 
         balance_after_map: dict[int, Decimal] = {}
         if rec_ids:
+            refunded_ids = set(
+                await BalanceTransaction.filter(
+                    type='adjust', change_amount__gt=0, usage_record_id__in=rec_ids
+                ).values_list('usage_record_id', flat=True)
+            )
             for tx in await BalanceTransaction.filter(type='consume', usage_record_id__in=rec_ids).values('usage_record_id', 'balance_after'):
                 uid = tx.get('usage_record_id')
-                if uid is not None and tx.get('balance_after') is not None:
+                if uid is not None and uid not in refunded_ids and tx.get('balance_after') is not None:
                     balance_after_map[uid] = tx['balance_after']
 
         cfg_map: dict[int, dict[str, Any]] = {}
@@ -222,6 +228,17 @@ class BillingRecordView:
             ):
                 erasure_map[row['ai_task_id']] = row
 
+        dubbing_task_ids = [
+            item.ai_task_id for item in items
+            if item.ai_task_id and (item.billing_type == 'drama_dubbing' or item.task_type == 16)
+        ]
+        dubbing_map: dict[Any, dict[str, Any]] = {}
+        if dubbing_task_ids:
+            for row in await DramaDubbingTask.filter(ai_task_id__in=dubbing_task_ids).values(
+                'id', 'ai_task_id', 'progress', 'stage', 'source_media_ref', 'result_video_ref', 'result_audio_ref', 'finished_at', 'error_message',
+            ):
+                dubbing_map[row['ai_task_id']] = row
+
         enriched: list[ModelUsageRecordOut] = []
         for item in items:
             if item.record_kind == 'agent_conversation':
@@ -235,6 +252,7 @@ class BillingRecordView:
             video = video_map.get(item.video_id) if item.video_id else None
             export = export_map.get(item.ai_task_id) if item.ai_task_id else None
             erasure = erasure_map.get(item.ai_task_id) if item.ai_task_id else None
+            dubbing = dubbing_map.get(item.ai_task_id) if item.ai_task_id else None
 
             # Group metadata
             group_id = cfg.get('group_id') if cfg else None
@@ -243,6 +261,8 @@ class BillingRecordView:
             # Task ID
             if erasure and erasure.get('id'):
                 task_display_id = str(erasure['id'])
+            elif dubbing and dubbing.get('id'):
+                task_display_id = str(dubbing['id'])
             elif item.ai_task_id:
                 task_display_id = str(item.ai_task_id)
             elif item.video_id:
@@ -261,6 +281,7 @@ class BillingRecordView:
                 end_dt = (
                     (task.get('finished_at') if task else None)
                     or (erasure.get('finished_at') if erasure else None)
+                    or (dubbing.get('finished_at') if dubbing else None)
                     or (video.get('updated_at') if video and video.get('status') in {3, 4} else None)
                     or (raw_rec.updated_at if raw_rec else None)
                 )
@@ -275,11 +296,13 @@ class BillingRecordView:
                     pass
 
             # Progress & Stage
-            stage = (erasure.get('stage') if erasure else None) or (task.get('stage') if task else None)
+            stage = (erasure.get('stage') if erasure else None) or (dubbing.get('stage') if dubbing else None) or (task.get('stage') if task else None)
             if item.status == 3:
                 progress = 100
             elif erasure and erasure.get('progress') is not None:
                 progress = max(0, min(100, int(erasure['progress'])))
+            elif dubbing and dubbing.get('progress') is not None:
+                progress = max(0, min(100, int(dubbing['progress'])))
             elif task and task.get('progress'):
                 progress = max(0, min(100, int(task['progress'])))
             elif item.status in {1, 6}:
@@ -295,8 +318,36 @@ class BillingRecordView:
             resp_data = task.get('response_data') if task and isinstance(task.get('response_data'), dict) else {}
             req_params = task.get('request_params') if task and isinstance(task.get('request_params'), dict) else {}
 
-            if item.billing_type == 'video' or item.video_id is not None:
-                for cand in (video.get('url') if video else None, resp_data.get('url'), resp_data.get('video_url')):
+            if item.billing_type == 'audio_enhancement' or item.task_type == 15:
+                vmeta = (video.get('metadata') if video and isinstance(video.get('metadata'), dict) else None) or {}
+                for cand in (resp_data.get('result_media_ref'), resp_data.get('url'), video.get('url') if video else None):
+                    clean = _sanitize_local_media_url(cand)
+                    if clean and clean not in media_urls:
+                        media_urls.append(clean)
+                source_media_url = _sanitize_local_media_url(
+                    resp_data.get('source_media_ref') or req_params.get('source_media_ref') or vmeta.get('raw_video_url')
+                )
+            elif item.billing_type == 'drama_dubbing' or item.task_type == 16:
+                for cand in (
+                    dubbing.get('result_video_ref') if dubbing else None,
+                    resp_data.get('result_video_ref'),
+                    resp_data.get('url'),
+                    dubbing.get('result_audio_ref') if dubbing else None,
+                ):
+                    clean = _sanitize_local_media_url(cand)
+                    if clean and clean not in media_urls:
+                        media_urls.append(clean)
+                source_media_url = _sanitize_local_media_url(
+                    (dubbing.get('source_media_ref') if dubbing else None) or resp_data.get('source_media_ref')
+                )
+            elif item.billing_type == 'video' or item.video_id is not None:
+                vmeta = (video.get('metadata') if video and isinstance(video.get('metadata'), dict) else None) or {}
+                for cand in (
+                    vmeta.get('raw_video_url'),
+                    video.get('url') if video else None,
+                    resp_data.get('url'),
+                    resp_data.get('video_url'),
+                ):
                     clean = _sanitize_local_media_url(cand)
                     if clean and clean not in media_urls:
                         media_urls.append(clean)
@@ -349,6 +400,7 @@ class BillingRecordView:
             )
             err_msg = _sanitize_error_text(
                 (erasure.get('error_message') if erasure else None)
+                or (dubbing.get('error_message') if dubbing else None)
                 or (task.get('error_message') if task else None)
             )
 

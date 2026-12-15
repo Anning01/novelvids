@@ -22,6 +22,7 @@ import AppButton from '@/components/AppButton.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import CreationConfigBar from '@/components/CreationConfigBar.vue'
 import CreationEntryShell from '@/components/CreationEntryShell.vue'
+import VisualStylePicker from '@/components/VisualStylePicker.vue'
 import { prepareFolderBatch, type FolderVideoEntry } from '@/features/remake/folderEpisodes'
 import type { RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeUpload } from '@/types'
 
@@ -38,7 +39,6 @@ const shotLimit = ref<number | ''>('')
 const aspectRatio = ref('')
 const resolution = ref('')
 const styleKey = ref('auto')
-const customStylePrompt = ref('')
 const selectedFile = ref<File | null>(null)
 const stagedUpload = ref<RemakeUpload | null>(null)
 const uploadState = ref<UploadState>('empty')
@@ -59,18 +59,6 @@ const missingFolderEpisodes = ref<number[]>([])
 const gapConfirmed = ref(false)
 const uploadingFolder = ref(false)
 
-const customStyleSelected = computed(() => styleKey.value === 'custom')
-const visualStyleOptions = computed(() => [
-  { value: 'auto', get label() { return tr('AI 识别风格') } },
-  ...(capabilities.value?.styles ?? [])
-    .filter(style => style.key !== 'auto')
-    .map(style => ({
-      value: style.key,
-      get label() { return tr(style.label) },
-      image: `/style-thumbnails/${style.key}.png`,
-    })),
-  { value: 'custom', get label() { return tr('自定义风格') }, separator: true },
-])
 const sourceReady = computed(() => {
   if (sourceMode.value === 'single_upload') {
     return uploadState.value === 'ready' && Boolean(stagedUpload.value)
@@ -93,7 +81,6 @@ const canSubmit = computed(() => (
   && Boolean(aspectRatio.value)
   && Boolean(resolution.value)
   && Boolean(styleKey.value)
-  && (!customStyleSelected.value || Boolean(customStylePrompt.value.trim()))
   && !creating.value
 ))
 const fileMeta = computed(() => {
@@ -365,8 +352,8 @@ async function createProject() {
       ...(typeof shotLimit.value === 'number' ? { shot_duration_max: shotLimit.value } : {}),
       aspect_ratio: aspectRatio.value,
       resolution: resolution.value,
-      style_key: ['auto', 'custom'].includes(styleKey.value) ? null : styleKey.value,
-      custom_style_prompt: customStyleSelected.value ? customStylePrompt.value.trim() : null,
+      style_key: styleKey.value === 'auto' ? null : styleKey.value,
+      custom_style_prompt: null,
       idempotency_key: idempotencyKey.value,
       sources,
     })
@@ -511,16 +498,15 @@ onBeforeUnmount(() => {
         <AppSelect v-model="resolution" class="format-select" :ariaLabel="tr('清晰度')" :options="capabilities.resolutions">
           <template #leading><Monitor :size="15" /></template>
         </AppSelect>
-        <AppSelect v-model="styleKey" class="style-select" :ariaLabel="tr('视觉风格')" :menu-label="tr('风格')" :menu-width="230" :max-menu-height="404" align="end" :options="visualStyleOptions">
-          <template #leading="{ option }">
-            <img v-if="option?.image" class="select-thumbnail" :src="option.image" alt="" />
-            <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
-          </template>
-          <template #option-leading="{ option }">
-            <img v-if="option.image" class="select-thumbnail" :src="option.image" alt="" />
-            <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
-          </template>
-        </AppSelect>
+        <VisualStylePicker
+          v-model="styleKey"
+          class="style-select"
+          :aria-label="tr('视觉风格')"
+          :styles="capabilities.styles"
+          allow-auto
+          align="end"
+          @styles-change="capabilities ? (capabilities.styles = $event) : undefined"
+        />
       </CreationConfigBar>
 
       <div class="project-fields">
@@ -534,12 +520,6 @@ onBeforeUnmount(() => {
             :min="capabilities.shot_duration.minimum" :max="capabilities.shot_duration.maximum" step="1" required />
           <span>{{ tr('秒') }}</span>
         </label>
-      </div>
-
-      <div v-if="customStyleSelected" class="custom-prompt-panel">
-        <label for="remake-custom-style">{{ tr('自定义风格 Prompt') }}</label>
-        <textarea id="remake-custom-style" v-model="customStylePrompt" required maxlength="2000" rows="4" :placeholder="tr('描述材质、光影、色彩与镜头运动风格')" />
-        <small>{{ customStylePrompt.length }} / 2000</small>
       </div>
 
       <p v-if="errorMessage" class="form-error" role="alert">{{ errorMessage }}</p>
@@ -589,7 +569,6 @@ onBeforeUnmount(() => {
 .project-name-field:focus-within { outline: 2px solid var(--app-accent); outline-offset: 1px; }
 @media (max-width: 560px) { .project-fields { grid-template-columns: 1fr; } }
 .project-name-field { display: flex; min-height: 44px; align-items: center; gap: 12px; margin-top: 10px; padding: 0 14px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); box-shadow: var(--app-shadow); }.project-name-field span { flex: 0 0 auto; color: var(--app-text-secondary); font-size: 11px; font-weight: 650; }.project-name-field input { min-width: 0; flex: 1; border: 0; outline: 0; color: var(--app-text); background: transparent; font: inherit; font-size: 12px; }.project-name-field input::placeholder { color: var(--app-text-muted); }
-.custom-prompt-panel { position: relative; display: grid; gap: 8px; margin-top: 12px; padding: 14px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); }.custom-prompt-panel label { color: var(--app-text-secondary); font-size: 12px; font-weight: 600; }.custom-prompt-panel textarea { width: 100%; border: 0; outline: 0; color: var(--app-text); background: transparent; font: inherit; font-size: 13px; line-height: 1.7; resize: vertical; }.custom-prompt-panel small { justify-self: end; color: var(--app-text-muted); font-size: 10px; }
 .create-remake { position: relative; display: inline-flex; width: 100%; min-height: 52px; align-items: center; justify-content: center; margin-top: 14px; padding: 0 52px; border: 1px solid #5354ed; border-radius: 13px; color: #fff; background: #5b5cf6; box-shadow: 0 14px 30px rgb(91 92 246 / 22%); font-size: 14px; font-weight: 700; transition: transform .15s ease, background-color .15s ease, box-shadow .15s ease; }.create-remake > span { display: inline-flex; align-items: center; gap: 9px; }.create-remake .create-arrow { position: absolute; right: 20px; }.create-remake:hover:not(:disabled) { background: #4c4de8; box-shadow: 0 16px 34px rgb(91 92 246 / 28%); transform: translateY(-1px); }
 .source-panel-enter-active, .source-panel-leave-active { transition: opacity .16s ease, transform .16s ease; }.source-panel-enter-from, .source-panel-leave-to { opacity: 0; transform: translateY(5px); }
 .spin { animation: spin .9s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } }

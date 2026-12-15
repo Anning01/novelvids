@@ -98,6 +98,8 @@ const MODALITY_COLORS: Record<string, string> = {
   remove_subtitles: '#f97316',
   asr: '#6366f1',
   voice_design: '#14b8a6',
+  audio_enhancement: '#06b6d4',
+  drama_dubbing: '#2563eb',
 }
 
 const GROUP_PALETTE = ['#6366f1', '#8b5cf6', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#14b8a6', '#f97316']
@@ -112,6 +114,8 @@ const billingTypeLabel = (value: string) =>
     get voice_design() { return tr('音色设计') },
     get remove_watermark() { return tr('AI去水印') },
     get remove_subtitles() { return tr('AI去字幕') },
+    get audio_enhancement() { return tr('音频增强') },
+    get drama_dubbing() { return tr('短剧出海') },
   }[value] || value)
 
 const taskTypeLabel = (value: number) =>
@@ -128,6 +132,8 @@ const taskTypeLabel = (value: number) =>
     get 12() { return tr('音色设计') },
     get 13() { return tr('AI去水印') },
     get 14() { return tr('AI去字幕') },
+    get 15() { return tr('音频质感增强') },
+    get 16() { return tr('短剧出海翻译') },
   }[value] || tr('任务 {p0}', { p0: value }))
 
 const modalityPills = computed(() => [
@@ -136,6 +142,8 @@ const modalityPills = computed(() => [
   { value: 'image', label: tr('生图模型') },
   { value: 'text', label: tr('文本模型') },
   { value: 'media_processing', label: tr('画质增强') },
+  { value: 'audio_enhancement', label: tr('音频增强') },
+  { value: 'drama_dubbing', label: tr('短剧出海') },
   { value: 'erasure', label: tr('去水印 / 去字幕') },
   { value: 'audio', label: tr('语音 / 音色') },
 ])
@@ -201,6 +209,8 @@ const billingBreakdown = computed(() => {
     media_processing: 0,
     remove_watermark: 0,
     remove_subtitles: 0,
+    audio_enhancement: 0,
+    drama_dubbing: 0,
     asr: 0,
     voice_design: 0,
   }
@@ -214,11 +224,15 @@ const billingBreakdown = computed(() => {
     + (costMap.media_processing || 0)
     + (costMap.remove_watermark || 0)
     + (costMap.remove_subtitles || 0)
+    + (costMap.audio_enhancement || 0)
+    + (costMap.drama_dubbing || 0)
   const videoCount =
     (countMap.video || 0)
     + (countMap.media_processing || 0)
     + (countMap.remove_watermark || 0)
     + (countMap.remove_subtitles || 0)
+    + (countMap.audio_enhancement || 0)
+    + (countMap.drama_dubbing || 0)
   const total = summary.value?.total_cost || 0
   const pct = (val: number) => (total > 0 ? Math.min(100, Math.round((val / total) * 1000) / 10) : 0)
 
@@ -275,6 +289,40 @@ function formatShortDate(iso: string): string {
   if (!iso) return ''
   const parts = iso.split('-')
   return parts.length >= 3 ? `${parts[1]}-${parts[2]}` : iso
+}
+
+const MAX_DENSE_TREND_TICKS = 8
+
+const trendVisibleTickSet = computed(() => {
+  const total = trendPoints.value.length
+  const indices = new Set<number>()
+  if (total <= 0) return indices
+  if (total <= 9) {
+    for (let i = 0; i < total; i += 1) indices.add(i)
+    return indices
+  }
+  const last = total - 1
+  const step = Math.max(2, Math.ceil(last / (MAX_DENSE_TREND_TICKS - 1)))
+  const minTailGap = Math.max(2, Math.floor(step * 0.65))
+  indices.add(0)
+  for (let i = step; i < last; i += step) {
+    if (last - i >= minTailGap) {
+      indices.add(i)
+    }
+  }
+  indices.add(last)
+  return indices
+})
+
+function isTrendDateLabelVisible(idx: number): boolean {
+  const total = trendPoints.value.length
+  const hovered = hoveredTrendIdx.value
+  if (hovered === idx) return true
+  if (!trendVisibleTickSet.value.has(idx)) return false
+  if (hovered !== null && total > 9 && Math.abs(idx - hovered) <= 1) {
+    return false
+  }
+  return true
 }
 
 function trendSegmentHeights(pt: NonNullable<BillingSummary['daily_trend']>[number]) {
@@ -937,7 +985,17 @@ onUnmounted(() => {
                         <span v-else class="seg-single" style="height: 100%" />
                       </div>
                     </div>
-                    <span class="trend-x-label">{{ formatShortDate(pt.date) }}</span>
+                    <span
+                      class="trend-x-label"
+                      :class="{
+                        'is-visible': isTrendDateLabelVisible(idx),
+                        'is-hovered': hoveredTrendIdx === idx,
+                        'is-edge-start': trendPoints.length > 9 && idx === 0,
+                        'is-edge-end': trendPoints.length > 9 && idx === trendPoints.length - 1,
+                      }"
+                    >
+                      {{ isTrendDateLabelVisible(idx) ? formatShortDate(pt.date) : '' }}
+                    </span>
 
                     <!-- Hover Tooltip -->
                     <div v-if="hoveredTrendIdx === idx" class="trend-tooltip" role="tooltip">
@@ -1856,13 +1914,53 @@ onUnmounted(() => {
 .seg-single { background: linear-gradient(180deg, #6366f1, #8b5cf6); }
 
 .trend-x-label {
+  position: relative;
   height: 22px;
   display: flex;
   align-items: center;
-  font-size: 10px;
-  color: var(--app-text-muted, #8c92a4);
+  justify-content: center;
+  padding-top: 3px;
+  font-size: 10.5px;
+  font-weight: 540;
+  letter-spacing: 0.01em;
+  color: var(--app-text-secondary, #646b7d);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  pointer-events: none;
+}
+:root[data-app-theme='dark'] .trend-x-label {
+  color: #9ba3b8;
+}
+.trend-x-label.is-visible::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 1px;
+  height: 3px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--app-text-muted, #8c92a4) 55%, transparent);
+}
+.trend-x-label.is-edge-start {
+  align-self: flex-start;
+}
+.trend-x-label.is-edge-start.is-visible::before {
+  left: 8px;
+}
+.trend-x-label.is-edge-end {
+  align-self: flex-end;
+}
+.trend-x-label.is-edge-end.is-visible::before {
+  left: auto;
+  right: 8px;
+  transform: none;
+}
+.trend-x-label.is-hovered {
+  color: var(--app-accent, #5b5cf6);
+  font-weight: 700;
+}
+:root[data-app-theme='dark'] .trend-x-label.is-hovered {
+  color: #a5b4fc;
 }
 
 .trend-tooltip {

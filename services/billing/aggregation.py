@@ -14,6 +14,7 @@ from models.config import AiModelConfig
 from models.novel import Novel
 from models.usage_record import ModelUsageRecord
 from models.video_erasure import VideoErasureTask
+from models.drama_dubbing import DramaDubbingTask
 from services.billing.record_view import BillingRecordView
 from utils.page import QueryBuilder
 
@@ -100,9 +101,9 @@ async def _apply_dimension_filters(
         if mod == 'erasure':
             query = query.filter(billing_type__in=['remove_watermark', 'remove_subtitles'])
         elif mod == 'audio':
-            query = query.filter(billing_type__in=['asr', 'voice_design'])
+            query = query.filter(billing_type__in=['asr', 'voice_design', 'audio_enhancement', 'drama_dubbing'])
         elif mod == 'video_tools':
-            query = query.filter(billing_type__in=['media_processing', 'remove_watermark', 'remove_subtitles'])
+            query = query.filter(billing_type__in=['media_processing', 'remove_watermark', 'remove_subtitles', 'audio_enhancement', 'drama_dubbing'])
         else:
             query = query.filter(billing_type=mod)
 
@@ -163,6 +164,11 @@ async def _apply_dimension_filters(
                 ).exclude(ai_task_id__isnull=True).values_list('ai_task_id', flat=True)
                 if erasure_ai_ids:
                     or_conds.append(Q(ai_task_id__in=list(erasure_ai_ids)))
+                dubbing_ai_ids = await DramaDubbingTask.filter(
+                    id__icontains=clean_kw.lower()
+                ).exclude(ai_task_id__isnull=True).values_list('ai_task_id', flat=True)
+                if dubbing_ai_ids:
+                    or_conds.append(Q(ai_task_id__in=list(dubbing_ai_ids)))
 
         query = query.filter(Q(*or_conds, join_type='OR'))
 

@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+import json
+import logging
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import httpx
 
@@ -18,8 +21,22 @@ from services.oss.aliyun import AliyunProvider
 from services.oss.base import OSSProvider
 from services.oss.s3 import S3Provider
 
+logger = logging.getLogger(__name__)
+
 _TEMP_OSS_PREFIXES = ("remake/", "oss-temp/", "studio-temporary/")
+_PERMANENT_PRIMARY_PREFIXES = ("outputs/", "resources/")
+_PERMANENT_PRIMARY_SEGMENTS = ("/results/", "/merged/", "/exports/", "/posters/", "/subtitles/")
 _MAX_ROUTED_KEY_CACHE = 4096
+_DEFAULT_TEMP_KEYS_FILE = Path("data/hybrid_temp_keys.json")
+
+
+def _is_permanent_primary_key(key: str) -> bool:
+    """正式成片、合并剧集、字幕与封面衍生图必须永久写入 primary（R2/CDN），不得因体积分流至 2 天过期的 temp_oss。"""
+    clean = key.lstrip("/")
+    if clean.startswith(_PERMANENT_PRIMARY_PREFIXES):
+        return True
+    normalized = "/" + clean
+    return any(seg in normalized for seg in _PERMANENT_PRIMARY_SEGMENTS)
 
 
 class HybridProvider(OSSProvider):
@@ -32,6 +49,7 @@ class HybridProvider(OSSProvider):
         temp_oss: AliyunProvider,
         large_threshold_mb: int | float = 10,
         temp_expire_days: int = 2,
+        registry_path: Path | None = _DEFAULT_TEMP_KEYS_FILE,
     ) -> None:
         self.primary = primary
         self.temp_oss = temp_oss
@@ -39,25 +57,64 @@ class HybridProvider(OSSProvider):
         self.large_threshold_mb = mb
         self.threshold_bytes = int(mb * 1024 * 1024)
         self.temp_expire_days = max(1, int(temp_expire_days or 2))
+        self._registry_path = registry_path
         self._temp_keys: OrderedDict[str, bool] = OrderedDict()
+        self._load_persisted_temp_keys()
 
     @property
     def enabled(self) -> bool:
         return self.primary.enabled or self.temp_oss.enabled
 
+    def _load_persisted_temp_keys(self) -> None:
+        if not self._registry_path or not self._registry_path.is_file():
+            return
+        try:
+            items = json.loads(self._registry_path.read_text(encoding="utf-8"))
+            if isinstance(items, list):
+                for item in items[-_MAX_ROUTED_KEY_CACHE:]:
+                    if isinstance(item, str) and item:
+                        self._temp_keys[item] = True
+        except Exception:
+            logger.debug("Failed to read hybrid temp keys registry", exc_info=True)
+
+    def _persist_temp_keys(self) -> None:
+        if not self._registry_path:
+            return
+        try:
+            self._registry_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(list(self._temp_keys.keys()), ensure_ascii=False)
+            with NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=self._registry_path.parent,
+                prefix=".hybrid-keys-",
+                delete=False,
+            ) as tmp:
+                tmp.write(payload)
+                tmp_path = Path(tmp.name)
+            tmp_path.replace(self._registry_path)
+        except Exception:
+            logger.debug("Failed to persist hybrid temp keys registry", exc_info=True)
+
     def _mark_temp_key(self, key: str) -> None:
+        already_last = key in self._temp_keys
         self._temp_keys[key] = True
         self._temp_keys.move_to_end(key)
         while len(self._temp_keys) > _MAX_ROUTED_KEY_CACHE:
             self._temp_keys.popitem(last=False)
+            already_last = False
+        if not already_last:
+            self._persist_temp_keys()
 
     def _should_use_temp_oss(self, key: str, size_bytes: int | None = None) -> bool:
         if not self.temp_oss.enabled:
             return False
         if not self.primary.enabled:
             return True
-        if key.startswith(_TEMP_OSS_PREFIXES) or key in self._temp_keys:
+        if key in self._temp_keys or key.startswith(_TEMP_OSS_PREFIXES):
             return True
+        if _is_permanent_primary_key(key):
+            return False
         if size_bytes is not None and size_bytes > self.threshold_bytes:
             return True
         return False
@@ -80,6 +137,24 @@ class HybridProvider(OSSProvider):
         if raw.startswith(("http://", "https://", "/media/")):
             return raw
         owner = self._owner_for_key(raw)
+        return owner.resolve_url(raw)
+
+    async def resolve_download_url(self, raw: str | None) -> str | None:
+        """解析下载或播放地址；若主桶 404 且文件实际位于临时加速桶，自动跨桶回退并持久化路由记录。"""
+        if not raw or raw.startswith(("http://", "https://", "/media/")):
+            return raw
+        owner = self._owner_for_key(raw)
+        fallback = self._fallback_for(owner)
+        if fallback is not None and owner is self.primary:
+            try:
+                async with self.primary.open_download(raw, byte_range="bytes=0-0") as resp:
+                    if resp.status_code == 404:
+                        async with fallback.open_download(raw, byte_range="bytes=0-0") as fb_resp:
+                            if fb_resp.status_code < 400:
+                                self._mark_temp_key(raw)
+                                return fallback.resolve_url(raw)
+            except Exception:
+                logger.debug("Hybrid resolve_download_url probe skipped for %s", raw, exc_info=True)
         return owner.resolve_url(raw)
 
     def normalize_media_ref(self, raw: str | None) -> str | None:
@@ -178,4 +253,5 @@ class HybridProvider(OSSProvider):
     async def delete(self, key: str) -> None:
         owner = self._owner_for_key(key)
         await owner.delete(key)
-        self._temp_keys.pop(key, None)
+        if self._temp_keys.pop(key, None) is not None:
+            self._persist_temp_keys()

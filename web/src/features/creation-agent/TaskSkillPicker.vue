@@ -19,11 +19,12 @@ const editor = ref(false)
 const copyEditor = ref(false)
 const selected = computed(() => skills.value.find(skill => skill.id === props.modelValue))
 const title = computed(() => tr({ story: '故事分析技能', screenplay: '剧本改编技能', assets: '资产提取技能', storyboard: '分镜生成技能' }[props.task]))
+const builtinCount = computed(() => skills.value.filter(skill => skill.builtin).length)
 const options = computed(() => loading.value
   ? [{ value: '', label: tr('正在读取技能…') }]
   : skills.value.filter(skill => skill.is_active).map(skill => ({
     value: String(skill.id),
-    label: `${skill.builtin ? tr('内置技能') : skill.name}${skill.id === defaultId.value ? ` · ${tr('默认')}` : ''}`,
+    label: `${skill.builtin ? (builtinCount.value > 1 ? tr(skill.name) : tr('内置技能')) : skill.name}${skill.id === defaultId.value ? ` · ${tr('默认')}` : ''}`,
   })))
 
 async function load() {

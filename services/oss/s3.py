@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 from pathlib import Path
+import time
 from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
@@ -256,8 +257,17 @@ class S3Provider(OSSProvider):
         key: str,
         expires_seconds: int = 86400,
     ) -> str:
-        """生成 S3 / Cloudflare R2 标准 SigV4 预签名 GET 访问地址（未绑定自定义域名时供浏览器直读）。"""
-        now = datetime.now(timezone.utc)
+        """生成 S3 / Cloudflare R2 标准 SigV4 预签名 GET 访问地址（未绑定自定义域名时供浏览器直读）。
+
+        对长有效期读取地址按时间窗口对齐签名时间，避免轮询接口时每秒生成不同查询串导致 `<video>` 重载重播。
+        """
+        ttl = max(1, min(int(expires_seconds), 604800))
+        if ttl >= 300:
+            window = min(3600, max(60, ttl // 4))
+            bucket_ts = (int(time.time()) // window) * window
+            now = datetime.fromtimestamp(bucket_ts, tz=timezone.utc)
+        else:
+            now = datetime.now(timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         date_stamp = now.strftime("%Y%m%d")
         scope = f"{date_stamp}/{self.region}/s3/aws4_request"
@@ -267,7 +277,7 @@ class S3Provider(OSSProvider):
             "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
             "X-Amz-Credential": f"{self.access_key_id}/{scope}",
             "X-Amz-Date": amz_date,
-            "X-Amz-Expires": str(max(1, min(int(expires_seconds), 604800))),
+            "X-Amz-Expires": str(ttl),
             "X-Amz-SignedHeaders": "host",
         }
         canonical_qs = "&".join(
