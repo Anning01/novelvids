@@ -98,3 +98,41 @@ def test_wan3_uses_different_side_limits_for_images_and_videos():
     video_probe["streams"][0].update(width=5000, height=1000)
     with pytest.raises(HTTPException, match="240-4096px"):
         _validate_probe("video", video_probe, 1024, capabilities_for("wan_3"))
+
+
+def test_sequential_mention_name_and_bracket_sanitization_preserve_video_reference_mapping():
+    from prompts.image_references import render_image_reference_mentions
+    from services.video.content import prepare_video_content, render_reference_prompt
+    from services.video.reference_media import validate_reference_metadata
+
+    video = VideoReferenceMedia(
+        type="video",
+        url="/media/video-references/action.mp4",
+        name="【原片】微信视频_2026.mp4",
+        mention_name="视频1",
+        duration=4.5,
+    )
+    prompt = f"动作与镜头节奏参考 {reference_mention_syntax('video', video.url)}"
+    rendered = render_reference_mentions(prompt, [video])
+    assert rendered == "动作与镜头节奏参考 【参考视频：视频1】"
+    prepared = prepare_video_content(
+        prompt=rendered,
+        subjects=None,
+        generation_mode="reference",
+        max_reference_images=9,
+        reference_videos=[video.url],
+    )
+    assert render_reference_prompt(prepared, [], [video.url], ["视频1"]) == "动作与镜头节奏参考 @video1"
+
+    validated = validate_reference_metadata(
+        "video",
+        width=1280,
+        height=720,
+        size_bytes=5 * 1024 * 1024,
+        duration=4.5,
+        capabilities=capabilities_for("seedance_2"),
+    )
+    assert validated == {"width": 1280, "height": 720, "duration": 4.5}
+
+    assert render_image_reference_mentions("结合 @{图片1} 与 @{参考图2}", 2, "zh") == "结合 参考图 1 与 参考图 2"
+    assert render_image_reference_mentions("Combine @{图片1} and @{参考图2}", 2, "en") == "Combine reference image 1 and reference image 2"

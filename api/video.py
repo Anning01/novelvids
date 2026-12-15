@@ -81,6 +81,10 @@ class VideoReferenceOssFinalizeIn(BaseModel):
     model_config_id: int = Field(ge=1)
     key: str = Field(min_length=1, max_length=500)
     filename: str = Field(min_length=1, max_length=255)
+    duration: float | None = Field(default=None, gt=0)
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    size_bytes: int | None = Field(default=None, ge=0)
 
 
 IMAGE_REFERENCE_CAPABILITIES = VideoModelCapabilities(
@@ -104,8 +108,12 @@ IMAGE_REFERENCE_CAPABILITIES = VideoModelCapabilities(
     max_request_size_mb=30,
     reference_image_formats=("png", "jpg", "jpeg", "webp"),
     reference_video_formats=(),
-    reference_image_max_size_mb=10,
+    reference_image_max_size_mb=20,
     reference_video_max_size_mb=0,
+    reference_media_ratio_min=0.125,
+    reference_media_ratio_max=8.0,
+    reference_media_side_min=64,
+    reference_media_side_max=8000,
 )
 
 
@@ -123,8 +131,14 @@ async def finalize_video_reference_oss(
     payload: VideoReferenceOssFinalizeIn,
     ctx: AuthContext = _EDITOR,
 ):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
     from services.oss import oss
-    from services.video.reference_media import media_kind_for_extension
+    from services.video.reference_media import (
+        media_kind_for_extension,
+        probe_reference_path,
+        validate_reference_metadata,
+    )
 
     if not oss.enabled:
         from fastapi import HTTPException
@@ -132,6 +146,24 @@ async def finalize_video_reference_oss(
         raise HTTPException(status_code=400, detail=localized_message('未启用对象存储'))
     capabilities = await _reference_capabilities(payload.model_config_id, ctx)
     kind = media_kind_for_extension(payload.filename, capabilities)
+    metadata: dict = {}
+    if payload.width is not None and payload.height is not None and (kind == "image" or payload.duration is not None):
+        metadata = validate_reference_metadata(
+            kind,
+            width=payload.width,
+            height=payload.height,
+            size_bytes=payload.size_bytes,
+            duration=payload.duration,
+            capabilities=capabilities,
+        )
+    elif kind == "video":
+        suffix = Path(payload.filename).suffix.lower() or ".mp4"
+        with TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir) / f"reference{suffix}"
+            await oss.download_to_file(payload.key, temp_path)
+            metadata = await probe_reference_path(kind, temp_path, capabilities)
+            if payload.size_bytes is None:
+                payload.size_bytes = temp_path.stat().st_size
     url = oss.public_url(payload.key)
     return ResponseSchema(
         data={
@@ -139,6 +171,8 @@ async def finalize_video_reference_oss(
             "url": url,
             "name": payload.filename,
             "content_type": payload.filename.rsplit(".", 1)[-1].lower(),
+            **({"size_bytes": payload.size_bytes} if payload.size_bytes is not None else {}),
+            **metadata,
         }
     )
 

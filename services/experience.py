@@ -22,7 +22,7 @@ from schemas.novel import NovelCreate
 from schemas.creation_agent import AgentRunRequest
 from schemas.agent_workflow import ProductionIntent
 from services.creation_agent.skill_execution import require_agent
-from services.experience_quote import require_clip_funds, resolve_clip_references
+from services.experience_quote import compile_clip_video_prompt, require_clip_funds, resolve_clip_references
 from services.image_generation.capabilities import validate_selection as image_selection
 from services.video.capabilities import capabilities_for_config, validate_selection as video_selection
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
@@ -90,6 +90,12 @@ async def create_clip(payload: ExperienceGenerateIn, ctx: AuthContext):
     project = await Novel.get_or_none(creation_idempotency_key=key)
     if project is None:
         await require_clip_funds(payload, ctx, reference_image_config_id=image_config.id if payload.mode == 'reference' else None)
+        effective_references = (
+            resolve_clip_references(payload)
+            if payload.reference_binding == 'mentions'
+            else list(payload.reference_media)
+        )
+        serialized_references = [item.model_dump(mode='json', exclude_none=True) for item in effective_references]
         try:
             async with in_transaction():
                 project = await novel_controller.create(NovelCreate(
@@ -101,43 +107,47 @@ async def create_clip(payload: ExperienceGenerateIn, ctx: AuthContext):
                 project.creation_payload_hash = digest
                 project.project_setting = json.dumps({
                     **payload.model_dump(mode='json', exclude={'frame_count', 'frame_duration_ms'}), 'resolution': resolution,
+                    'reference_media': serialized_references,
                     **({'frame_count': selected.frame_count, 'frame_duration_ms': selected.frame_duration_ms} if payload.output_format == 'gif' else {}),
                     'model_name': config.name, 'assistant_model_config_id': assistant.id if assistant else None,
                     'image_model_config_id': image_config.id if image_config else None,
                 }, ensure_ascii=False)
                 await project.save(update_fields=['creation_idempotency_key', 'creation_payload_hash', 'project_setting'])
                 chapter = await Chapter.create(novel=project, number=1, name='片段', content=payload.prompt)
-                if payload.reference_binding == 'mentions':
-                    source_prompt = render_named_references(payload.prompt, {
-                        item.mention_name: reference_mention_syntax(item.type, item.mention_url or item.url)
-                        for item in payload.reference_media
-                    })
-                    markers = []
-                else:
-                    source_prompt = payload.prompt
-                    markers = [reference_mention_syntax(item.type, item.mention_url or item.url) for item in payload.reference_media]
+                video_prompt = compile_clip_video_prompt(payload.prompt, payload.reference_media, payload.reference_binding)
                 if payload.mode == 'reference':
-                    markers.append('@{画面参考}')
+                    video_prompt = with_references(video_prompt, ['@{画面参考}'])
                 scene = None
                 if payload.task_type == 'video':
+                    scene_metadata: dict = {
+                        'workbench': {'modelConfigId': config.id, 'aspectRatio': payload.aspect_ratio, 'resolution': resolution},
+                    }
+                    if serialized_references:
+                        scene_metadata['video_reference_media'] = serialized_references
                     scene = await Scene.create(chapter=chapter, sequence=1, description=payload.prompt[:120],
-                        prompt=with_references(source_prompt, markers), duration=payload.duration,
-                        metadata={'workbench': {'modelConfigId': config.id, 'aspectRatio': payload.aspect_ratio, 'resolution': resolution}})
+                        prompt=video_prompt, duration=payload.duration,
+                        metadata=scene_metadata)
                 if image_config:
                     clarity = image_selection(image_config.image_model_type, clarity=resolution if payload.task_type == 'image' else None,
                         aspect_ratio=payload.aspect_ratio, output_format=payload.output_format if payload.task_type == 'image' else 'png',
                         generation_count=1, frame_count=payload.frame_count, frame_duration_ms=payload.frame_duration_ms).clarity
                     image_prompt = payload.prompt
                     if payload.task_type == 'image':
-                        references = resolve_clip_references(payload)
-                        image_numbers = {item.url: index for index, item in enumerate(references, start=1)}
+                        image_numbers = {item.url: index for index, item in enumerate(effective_references, start=1)}
                         image_prompt = render_named_references(payload.prompt, {
                             item.mention_name: f'@{{参考图{image_numbers[item.url]}}}'
                             for item in payload.reference_media if item.mention_name and item.url in image_numbers
                         })
+                        if payload.reference_binding != 'mentions':
+                            missing_images = [
+                                f'@{{参考图{index}}}'
+                                for index in range(1, len(effective_references) + 1)
+                                if f'@{{参考图{index}}}' not in image_prompt
+                            ]
+                            image_prompt = with_references(image_prompt, missing_images)
                         reference_metadata = {'generation_reference_images': list(image_numbers)}
                     else:
-                        reference_metadata = {'reference_images': [item.url for item in payload.reference_media if item.type == 'image']}
+                        reference_metadata = {'reference_images': [item.url for item in effective_references if item.type == 'image']}
                     asset = await Asset.create(novel=project, asset_type=AssetTypeEnum.scene.value,
                         canonical_name='画面参考', base_traits=image_prompt, description=payload.prompt,
                         is_global=False, source_chapters=[1],
@@ -185,7 +195,8 @@ async def start_clip(project_id: int, ctx: AuthContext, *, media_base_url: str =
         request_id=request_id, chapter_id=session['chapter_id'], model_config_id=session['assistant_model_config_id'],
         message=opening_message(mode=mode, task_type=session['task_type'], prompt=session['prompt'],
             scene_id=scene_id, asset_id=asset_id, aspect_ratio=session['aspect_ratio'], duration=session['duration'],
-            output_format=session['output_format'], frame_count=session.get('frame_count'), frame_duration_ms=session.get('frame_duration_ms')),
+            output_format=session['output_format'], frame_count=session.get('frame_count'), frame_duration_ms=session.get('frame_duration_ms'),
+            reference_media=session.get('reference_media')),
         targets=targets, write_scope='chapter', production_intents=intents), ctx)
 
 

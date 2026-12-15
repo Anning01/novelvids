@@ -81,6 +81,7 @@ import { chapterHasCompletedVideo } from '@/shared/chapterVideoTimeline'
 import { resolveSceneGenerationState, type SceneStatusRailItem } from '@/shared/sceneGenerationStatus'
 import { chapterAssetCandidates, replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
 import { readVideoReferenceMedia as readReferenceMedia, buildVideoInputImageReferences, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
+import { isSystemReferenceMedia, normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { readShortDramaSettings } from '@/shared/shortDramaProject'
 import { readAutoEnhancement, readAutoAudioEnhancement, audioEnhancementEstimate, isVideoGenerationActive, autoEnhancementLabel, preserveAutoEnhancement, autoEnhancementAvailable, currentAutoEnhancement, enhancementEstimate } from '@/shared/autoEnhancement'
 import { exportApi, type EnhancementModel } from '@/features/video-export/api'
@@ -453,15 +454,18 @@ const sceneStatusItems = computed<SceneStatusRailItem[]>(() => scenes.value.map(
 })))
 const batchVideoSceneOptions = computed<BatchVideoSceneOption[]>(() => scenes.value.map(scene => {
   const draft = draftFor(scene)
+  const referencedVideos = draft.videoGenerationMode === 'reference'
+    ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia).filter(item => item.type === 'video')
+    : []
   const disabledReason = batchVideoBaseDisabledReason(scene)
   return {
     id: scene.id,
     sequence: scene.sequence,
     mode: draft.videoGenerationMode,
     duration: Math.max(1, Math.round(Number(draft.duration) || 0)),
-    hasVideoReference: draft.referenceMedia.some(item => item.type === 'video'),
-    inputVideoSeconds: draft.referenceMedia.reduce(
-      (sum, item) => item.type === 'video' ? sum + (Number(item.duration) || 0) : sum,
+    hasVideoReference: referencedVideos.length > 0,
+    inputVideoSeconds: referencedVideos.reduce(
+      (sum, item) => sum + (Number(item.duration) || 0),
       0,
     ),
     inputImageCount: draft.videoGenerationMode === 'keyframes'
@@ -757,9 +761,12 @@ function sceneVideoEstimate(scene: Scene) {
   const model = selectedVideoModelConfig.value
   if (!model) return 0
   const draft = draftFor(scene)
-  const hasVideoReference = draft.referenceMedia.some(item => item.type === 'video')
-  const inputVideoSeconds = draft.referenceMedia.reduce(
-    (sum, item) => item.type === 'video' ? sum + (Number(item.duration) || 0) : sum,
+  const referencedVideos = draft.videoGenerationMode === 'reference'
+    ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia).filter(item => item.type === 'video')
+    : []
+  const hasVideoReference = referencedVideos.length > 0
+  const inputVideoSeconds = referencedVideos.reduce(
+    (sum, item) => sum + (Number(item.duration) || 0),
     0,
   )
   return estimateVideoCost(
@@ -1290,16 +1297,21 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
     description: asset.description || asset.canonical_name,
     aliases: asset.aliases || [],
   })))
-  const mediaOptions: ScenePromptMentionOption[] = withBlockingReference(scene, draftFor(scene).referenceMedia).map((reference, index) => ({
-    id: `reference-${reference.type}-${reference.url}`,
-    kind: reference.type,
-    label: reference.name || tr('{p0} {p1}', { p0: reference.type === 'image' ? '参考图片' : '参考视频', p1: index + 1 }),
-    syntax: videoReferenceMentionSyntax(reference),
-    group: reference.type === 'image' ? tr('参考图片') : tr('参考视频'),
-    previewUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
-    thumbnailUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
-    description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
-  }))
+  const draft = draftFor(scene)
+  const mediaOptions: ScenePromptMentionOption[] = normalizeSequentialReferenceMedia(withBlockingReference(scene, draft.referenceMedia)).map((reference, index) => {
+    const label = reference.name || tr('{p0} {p1}', { p0: reference.type === 'image' ? '参考图片' : '参考视频', p1: index + 1 })
+    return {
+      id: `reference-${reference.type}-${reference.url}`,
+      kind: reference.type,
+      label,
+      syntax: videoReferenceMentionSyntax(reference),
+      aliases: !draft.promptModel && !isSystemReferenceMedia(reference) ? [label] : undefined,
+      group: reference.type === 'image' ? tr('参考图片') : tr('参考视频'),
+      previewUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
+      thumbnailUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
+      description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
+    }
+  })
   const audioOptions: ScenePromptMentionOption[] = sceneVoiceReferenceMappings(scene).map((mapping, index) => {
     const reference = audioReferencesById.value[mapping.referenceId]
     const subject = mapping.kind === 'narrator' ? tr('旁白') : mapping.subjects.join('、')
@@ -1313,7 +1325,6 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
       description: tr('仅用于参考{p0}的音色，点击播放', { p0: subject }),
     }
   })
-  const draft = draftFor(scene)
   const numbered: ScenePromptMentionOption[] = draft.promptModel && draft.videoGenerationMode === 'reference'
     ? modelImageMentions(draft.prompt, videoInputImageReferences(scene)).map(({syntax, image}) => ({
         id: `numbered-${syntax}`, kind: 'image', syntax, label: `${syntax.startsWith('<') ? syntax.slice(1, -1) : syntax} · ${image.label}`,
@@ -1424,7 +1435,10 @@ async function uploadReferenceMedia(scene: Scene, files: File[]) {
     await validateReferenceFiles(scene, files, model)
     const uploaded: VideoReferenceMedia[] = []
     for (const file of files) uploaded.push(await api.uploadVideoReference(file, model.config_id))
-    draftFor(scene).referenceMedia.push(...uploaded)
+    const draft = draftFor(scene)
+    const existingKeys = new Set(draft.referenceMedia.map(item => `${item.type}:${item.mention_url || item.url}`))
+    const additions = uploaded.filter(item => !existingKeys.has(`${item.type}:${item.mention_url || item.url}`))
+    draft.referenceMedia = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
     await saveScene(scene, false)
     notice.success(tr('已添加 {p0} 个参考素材', { p0: uploaded.length }))
   } catch (error) {
@@ -1439,7 +1453,7 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
   if (!model) return
   const draft = draftFor(scene)
   const additions = references.filter(item => !draft.referenceMedia.some(current => (item.library_resource_id != null && current.library_resource_id === item.library_resource_id) || current.url === item.url))
-  const combined = [...draft.referenceMedia, ...additions]
+  const combined = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
   const videos = combined.filter(item => item.type === 'video')
   if (withBlockingReference(scene, combined).filter(item => item.type === 'image').length > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
   if (videos.length > model.capabilities.max_reference_videos || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
@@ -1452,11 +1466,19 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
 
 async function removeReferenceMedia(scene: Scene, index: number) {
   const draft = draftFor(scene)
-  if (draft.referenceMedia[index]?.mention_url === SHEET_ID) {
+  const removed = draft.referenceMedia[index]
+  if (removed?.mention_url === SHEET_ID) {
     draft.sheetExcluded = true
     draft.prompt = unbindSheet(draft.prompt, scene)
+  } else if (removed) {
+    const syntax = videoReferenceMentionSyntax(removed)
+    draft.prompt = draft.prompt.split(syntax).join('').replace(/[ \t]{2,}/g, ' ').trim()
+    if (draft.generic.includes(syntax)) {
+      draft.generic = draft.generic.split(syntax).join('').replace(/[ \t]{2,}/g, ' ').trim()
+    }
   }
   draft.referenceMedia.splice(index, 1)
+  draft.referenceMedia = normalizeSequentialReferenceMedia(draft.referenceMedia)
   await saveScene(scene, false)
 }
 
@@ -3150,6 +3172,7 @@ onBeforeUnmount(() => {
                   :model="selectedVideoModelConfig"
                   :media="draftFor(scene).referenceMedia"
                   :scene="scene"
+                  sequential-labels
                   :asset-image-count="selectedAssetReferenceImageCount(scene)"
                   :assets-use-descriptions="videoInputImageReferences(scene, Infinity).length > videoInputImageReferences(scene).length"
                   :audio-durations="sceneAudioDurations(scene)"

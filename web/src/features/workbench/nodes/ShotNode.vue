@@ -47,6 +47,7 @@ import { useWorkbenchStore } from '../store/workbenchStore'
 import { estimateVideoCost } from '@/shared/modelPricing'
 import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { buildVideoInputImageReferences, readVideoReferenceMedia, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
+import { normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { TaskStatusEnum } from '@/types'
 
 const props = defineProps<NodeProps>()
@@ -248,8 +249,10 @@ const materialMentions = computed<MaterialMention[]>(() => {
     const reference = source ? sceneReferenceFromNode(source, store.videos) : null
     return reference ? [reference] : []
   })
-  const refs = withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
-    .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference)))
+  const refs = normalizeSequentialReferenceMedia(
+    withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
+      .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference))),
+  )
   const text = activePromptModel.value ? genericPrompt(scene.value) + '\n' + prompt.value : prompt.value
   const saved = referencedVideoMedia(text, refs)
     .map(reference => ({

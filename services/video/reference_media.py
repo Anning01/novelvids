@@ -70,7 +70,8 @@ def render_reference_mentions(prompt: str, references: Sequence[Any], *, image_i
         if kind not in {"image", "video"} or not url:
             continue
         default_name = f"参考{'图片' if kind == 'image' else '视频'} {index}"
-        name = str(getattr(reference, "name", "") or default_name)
+        raw_name = str(getattr(reference, "mention_name", "") or getattr(reference, "name", "") or default_name)
+        name = raw_name.replace("【", "(").replace("】", ")")
         canvas_name = getattr(reference, "mention_name", None) if getattr(reference, "library_resource_id", None) else None
         if canvas_name:
             rendered = rendered.replace(f"@{{{canvas_name}}}", f"【参考视频：{name}】")
@@ -245,6 +246,63 @@ def _validate_probe(
         "fps": round(fps, 3),
         "codec": codec,
     }
+
+
+def validate_reference_metadata(
+    kind: MediaKind,
+    *,
+    width: int,
+    height: int,
+    size_bytes: int | None,
+    duration: float | None,
+    capabilities: VideoModelCapabilities,
+) -> dict[str, Any]:
+    _validate_geometry(kind, width, height, capabilities)
+    if kind == "image":
+        if size_bytes is not None and size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
+            raise HTTPException(
+                400,
+                detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{capabilities.reference_image_max_size_mb}'),
+            )
+        return {"width": width, "height": height}
+    if size_bytes is not None and size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024:
+        raise HTTPException(
+            400,
+            detail=localized_message('单个参考视频不能超过 {p1}MB', p1=f'{capabilities.reference_video_max_size_mb}'),
+        )
+    pixels = width * height
+    if not capabilities.reference_video_pixels_min <= pixels <= capabilities.reference_video_pixels_max:
+        raise HTTPException(
+            400,
+            detail=localized_message(
+                '参考视频总像素数必须在 {p1}-{p3} 之间',
+                p1=f'{capabilities.reference_video_pixels_min}',
+                p3=f'{capabilities.reference_video_pixels_max}',
+            ),
+        )
+    if duration is None or not capabilities.reference_media_duration_min <= duration <= capabilities.reference_video_duration_max:
+        raise HTTPException(
+            400,
+            detail=localized_message(
+                '当前模型要求单个参考视频时长为 {p1}-{p3} 秒',
+                p1=f'{capabilities.reference_media_duration_min}',
+                p3=f'{capabilities.reference_video_duration_max}',
+            ),
+        )
+    return {
+        "width": width,
+        "height": height,
+        "duration": round(float(duration), 3),
+    }
+
+
+async def probe_reference_path(
+    kind: MediaKind,
+    path: Path,
+    capabilities: VideoModelCapabilities,
+) -> dict[str, Any]:
+    probe = await asyncio.to_thread(_probe, path)
+    return _validate_probe(kind, probe, path.stat().st_size, capabilities)
 
 
 async def save_reference_upload(

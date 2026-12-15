@@ -583,3 +583,46 @@ it.each(['light', 'dark'])('renders Director 1.5 asset pills, sub-cut duration p
     delete document.documentElement.dataset.appTheme
   }
 })
+
+it('resolves hand-typed @图片N / @{视频N} aliases on focusout without partially eating @图片10', async () => {
+  const mediaOptions: ScenePromptMentionOption[] = [
+    ...options,
+    {
+      id: 'ref-img-1',
+      kind: 'image',
+      label: '图片1',
+      syntax: '@{参考图片:%2Fmedia%2Fone.png}',
+      aliases: ['图片1'],
+      group: '参考图片',
+      previewUrl: '/media/one.png',
+    },
+    {
+      id: 'ref-vid-1',
+      kind: 'video',
+      label: '视频1',
+      syntax: '@{参考视频:%2Fmedia%2Fmotion.mp4}',
+      aliases: ['视频1'],
+      group: '参考视频',
+      previewUrl: '/media/motion.mp4',
+    },
+  ]
+
+  const wrapper = mount(ScenePromptEditor, {
+    props: { modelValue: '', options: mediaOptions },
+    attachTo: document.body,
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    const input = wrapper.get('.scene-prompt-editor__input')
+    input.element.textContent = '让@图片1中的人物按@{视频1}动作转身，忽略@图片10'
+    await input.trigger('input')
+    await input.trigger('focusout')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(
+      '让@{参考图片:%2Fmedia%2Fone.png}中的人物按@{参考视频:%2Fmedia%2Fmotion.mp4}动作转身，忽略@图片10',
+    )
+    expect(wrapper.find('[data-mention-id="ref-img-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-mention-id="ref-vid-1"]').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
+})

@@ -204,13 +204,14 @@ function findNextMention(value: string, start: number) {
       ? [assetReference[1]! + (assetReference[2] || ''), ...(option.aliases || []).map(name =>
           assetReference[2] && !name.includes('#') ? name + assetReference[2] : name)]
       : option.aliases || []
+    const allowBareAt = Boolean(assetReference) || (!option.displayOnly && (option.kind === 'image' || option.kind === 'video'))
     const syntaxes = [option.syntax, ...qualifiedNames.map(name => `@{${name}}`),
-      ...(assetReference ? qualifiedNames.map(name => `@${name}`) : [])]
+      ...(allowBareAt ? qualifiedNames.map(name => `@${name}`) : [])]
     for (const syntax of syntaxes) {
       let index = value.indexOf(syntax, start)
       // Short names must not consume an unknown form or a longer numbered reference.
       while (index >= 0 && (value.charAt(index + syntax.length) === '#'
-        || option.displayOnly && syntax.startsWith('@图片') && /[0-9]/.test(value.charAt(index + syntax.length)))) {
+        || (!syntax.startsWith('@{') && /[0-9]/.test(value.charAt(index + syntax.length))))) {
         index = value.indexOf(syntax, index + syntax.length)
       }
       if (index < 0 || (match && (index > match.index || (index === match.index && syntax.length <= match.length)))) continue
@@ -472,8 +473,16 @@ function handleEditorFocusin(event: FocusEvent) {
 }
 
 function handleEditorFocusout(event: FocusEvent) {
+  const related = event.relatedTarget
+  if (!(related instanceof Element) || (!editor.value?.contains(related) && !related.closest('.scene-prompt-mentions') && !related.closest('.scene-duration-editor'))) {
+    const current = editorValue()
+    if (current.includes('@')) {
+      renderValue(current)
+      emitEditorValue()
+    }
+  }
   const mention = mentionFromEvent(event)
-  if (!mention || (event.relatedTarget instanceof Node && mention.contains(event.relatedTarget))) return
+  if (!mention || (related instanceof Node && mention.contains(related))) return
   if (hoverPreviewOption.value?.id === mention.dataset.mentionId) closeHoverPreview()
 }
 

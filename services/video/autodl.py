@@ -101,6 +101,26 @@ class AutoDLVideoGenerator(BaseVideoGenerator):
             prepared.items.append({"type": "image_url", "image_url": {
                 "url": "https://codewithgpu.ks3-cn-beijing.ksyuncs.com/comfyui_api/blank/blank.png"}})
         prepared = await native_video_content(self.config, kwargs.get("team_id"), prepared)
+        if any(
+            str(item.get(f"{kind}_url", {}).get("url", "")).startswith(("data:", "/media/"))
+            for kind in ("image", "audio")
+            for item in prepared.items
+            if item.get("type") == f"{kind}_url"
+        ):
+            from dataclasses import replace
+            from services.oss import oss
+            from services.video.public_media import PublicMediaResolver
+
+            if oss.enabled:
+                resolver = PublicMediaResolver(team_id=kwargs.get("team_id", self.config.team_id), model_config=self.config)
+                resolved_items = [prepared.items[0]]
+                for item in prepared.items[1:]:
+                    item_type = str(item.get("type") or "")
+                    source_url = item.get(item_type, {}).get("url")
+                    if isinstance(source_url, str) and source_url.startswith(("data:", "/media/")):
+                        source_url = await resolver.resolve(source_url)
+                    resolved_items.append({**item, item_type: {**item[item_type], "url": source_url}})
+                prepared = replace(prepared, items=resolved_items)
         for kind, field in (("image", "ref_image"), ("audio", "ref_audio")):
             urls = [item[f"{kind}_url"]["url"] for item in prepared.items if item["type"] == f"{kind}_url"]
             for index, url in enumerate(urls):

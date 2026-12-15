@@ -476,3 +476,53 @@ def test_image_request_rejects_video_only_inputs(changes):
     request = payload(1, task_type='image', mode='direct').model_dump(mode='json')
     with pytest.raises(ValidationError, match='仅用于视频片段'):
         ExperienceGenerateIn.model_validate({**request, **changes})
+
+
+@pytest.mark.asyncio
+async def test_mention_only_references_silently_drop_unmentioned_uploads_and_bind_typed_or_braced_mentions_across_video_image_and_agent(configured):
+    from schemas.video import VideoReferenceMedia
+    from services.creation_agent.operations import CreationOperations
+    from services.creation_agent.prompt_edits import validate_prompt_dependencies
+    from services.video.reference_media import select_referenced_media
+
+    video, image = configured
+    img1 = VideoReferenceMedia(type='image', url='/media/wx1.png', name='图片1', mention_name='图片1')
+    img2 = VideoReferenceMedia(type='image', url='/media/wx2.png', name='图片2', mention_name='图片2')
+    vid1 = VideoReferenceMedia(type='video', url='/media/ref.mp4', name='视频1', mention_name='视频1', duration=4.0)
+
+    # 1) Video clip with reference_binding='mentions': unmentioned 图片1 is silently dropped; hand-typed @图片2 and @{视频1} are bound
+    video_req = payload(video.id, mode='agent').model_copy(update={
+        'reference_binding': 'mentions',
+        'reference_media': [img1, img2, vid1],
+        'prompt': '让@图片2中的人物按照@{视频1}里的动作微笑转身。',
+    })
+    session = await create_clip(video_req, AuthContext())
+    assert [item['url'] for item in session['reference_media']] == ['/media/wx2.png', '/media/ref.mp4']
+    scene = await Scene.get(id=session['scene_id'])
+    assert [item['url'] for item in scene.metadata['video_reference_media']] == ['/media/wx2.png', '/media/ref.mp4']
+    selected = select_referenced_media(scene.prompt, [img1, img2, vid1])
+    assert [item.url for item in selected] == ['/media/wx2.png', '/media/ref.mp4']
+    assert scene.prompt.count('%2Fmedia%2Fwx2.png') == 1
+
+    # Creation Agent prompt dependency validation accepts @{参考图片:...} and @{参考视频:...}
+    validate_prompt_dependencies(scene.prompt, [])
+    # Structured rewrite preserves ONLY the mentioned media bindings and never revives unmentioned 图片1
+    preserved = CreationOperations._preserve_media_markers('全景推进，人物在雨夜街头转身微笑。', scene)
+    assert [item.url for item in select_referenced_media(preserved, [img1, img2, vid1])] == [
+        '/media/wx2.png', '/media/ref.mp4',
+    ]
+
+    # 2) Image clip with reference_binding='mentions': unmentioned 图片1 is silently dropped; hand-typed @图片2 becomes @{参考图1}
+    image_req = payload(image.id, task_type='image', mode='direct').model_copy(update={
+        'resolution': '2K',
+        'reference_binding': 'mentions',
+        'reference_media': [img1, img2],
+        'prompt': '保持@图片2的人物造型一致，换成雪夜古镇背景。',
+    })
+    img_session = await create_clip(image_req, AuthContext())
+    assert [item['url'] for item in img_session['reference_media']] == ['/media/wx2.png']
+    asset = await Asset.get(id=img_session['asset_id'])
+    assert asset.metadata['generation_reference_images'] == ['/media/wx2.png']
+    assert asset.base_traits == '保持@{参考图1}的人物造型一致，换成雪夜古镇背景。'
+    task = await start_clip(img_session['project_id'], AuthContext())
+    assert task.request_params['reference_images'] == ['/media/wx2.png']

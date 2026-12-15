@@ -132,12 +132,12 @@ async def submit_intent(intent: ProductionIntent, *, request, novel_id: int):
                 )
                 task = await AiTask.get(id=result["task_id"])
         elif intent.operation == "video":
+            scene = await Scene.get(id=intent.target_id)
+            metadata = scene.metadata if isinstance(scene.metadata, dict) else {}
             model_id = intent.media_model_config_id
             if model_id is None:
                 from models.novel import Novel
 
-                scene = await Scene.get(id=intent.target_id)
-                metadata = scene.metadata if isinstance(scene.metadata, dict) else {}
                 workbench = (
                     metadata.get("workbench")
                     if isinstance(metadata.get("workbench"), dict)
@@ -153,17 +153,21 @@ async def submit_intent(intent: ProductionIntent, *, request, novel_id: int):
             from controllers.video import video_controller
             from schemas.video import VideoGenerateRequest
 
+            video_options = intent.video_options.model_dump() if intent.video_options else {}
+            if (
+                video_options.get("generation_mode", "reference") == "reference"
+                and not video_options.get("reference_media")
+                and isinstance(metadata.get("video_reference_media"), list)
+            ):
+                video_options["reference_media"] = metadata["video_reference_media"]
             video = await video_controller.generate(
                 VideoGenerateRequest(
                     scene_id=intent.target_id,
                     model_config_id=model_id,
                     request_id=intent.request_id,
-                    **(
-                        intent.video_options.model_dump()
-                        if intent.video_options
-                        else {}
-                    ),
+                    **video_options,
                 ),
+                media_base_url=params.get("media_base_url", ""),
                 team_id=params.get("team_id"),
                 user_id=params.get("user_id"),
             )

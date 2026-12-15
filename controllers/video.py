@@ -569,7 +569,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             if not duration_value:
                 raise HTTPException(400, detail=localized_message('无法校验参考视频时长，请重新上传该视频'))
             reference_video_duration += float(duration_value)
-            reference_video_names.append(reference.name or f"参考视频 {reference_index}")
+            raw_video_name = str(reference.mention_name or reference.name or f"参考视频 {reference_index}")
+            reference_video_names.append(raw_video_name.replace("【", "(").replace("】", ")"))
             if reference.url.startswith("/media/"):
                 if cat_media or capabilities.supports_temporary_file_upload:
                     reference_videos.append(reference.url)

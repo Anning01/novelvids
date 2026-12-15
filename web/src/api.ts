@@ -501,14 +501,32 @@ export const api = {
   generateVideoBatch: (requests: Array<VideoGenerationOptions & { scene_id: number; model_config_id: number }>) => request<SingleResponse<AiTask>>('/video/batch', { method: 'POST', body: JSON.stringify({ requests }) }),
   latestVideoBatch: (chapterId: number) => request<SingleResponse<AiTask | null>>(`/video/batch/latest/${chapterId}`),
   async uploadVideoReference(file: File, modelConfigId: number) {
-    const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', model_config_id: modelConfigId })}`)
+    const policyResponse = await request<SingleResponse<UploadPolicy>>(`/file/upload-policy${qs({ filename: file.name, content_type: file.type || 'application/octet-stream', size_bytes: file.size, model_config_id: modelConfigId })}`)
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
+      const isVideoFile = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name)
+      let probedMeta: { duration?: number; width?: number; height?: number } = {}
+      if (isVideoFile) {
+        const { probeLocalVideoFile } = await import('@/shared/localVideoProbe')
+        const probed = await probeLocalVideoFile(file)
+        URL.revokeObjectURL(probed.objectUrl)
+        probedMeta = {
+          duration: Number(probed.durationSeconds.toFixed(3)),
+          width: probed.width,
+          height: probed.height,
+        }
+      }
       const uploadResponse = await directFetchUpload(policy, file)
       if (!uploadResponse.ok) throw new Error(tr('直传对象存储失败，请稍后重试'))
       const finalized = await request<SingleResponse<VideoReferenceMedia>>('/video/reference/oss-finalize', {
         method: 'POST',
-        body: JSON.stringify({ model_config_id: modelConfigId, key: policy.key, filename: file.name }),
+        body: JSON.stringify({
+          model_config_id: modelConfigId,
+          key: policy.key,
+          filename: file.name,
+          size_bytes: file.size,
+          ...probedMeta,
+        }),
       })
       return finalized.data
     }

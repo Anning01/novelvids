@@ -34,6 +34,7 @@ import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
 import AssetVariantStrip from '@/components/AssetVariantStrip.vue'
+import ReferenceMediaStrip, { type ReferenceMediaStripItem } from '@/components/ReferenceMediaStrip.vue'
 import MaterialMentionInput from '@/features/workbench/components/MaterialMentionInput.vue'
 import type { MaterialMention } from '@/features/workbench/components/materialMentionTypes'
 import CatalogResourcePicker from '@/features/resource-library/CatalogResourcePicker.vue'
@@ -239,6 +240,16 @@ const referenceMentions = computed<MaterialMention[]>(() => referenceImagePrevie
   nodeKey: `asset-reference-${index}`, edgeKey: `asset-reference-${index}`,
   name: tr('参考图 {p0}', { p0: index + 1 }), syntax: `@{参考图${index + 1}}`,
   prompt: '', previewUrl: mediaUrl(image.url), hasImage: true, mediaKind: 'image', mode: 'reference_image',
+})))
+const referenceStripItems = computed<ReferenceMediaStripItem[]>(() => referenceImagePreviews.value.map((image, index) => ({
+  key: image.key,
+  kind: 'image',
+  label: tr('参考图 {p0}', { p0: index + 1 }),
+  url: mediaUrl(image.url),
+  thumbnailUrl: mediaUrl(imageDerivativeUrl(image.url)),
+  fallbackUrl: mediaUrl(image.url),
+  actionLabel: tr('引用参考图 {p0}', { p0: index + 1 }),
+  removeLabel: tr('移除图生图参考图片 {p0}', { p0: index + 1 }),
 })))
 const availableLibraryItems = computed(() => libraryProjectId.value ? projectLibraryItems.value : libraryItems.value)
 const libraryProjectOptions = computed(() => [
@@ -1104,12 +1115,6 @@ function acceptReferenceFiles(files?: FileList | File[]) {
   })
 }
 
-function onReferenceFileInput(event: Event) {
-  const input = event.currentTarget as HTMLInputElement
-  acceptReferenceFiles(input.files || undefined)
-  input.value = ''
-}
-
 function removeReferenceImage(index: number) {
   referenceRevision.value++
   prompt.value = prompt.value.replace(/@\{参考图(\d+)\}/g, (marker, number: string) => {
@@ -1813,20 +1818,17 @@ onUnmounted(() => {
                 <span>{{ effectiveReferenceCount }}/10</span>
               </header>
               <p v-if="variantDraft">{{ tr('此形态会自动引用主形象；主形象未就绪时先等待，已有的手动参考图也会保留。') }}</p>
-              <div class="asset-reference-input__grid">
-                <figure v-for="(image, index) in referenceImagePreviews" :key="image.key">
-                  <button type="button" class="asset-reference-insert" :aria-label="tr('引用参考图 {p0}', { p0: index + 1 })" @mousedown.prevent @click="promptEditor?.insertMaterial(referenceMentions[index]!)">
-                    <img :src="mediaUrl(imageDerivativeUrl(image.url))" :alt="tr('图生图参考图片 {p0}', { p0: index + 1 })" @error="fallbackImage($event, mediaUrl(image.url))" />
-                    <span>{{ tr('参考图 {p0}', { p0: index + 1 }) }}</span>
-                  </button>
-                  <AppButton type="button" variant="secondary" size="xs" icon-only :aria-label="tr('移除图生图参考图片 {p0}', { p0: index + 1 })" @click="removeReferenceImage(index)"><X :size="13" /></AppButton>
-                </figure>
-                <label v-if="effectiveReferenceCount < 10" class="asset-reference-input__add">
-                  <input type="file" multiple accept="image/jpeg,image/png" @change="onReferenceFileInput" />
-                  <ImagePlus :size="20" />
-                  <span>{{ tr('添加参考图') }}</span>
-                </label>
-              </div>
+              <ReferenceMediaStrip
+                variant="card"
+                interaction="insert"
+                :items="referenceStripItems"
+                :allow-add="effectiveReferenceCount < 10"
+                add-input-accept="image/jpeg,image/png"
+                :add-label="tr('添加参考图')"
+                @select="index => promptEditor?.insertMaterial(referenceMentions[index]!)"
+                @remove="removeReferenceImage"
+                @upload-files="acceptReferenceFiles"
+              />
               <div class="asset-reference-sources">
                 <AppButton type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" :active="referenceSource === 'library'" @click="referenceSource = referenceSource === 'library' ? null : 'library'; if (referenceSource === 'library') void loadLibraryProjects()"><Library :size="14" />{{ config.library }}</AppButton>
                 <AppButton type="button" variant="secondary" size="sm" :disabled="effectiveReferenceCount >= 10" @click="resourcePickerOpen = true"><Boxes :size="14" />{{ tr('资源库') }}</AppButton>
@@ -2213,16 +2215,6 @@ onUnmounted(() => {
 .asset-reference-input > header { justify-content: space-between; color: var(--app-text-secondary); font-size: 10px; }
 .asset-reference-input > header strong { color: var(--app-text); font-size: 12px; }
 .asset-reference-input > header small { color: var(--app-text-secondary); font-size: 9px; }
-.asset-reference-input__grid { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; }
-.asset-reference-input__grid figure,.asset-reference-input__add { position: relative; min-width: 0; height: 86px; overflow: hidden; margin: 0; border-radius: 10px; background: var(--app-surface); }
-.asset-reference-input__grid figure img { width: 100%; height: 100%; object-fit: cover; }
-.asset-reference-input__grid figure :deep(.app-button) { position: absolute; top: 5px; right: 5px; color: #fff; background: rgb(35 38 52 / 72%); }
-.asset-reference-input__add { display: grid; place-items: center; align-content: center; gap: 4px; color: var(--app-accent); box-shadow: inset 0 0 0 1.5px var(--app-border-strong); cursor: pointer; }
-.asset-reference-input__add:hover,.asset-reference-input__add:focus-within { background: var(--app-accent-soft); box-shadow: inset 0 0 0 1.5px var(--app-accent); }
-.asset-reference-input__add input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.asset-reference-input__add span { font-size: 9px; font-weight: 650; }
-.asset-reference-insert { display:block; width:100%; height:100%; padding:0; border:0; background:transparent; cursor:pointer; }
-.asset-reference-insert span { position:absolute; left:5px; bottom:5px; padding:3px 5px; border-radius:4px; background:rgb(35 38 52 / 75%); color:#fff; font-size:10px; }
 .asset-reference-sources { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .asset-reference-sources :deep(.app-button) { color:var(--app-text-secondary); background:var(--app-surface); box-shadow:inset 0 0 0 1px var(--app-border); }
 .asset-reference-sources :deep(.app-button:hover:not(:disabled)),.asset-reference-sources :deep(.app-button.is-active) { color:var(--app-accent); background:var(--app-accent-soft); }
