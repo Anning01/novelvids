@@ -5,6 +5,15 @@ import logging
 from pathlib import Path
 from typing import Generator, List, Dict, Any
 import pytest
+
+_EXPLICIT_AUTH_ENABLED = os.environ.get("AUTH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+if not _EXPLICIT_AUTH_ENABLED:
+    os.environ["AUTH_ENABLED"] = "false"
+
+from config import settings
+if not _EXPLICIT_AUTH_ENABLED:
+    settings.AUTH_ENABLED = False
+
 from tortoise import Tortoise
 from tortoise.contrib.test import finalizer, initializer
 from httpx import AsyncClient, ASGITransport
@@ -120,6 +129,13 @@ async def initialize_db():
     yield
 
     await Tortoise.close_connections()
+
+@pytest.fixture(autouse=True)
+def pin_default_auth_disabled(monkeypatch):
+    """Pin AUTH_ENABLED=False regardless of local .env; tests needing auth enable it explicitly."""
+    if not _EXPLICIT_AUTH_ENABLED:
+        monkeypatch.setattr(settings, "AUTH_ENABLED", False)
+
 
 @pytest.fixture(scope="function", autouse=True)
 async def clear_db():

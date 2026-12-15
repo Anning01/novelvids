@@ -68,9 +68,9 @@ async def test_crud_model_discovers_then_creates_without_manual_selection():
         # An authorized run exposes its writers from the first request; the model
         # no longer needs a declaration request before it can write.
         assert names == {
-            'get_creation_context', 'get_creation_prompt_rules', 'read_creation_history', 'patch_creation_prompts',
-            'create_creation_setting', 'query_creation_objects', 'read_creation_objects', 'apply_creation_changes',
-            'undo_creation_change',
+            'get_creation_context', 'get_creation_prompt_rules', 'read_creation_history', 'read_story_memory',
+            'patch_creation_prompts', 'create_creation_setting', 'query_creation_objects', 'read_creation_objects',
+            'apply_creation_changes', 'undo_creation_change',
         }
         assert 'expected_version' not in json.dumps([t.parameters_json_schema for t in info.function_tools])
         if calls == 1:
