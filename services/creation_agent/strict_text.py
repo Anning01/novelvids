@@ -1,7 +1,9 @@
 """One JSON model request, with existing task events, receipts and accounting."""
 
+from datetime import datetime, timezone
 import json
 import re
+from time import monotonic
 from uuid import UUID, uuid5
 
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart, TextPart
@@ -19,6 +21,119 @@ from services.creation_agent.skill_execution import current_execution, require_a
 from services.creation_agent.skill_stream import SkillRunActivity, skill_activity_label
 from services.user_skills import snapshot_method
 from utils.messages import localized_message
+
+
+_STREAMABLE_CREATIVE_KEYS = frozenset({
+    'screenplay',
+    'story_outline',
+    'name',
+    'description',
+    'design',
+    'title',
+    'content_summary',
+    'character_blocking',
+    'environment_lighting',
+    'opening_state',
+    'visual_action',
+    'dialogue_text',
+    'visual_prose',
+    'model_prompt',
+})
+_HEADING_KEYS = frozenset({'name', 'title'})
+_JSON_ESCAPES = {'n': '\n', 'r': '', 't': '\t', '"': '"', '\\': '\\', '/': '/', 'b': '', 'f': ''}
+
+
+class _JsonCreativeStreamProjector:
+    """Extract user-facing creative text incrementally from a streaming JSON payload without buffering."""
+
+    def __init__(self):
+        self.containers: list[str] = []
+        self.expecting_key: list[bool] = []
+        self.in_string = False
+        self.reading_key = False
+        self.current_key = ''
+        self.key_buf: list[str] = []
+        self.escape = False
+        self.unicode_hex: str | None = None
+        self.emit_value = False
+        self.has_emitted_any = False
+        self.emitted_in_string = False
+
+    def feed(self, raw_chunk: str) -> str:
+        out: list[str] = []
+
+        def emit_char(ch: str):
+            if not ch:
+                return
+            if self.reading_key:
+                self.key_buf.append(ch)
+            elif self.emit_value:
+                if not self.emitted_in_string:
+                    self.emitted_in_string = True
+                    if self.current_key in _HEADING_KEYS:
+                        out.append('\n【' if self.has_emitted_any else '【')
+                self.has_emitted_any = True
+                out.append(ch)
+
+        for c in raw_chunk:
+            if self.in_string:
+                if self.unicode_hex is not None:
+                    self.unicode_hex += c
+                    if len(self.unicode_hex) == 4:
+                        try:
+                            emit_char(chr(int(self.unicode_hex, 16)))
+                        except ValueError:
+                            pass
+                        self.unicode_hex = None
+                elif self.escape:
+                    self.escape = False
+                    if c == 'u':
+                        self.unicode_hex = ''
+                    else:
+                        emit_char(_JSON_ESCAPES.get(c, c))
+                elif c == '\\':
+                    self.escape = True
+                elif c == '"':
+                    self.in_string = False
+                    if self.reading_key:
+                        self.current_key = ''.join(self.key_buf)
+                        self.key_buf.clear()
+                    else:
+                        if self.emit_value and self.emitted_in_string:
+                            if self.current_key in _HEADING_KEYS:
+                                out.append('】\n')
+                            elif self.current_key != 'screenplay':
+                                out.append('\n')
+                        self.emit_value = False
+                        self.emitted_in_string = False
+                else:
+                    emit_char(c)
+            else:
+                if c == '{':
+                    self.containers.append('{')
+                    self.expecting_key.append(True)
+                elif c == '[':
+                    self.containers.append('[')
+                    self.expecting_key.append(False)
+                elif c in ('}', ']'):
+                    if self.containers:
+                        self.containers.pop()
+                        self.expecting_key.pop()
+                elif c == ':':
+                    if self.expecting_key:
+                        self.expecting_key[-1] = False
+                elif c == ',':
+                    if self.containers and self.containers[-1] == '{':
+                        self.expecting_key[-1] = True
+                elif c == '"':
+                    self.in_string = True
+                    self.reading_key = bool(self.containers and self.containers[-1] == '{' and self.expecting_key[-1])
+                    if self.reading_key:
+                        self.key_buf.clear()
+                    else:
+                        self.emit_value = self.current_key in _STREAMABLE_CREATIVE_KEYS
+                        self.emitted_in_string = False
+        return ''.join(out)
 
 
 def parse_strict_json(raw: str):
@@ -201,13 +316,57 @@ async def generate(execution, facts: dict) -> dict:
         'model_snapshot': {'id': chosen.id, 'name': chosen.name, 'model': chosen.model, 'scope': chosen.scope, 'pricing': chosen.pricing}})
     model = configured_model(chosen, limits, output_contract=contract)
     model.strict_streaming = True
-    activity = SkillRunActivity(message, params['task_id'])
+    stream_creative = operation in {'story', 'screenplay', 'assets', 'storyboard'}
+    projector = _JsonCreativeStreamProjector() if stream_creative else None
+    active_step: dict | None = None
+    projected_detail = ''
+    pending_detail: list[str] = []
+    last_detail_flush = 0.0
+
+    async def flush_output_detail():
+        nonlocal projected_detail, last_detail_flush
+        if not pending_detail or active_step is None:
+            return
+        delta = ''.join(pending_detail)
+        pending_detail.clear()
+        offset = len(projected_detail.encode('utf-16-le')) // 2
+        projected_detail += delta
+        last_detail_flush = monotonic()
+        await activity.publish_event({
+            'type': 'CUSTOM',
+            'name': 'agent_activity_delta',
+            'timestamp': int(datetime.now(timezone.utc).timestamp() * 1000),
+            'value': {**active_step, 'detail_delta': delta, 'detail_offset': offset},
+        })
+
+    async def on_text_chunk(raw_chunk: str):
+        if projector is None:
+            return
+        piece = projector.feed(raw_chunk)
+        if not piece:
+            return
+        pending_detail.append(piece)
+        if monotonic() - last_detail_flush >= 0.2:
+            await flush_output_detail()
+
+    activity = SkillRunActivity(message, params['task_id'], on_text_delta=on_text_chunk if stream_creative else None)
 
     async def report(call):
-        await activity.publish({'id': f'model:{child.id}:{call["index"]}', 'kind': 'status',
+        nonlocal active_step
+        await flush_output_detail()
+        step_item = {
+            'id': f'model:{child.id}:{call["index"]}',
+            'kind': 'status',
             'label': skill_activity_label(operation, execution.language),
             'status': 'running' if call['status'] == 'in_progress' else call['status'],
-            'started_at': call['started_at'], 'finished_at': call.get('finished_at')})
+            'started_at': call['started_at'],
+            'finished_at': call.get('finished_at'),
+        }
+        if call['status'] == 'in_progress':
+            active_step = dict(step_item)
+        if projected_detail:
+            step_item['detail'] = projected_detail
+        await activity.publish(step_item)
 
     recorded = RecordedAgentModel(model, message=message, before_request=execution.before_request,
         max_characters=limits.context_character_limit(chosen.max_context_characters),

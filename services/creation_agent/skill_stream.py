@@ -6,7 +6,7 @@ from uuid import uuid4
 from time import monotonic
 
 from pydantic_ai import FunctionToolCallEvent, FunctionToolResultEvent
-from pydantic_ai.messages import RetryPromptPart
+from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, RetryPromptPart, TextPart, TextPartDelta
 from pydantic_ai.ui.ag_ui import AGUIEventStream
 from ag_ui.core import RunAgentInput
 
@@ -39,8 +39,9 @@ async def forward_skill_event(event):
 
 
 class SkillRunActivity:
-    def __init__(self, message: AgentMessage, owner_task_id: str, *, public_thinking=True):
+    def __init__(self, message: AgentMessage, owner_task_id: str, *, public_thinking=True, on_text_delta=None):
         self.public_thinking = public_thinking
+        self.on_text_delta = on_text_delta
         self.message = message
         self.owner_task_id = owner_task_id
         self.pending: dict[str, dict] = {}
@@ -114,6 +115,11 @@ class SkillRunActivity:
                         await self.publish({**item,
                             'status': 'failed' if isinstance(event.result, RetryPromptPart) else 'completed',
                             'finished_at': datetime.now(timezone.utc).isoformat()})
+                if self.on_text_delta is not None:
+                    if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart) and event.part.content:
+                        await self.on_text_delta(event.part.content)
+                    elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
+                        await self.on_text_delta(event.delta.content_delta)
         finally:
             await self.flush_thinking()
             if self.thinking and self.thinking['status'] == 'running':

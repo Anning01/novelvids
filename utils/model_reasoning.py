@@ -13,6 +13,11 @@ def reasoning_parameters(thinking=None, reasoning_effort=None, *, text_api="chat
             effort = 'none'
         if thinking in ('enabled', 'disabled'):
             result.pop('thinking', None)
-        if effort is not None:
-            result['reasoning'] = {'effort': effort}
+        if effort == 'none':
+            result['reasoning'] = {'effort': 'none'}
+        else:
+            result['reasoning'] = {
+                **({'effort': effort} if effort is not None else {}),
+                'summary': 'detailed',
+            }
     return result
