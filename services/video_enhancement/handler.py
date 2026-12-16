@@ -33,7 +33,16 @@ class PrepareExportHandler(BaseTaskHandler):
 
 
 class EnhanceExportHandler(BaseTaskHandler):
+    def timeout_seconds(self, request_params):
+        if "erasure_id" in (request_params or {}):
+            duration = float(request_params.get("duration_seconds") or 120)
+            return max(1800, min(14400, int(duration * 30)))
+        return None
+
     async def execute(self, request_params):
+        if "erasure_id" in (request_params or {}):
+            from services.video_erasure.enhancers import standalone_video_enhancement_executor
+            return await standalone_video_enhancement_executor.execute(request_params)
         import httpx
         from controllers.config import ai_model_config_controller
         from services.creation_agent.waiting import WaitingForMedia
@@ -49,8 +58,9 @@ class EnhanceExportHandler(BaseTaskHandler):
             raise ValueError(localized_message('增强服务未启用所选清晰度'))
         require_upscale(probe, RESOLUTION_SHORT_SIDE[resolution])
         validate_source(probe, options)
+        from utils.image_protocol import is_cat_media_model
         config = await ai_model_config_controller.get_active(8, snapshot['id'], team_id=request_params.get('team_id'))
-        if export.source_media_ref.startswith('/media/'):
+        if export.source_media_ref.startswith('/media/') or (export.source_media_ref.startswith('uploads/') and is_cat_media_model(config)):
             async def upload():
                 import asyncio
                 from services.video_enhancement.media import file_digest

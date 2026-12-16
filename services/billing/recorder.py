@@ -2,6 +2,7 @@
 
 from utils.messages import localized_message
 
+from decimal import Decimal
 import logging
 
 from models.config import AiModelConfig
@@ -10,6 +11,7 @@ from services.billing.catalog import ASR_PRICING
 from services.billing.pricing import (
     compute_asr_cost,
     compute_image_cost,
+    compute_image_token_cost,
     compute_input_image_cost,
     compute_text_cost,
     compute_video_cost,
@@ -18,6 +20,9 @@ from services.billing.pricing import (
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 logger = logging.getLogger(__name__)
+
+
+_FAILED_STATUSES = {TaskStatusEnum.failed.value, TaskStatusEnum.cancelled.value}
 
 
 class BillingRecorder:
@@ -49,6 +54,14 @@ class BillingRecorder:
                 identity = {"video_id": video_id} if video_id else {"ai_task_id": ai_task_id}
                 existing = await ModelUsageRecord.filter(**identity, billing_type=billing_type).exclude(settlement_status="legacy").order_by("-id").first()
                 if existing is not None:
+                    if status in _FAILED_STATUSES:
+                        from services.billing.platform import waive_failed_usage_record
+                        await waive_failed_usage_record(
+                            existing.id,
+                            status=status,
+                            duration_seconds=duration_seconds if billing_type == "video" else existing.duration_seconds,
+                        )
+                        return await ModelUsageRecord.get(id=existing.id)
                     fields = {"status": status}
                     if billing_type == "video":
                         fields["duration_seconds"] = duration_seconds
@@ -110,7 +123,11 @@ class BillingRecorder:
                         'summary_input_tokens', 'summary_output_tokens', 'compactions', 'cache_price_configured'):
                 if key in token_usage:
                     usage[key] = token_usage[key]
-        cost = compute_text_cost(token_usage, config.pricing if config else None)
+        cost = (
+            compute_text_cost(token_usage, config.pricing if config else None)
+            if status not in _FAILED_STATUSES
+            else Decimal("0")
+        )
         return await self._create(
             novel_id=novel_id,
             task_type=task_type,
@@ -136,11 +153,13 @@ class BillingRecorder:
         image_count: int = 0,
         clarity: str | None = None,
         input_image_count: int = 0,
+        token_usage: dict | None = None,
         status: int = TaskStatusEnum.completed.value,
         duration_seconds=None,
         ai_task_id=None,
         team_id=None,
         user_id=None,
+        allow_reviewed_completion: bool = False,
     ) -> ModelUsageRecord | None:
         config = await self._config(model_config_id)
         pricing = config.pricing if config else None
@@ -149,9 +168,25 @@ class BillingRecorder:
             "clarity": clarity,
             "input_image_count": int(input_image_count or 0),
         }
-        cost = compute_image_cost(image_count, clarity, pricing) + compute_input_image_cost(
-            input_image_count, pricing
+        billable = status not in _FAILED_STATUSES or (
+            allow_reviewed_completion and int(image_count or 0) > 0
         )
+        if isinstance(pricing, dict) and pricing.get("billing_unit") == "token":
+            norm_tokens = normalize_token_usage(token_usage)
+            usage.update(norm_tokens)
+            cost = (
+                compute_image_token_cost(token_usage, pricing)
+                + compute_input_image_cost(input_image_count, pricing)
+                if billable
+                else Decimal("0")
+            )
+        else:
+            cost = (
+                compute_image_cost(image_count, clarity, pricing)
+                + compute_input_image_cost(input_image_count, pricing)
+                if billable
+                else Decimal("0")
+            )
         return await self._create(
             novel_id=novel_id,
             task_type=task_type,
@@ -195,14 +230,18 @@ class BillingRecorder:
         video_count = int(status == TaskStatusEnum.completed.value)
         if config and (config.pricing or {}).get("billing_unit") == "per_video":
             usage["video_count"] = video_count
-        cost = compute_video_cost(
-            seconds,
-            resolution,
-            config.pricing if config else None,
-            input_video_seconds=input_video_seconds,
-            has_video_reference=has_video_reference,
-            input_image_count=input_image_count,
-            video_count=video_count,
+        cost = (
+            compute_video_cost(
+                seconds,
+                resolution,
+                config.pricing if config else None,
+                input_video_seconds=input_video_seconds,
+                has_video_reference=has_video_reference,
+                input_image_count=input_image_count,
+                video_count=video_count,
+            )
+            if status not in _FAILED_STATUSES
+            else Decimal("0")
         )
         return await self._create(
             novel_id=novel_id,
@@ -234,7 +273,11 @@ class BillingRecorder:
     ) -> ModelUsageRecord | None:
         config = config_snapshot or await self._config(model_config_id)
         pricing = config.pricing if config else ASR_PRICING.get("volc.seedasr.auc")
-        cost = compute_asr_cost(seconds, pricing)
+        cost = (
+            compute_asr_cost(seconds, pricing)
+            if status not in _FAILED_STATUSES
+            else Decimal("0")
+        )
         usage = {
             "duration_seconds": round(seconds, 3),
             "minutes": round(seconds / 60, 4),
@@ -268,10 +311,36 @@ async def record_ai_task_usage(task, result: dict | None, error: Exception | Non
     try:
         request_params = task.request_params or {}
         novel_id = request_params.get("novel_id")
-        if novel_id is None:
-            return
         task_type = task.task_type
         status = task.status
+        if status in _FAILED_STATUSES and task.stage not in {
+            "needs_review",
+            "review_closed",
+        }:
+            from services.billing.platform import waive_failed_usage_record
+            for existing_id in await ModelUsageRecord.filter(ai_task_id=task.id).values_list("id", flat=True):
+                await waive_failed_usage_record(existing_id, status=status)
+        if task_type in {
+            AiTaskTypeEnum.watermark_removal.value,
+            AiTaskTypeEnum.subtitle_removal.value,
+            AiTaskTypeEnum.audio_enhancement.value,
+            AiTaskTypeEnum.drama_dubbing.value,
+        }:
+            if status == TaskStatusEnum.completed.value:
+                duration = _task_duration_seconds(task)
+                updates: dict = {"status": TaskStatusEnum.completed.value}
+                if duration is not None:
+                    await ModelUsageRecord.filter(
+                        ai_task_id=task.id,
+                        duration_seconds__isnull=True,
+                    ).update(duration_seconds=round(max(0.0, duration), 3))
+                await ModelUsageRecord.filter(
+                    ai_task_id=task.id,
+                    status__in=[TaskStatusEnum.pending.value, TaskStatusEnum.running.value, TaskStatusEnum.queued.value],
+                ).update(**updates)
+            return
+        if novel_id is None:
+            return
         duration = _task_duration_seconds(task)
         team_id = request_params.get("team_id")
         user_id = request_params.get("user_id")
@@ -401,7 +470,7 @@ async def _record_creation_agent_usage(task, *, team_id, user_id) -> None:
         message = await AgentMessage.filter(task_id=task.id, role="assistant").using_db(connection).select_for_update().first()
         if message is None or message.billing_record_id is not None or not message.usage.get("calls"):
             return
-        existing = await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="text").using_db(connection).first()
+        existing = await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="text").using_db(connection).order_by("-id").first()
         if existing is not None:
             await AgentMessage.filter(id=message.id).using_db(connection).update(billing_record_id=existing.id)
             return
@@ -426,10 +495,12 @@ async def _record_creation_agent_usage(task, *, team_id, user_id) -> None:
 
 
 async def _consume_team_balance(record, team_id, user_id=None, *, strict=False) -> None:
-    """计费后处理：仅平台模型（balance 来源）扣团队余额；成员累计消耗两种来源都记。"""
+    """计费后处理：仅成功且金额 > 0 的平台模型（balance 来源）扣团队余额；成员累计消耗同理。"""
     if record is None or team_id is None:
         return
     if record.settlement_status != "legacy":
+        return
+    if Decimal(str(record.cost or 0)) <= 0:
         return
     from services.balance import accumulate_member_cost, consume
 

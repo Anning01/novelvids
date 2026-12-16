@@ -18,7 +18,7 @@ const loading = ref(true)
 const errorMessage = ref('')
 const joining = ref(false)
 
-const registerForm = ref({ username: '', nickname: '', password: '' })
+const registerForm = ref({ email: '', password: '' })
 const registering = ref(false)
 
 async function load() {
@@ -49,13 +49,12 @@ async function join() {
 }
 
 async function register() {
-  if (!registerForm.value.username || registerForm.value.password.length < 8) return
+  if (!registerForm.value.email.trim() || registerForm.value.password.length < 8) return
   registering.value = true
   errorMessage.value = ''
   try {
     await auth.register({
-      username: registerForm.value.username.trim(),
-      nickname: registerForm.value.nickname,
+      email: registerForm.value.email.trim(),
       password: registerForm.value.password,
       invite_token: token,
     })
@@ -88,12 +87,8 @@ onMounted(load)
         </template>
         <form v-else-if="auth.provider === 'password'" class="register-form" @submit.prevent="register">
           <label>
-            <span>{{ tr('用户名') }}</span>
-            <input v-model="registerForm.username" type="text" autocomplete="username" :placeholder="tr('设置登录用户名')" required />
-          </label>
-          <label>
-            <span>{{ tr('昵称（可选）') }}</span>
-            <input v-model="registerForm.nickname" type="text" :placeholder="tr('你的昵称')" />
+            <span>{{ tr('邮箱') }}</span>
+            <input v-model="registerForm.email" type="email" autocomplete="email" :placeholder="tr('输入你的邮箱')" required />
           </label>
           <label>
             <span>{{ tr('密码') }}</span>

@@ -84,8 +84,29 @@ async def test_model_list_uses_strict_capability_and_hides_secrets():
     await AiModelConfig.create(name='其他团队', supports_json_output=True, team_id=5, **shared)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         response = await client.get('/skills/models')
-        assert response.json()['data'] == [{'id': strict.id, 'name': '严格', 'model': 'test'}]
+        items = response.json()['data']
+        assert len(items) == 1
+        assert items[0]['id'] == strict.id
+        assert items[0]['name'] == '严格'
+        assert items[0]['model'] == 'test'
         assert 'private' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_delete_custom_skill_resets_default_and_blocks_builtin():
+    app = FastAPI()
+    app.include_router(router, prefix='/skills')
+    app.dependency_overrides[get_auth_context] = lambda: AuthContext(is_super_admin=True)
+    saved = await user_skills.save_skill(0, method())
+    await user_skills.set_default(0, 'story', saved['id'])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+        builtin_del = await client.delete('/skills/0')
+        assert builtin_del.status_code == 400
+        custom_del = await client.delete(f"/skills/{saved['id']}")
+        assert custom_del.status_code == 200
+        listing = await client.get('/skills?task=story')
+        assert listing.json()['data']['default_skill_id'] == 0
+        assert [item['id'] for item in listing.json()['data']['items']] == [0]
 
 
 @pytest.mark.asyncio

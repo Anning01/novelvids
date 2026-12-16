@@ -240,10 +240,12 @@ class AssetReferenceHandler(BaseTaskHandler):
 
         # 项目视觉风格 → 生图提示词定调（未知/未设置风格不注入）
         novel = await asset.novel
-        style_prompt = image_project_style_suffix(
-            novel.style_key if novel else None,
-            novel.custom_style_prompt if novel else None,
+        from services.visual_styles import visual_style_service
+        style_prompt = await visual_style_service.resolve_project_prompt(
+            novel,
+            kind="image",
             language=prompt_language,
+            with_label=True,
         )
         from services.creation_agent.skill_execution import current_execution
         execution = current_execution.get()
@@ -318,6 +320,8 @@ class AssetReferenceHandler(BaseTaskHandler):
                 aspect_ratio=aspect_ratio,
                 count=generation_count,
                 output_format=output_format,
+                group_id=request_params.get("group_id"),
+                config_id=request_params.get("model_config_id"),
                 quality=quality,
                 prompt_language=prompt_language,
                 style_prompt=style_prompt,

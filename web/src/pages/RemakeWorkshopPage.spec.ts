@@ -4,6 +4,7 @@ import { api } from '@/api'
 import AppSelect from '@/components/AppSelect.vue'
 import CreationConfigBar from '@/components/CreationConfigBar.vue'
 import CreationEntryShell from '@/components/CreationEntryShell.vue'
+import VisualStylePicker from '@/components/VisualStylePicker.vue'
 import RemakeWorkshopPage from './RemakeWorkshopPage.vue'
 
 const push = vi.fn()
@@ -80,7 +81,8 @@ describe('RemakeWorkshopPage', () => {
 
     expect(wrapper.findComponent(CreationEntryShell).exists()).toBe(true)
     expect(wrapper.findComponent(CreationConfigBar).exists()).toBe(true)
-    expect(wrapper.findAllComponents(AppSelect)).toHaveLength(4)
+    expect(wrapper.findAllComponents(AppSelect)).toHaveLength(3)
+    expect(wrapper.findComponent(VisualStylePicker).exists()).toBe(true)
     expect(wrapper.get('.creation-entry-heading').text()).toContain('重制精品短剧')
     expect(api.remakeCapabilities).toHaveBeenCalledOnce()
     expect(wrapper.get('[data-source-mode="single_upload"]').attributes('aria-pressed')).toBe('true')

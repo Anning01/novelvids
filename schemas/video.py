@@ -5,7 +5,7 @@ from schemas._base import BaseResponse
 from utils.enums import VideoModelTypeEnum, TaskStatusEnum
 from services.oss import resolve_media_url
 from services.video.poster import video_media_url
-from schemas.video_defaults import AutoEnhancement
+from schemas.video_defaults import AutoAudioEnhancement, AutoEnhancement
 
 
 def _resolve_video_metadata(metadata: Any) -> Any:
@@ -29,6 +29,7 @@ def _resolve_video_metadata(metadata: Any) -> Any:
         "last_frame_url",
         "poster_url",
         "poster_thumbnail_url",
+        "raw_video_url",
     ):
         raw = metadata.get(key)
         if isinstance(raw, str) and raw:
@@ -90,6 +91,7 @@ class VideoGenerationOptions(BaseModel):
     return_last_frame: Optional[bool] = Field(False, description="是否返回尾帧并注入下一分镜参考图")
     reference_media: list[VideoReferenceMedia] = Field(default_factory=list, description="用户上传的参考图片与视频")
     auto_enhancement: AutoEnhancement | None = None
+    auto_audio_enhancement: AutoAudioEnhancement | None = None
 
 
 class VideoGenerateRequest(VideoGenerationOptions):

@@ -11,7 +11,11 @@ from schemas.agent_workflow import CompletePrompt
 from services.ai_task_executor import BaseTaskHandler, ai_task_executor
 from services.creation_agent.plan_sources import fingerprint
 from services.creation_agent.skill_execution import current_execution, prepare_workflow
-from services.creation_agent.video_optimizer import optimizer_instructions, snapshot_optimizer
+from services.creation_agent.video_optimizer import (
+    _default_fallback_root,
+    optimizer_instructions,
+    snapshot_optimizer,
+)
 from services.creation_objects import project_write
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 from utils.messages import localized_message
@@ -19,7 +23,12 @@ from utils.messages import localized_message
 
 async def resolve_prompt_optimizer(model_id, ctx):
     model = await ai_model_config_controller.get_active(AiTaskTypeEnum.video, model_id, team_id=ctx.team_id)
-    optimizer = snapshot_optimizer(model.video_model_type, Path(settings.CREATION_AGENT_OPTIONAL_SKILLS_PATH))
+    optimizer = snapshot_optimizer(
+        model.video_model_type,
+        Path(settings.CREATION_AGENT_OPTIONAL_SKILLS_PATH),
+        model.model or model.name,
+        _default_fallback_root(),
+    )
     return model, optimizer
 
 

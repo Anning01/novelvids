@@ -33,6 +33,8 @@ import ImageModelSelect from '@/components/ImageModelSelect.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import AppBadge from '@/components/AppBadge.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import VisualStylePicker from '@/components/VisualStylePicker.vue'
+import { toGroupedSelectOption, type GroupedOptionMeta } from '@/shared/groupedModelOptions'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import ShortDramaWorkspaceShell from '@/components/ShortDramaWorkspaceShell.vue'
 import { appConfirm } from '@/shared/confirmDialog'
@@ -329,13 +331,12 @@ const resolutionOptions = computed(() => {
   }
   return [...values.values()]
 })
-const styleOptions = computed(() => [
-  ...(displayOptions.value?.styles || []).filter(item => item.key !== 'custom').map(item => ({value: item.key, label: tr(item.label)})),
-  {value: 'custom', label: tr('自定义风格'), separator: true},
-])
 const displayStyle = computed(() => {
   const key = projectView.value.styleKey
-  return styleOptions.value.find(item => item.value === key)?.label || (key === 'auto' ? tr('AI 识别风格') : key || project.value.style)
+  const matched = (displayOptions.value?.styles || []).find(item => item.key === key)
+  if (matched) return tr(matched.label)
+  if (key === 'custom') return tr('自定义风格')
+  return key === 'auto' ? tr('AI 识别风格') : key || project.value.style
 })
 
 async function loadStoryboardStrategies() {
@@ -417,7 +418,7 @@ async function pollAnalysis(taskId: string) {
 const storySkillId = ref<number>()
 const screenplaySkillId = ref<number>()
 const analysisModelId = ref('')
-const analysisModels = ref<{ value: string; label: string }[]>([])
+const analysisModels = ref<GroupedOptionMeta[]>([])
 const loadingAnalysisModels = ref(true)
 const analysisModelsError = ref('')
 async function loadAnalysisModels() {
@@ -425,7 +426,7 @@ async function loadAnalysisModels() {
   analysisModelsError.value = ''
   try {
     const { data } = await skillsApi.models()
-    analysisModels.value = data.map(model => ({ value: String(model.id), label: model.name || model.model }))
+    analysisModels.value = data.map(model => toGroupedSelectOption(model))
   } catch (error) {
     analysisModelsError.value = (error as Error).message
   } finally {
@@ -810,7 +811,7 @@ onBeforeUnmount(() => {
             <template v-if="editing && projectDraft">
               <label><Film :size="14" /><AppSelect density="compact" :ariaLabel="tr('画面比例')" :model-value="projectDraft.aspectRatio || project.aspectRatio" :options="displayOptions?.aspect_ratios || [project.aspectRatio]" :disabled="!displayOptions || savingEdits" @update:model-value="projectDraft.aspectRatio = $event" /></label>
               <label><MonitorPlay :size="14" /><AppSelect density="compact" :ariaLabel="tr('分辨率')" :model-value="projectDraft.resolution || project.resolution" :options="resolutionOptions.length ? resolutionOptions : [project.resolution]" :disabled="!displayOptions || savingEdits" @update:model-value="projectDraft.resolution = $event" /></label>
-              <label><Palette :size="14" /><AppSelect density="compact" :ariaLabel="tr('视觉风格')" :model-value="projectDraft.styleKey || 'auto'" :options="styleOptions" :disabled="!displayOptions || savingEdits" @update:model-value="projectDraft.styleKey = $event" /></label>
+              <label><Palette :size="14" /><VisualStylePicker density="compact" :aria-label="tr('视觉风格')" :model-value="projectDraft.styleKey || 'auto'" :styles="displayOptions?.styles || []" :disabled="!displayOptions || savingEdits" allow-auto align="start" @update:model-value="projectDraft.styleKey = $event" @styles-change="displayOptions ? (displayOptions.styles = $event) : undefined" /></label>
             </template>
             <template v-else>
               <span><Film :size="14" />{{ project.aspectRatio }}</span>
@@ -830,10 +831,6 @@ onBeforeUnmount(() => {
               <AppBadge v-for="(genre, index) in displayedTags" :key="genre" :tone="index % 2 ? 'success' : 'accent'" size="sm">{{ genre }}</AppBadge>
             </span>
           </div>
-          <label v-if="editing && projectDraft?.styleKey === 'custom'" class="tag-editor">
-            <span>{{ tr('自定义风格') }}</span>
-            <textarea v-model="projectDraft.customStyle" :aria-label="tr('自定义风格')" rows="2" maxlength="2000" />
-          </label>
           <label v-if="editing && projectDraft" class="tag-editor">
             <span>{{ tr('项目标签') }}</span>
             <input v-model="projectDraft.tagsText" :placeholder="tr('使用逗号分隔，例如：都市，热血，成长')" />

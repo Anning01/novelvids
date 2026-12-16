@@ -2,14 +2,14 @@
 import { modelDuration } from '@/shared/videoDuration'
 import { provide } from 'vue'
 import { useCreationAgentStore } from '@/features/creation-agent/store'
-import StoryboardGenerationOptions from '@/components/StoryboardGenerationOptions.vue'
-import TaskSkillPicker from '@/features/creation-agent/TaskSkillPicker.vue'
-import StageModelSelect from '@/components/StageModelSelect.vue'
+import ImageModelSelect from '@/components/ImageModelSelect.vue'
+import StoryboardGeneratePanel, { type StoryboardGenerateConfirmPayload } from '@/components/StoryboardGeneratePanel.vue'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
 import { estimateVideoCost } from '@/shared/modelPricing'
 import { money } from '@/features/billing/recordDisplay'
 import { tr } from '@/i18n'
 import VideoEnhanceButton from '@/features/video-export/VideoEnhanceButton.vue'
+import VideoAudioEnhanceButton from '@/features/video-export/VideoAudioEnhanceButton.vue'
 import VideoLastFrameButton from '@/components/VideoLastFrameButton.vue'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -18,6 +18,7 @@ import {
   Boxes,
   Bot,
   Clapperboard,
+  Compass,
   Copy,
   GripVertical,
   ImageIcon,
@@ -35,6 +36,7 @@ import {
   WandSparkles,
 } from 'lucide-vue-next'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AssetCreateDialog from '@/components/AssetCreateDialog.vue'
 import AudioReferencePicker from '@/components/AudioReferencePicker.vue'
 import ChapterDetailDrawer from '@/components/ChapterDetailDrawer.vue'
@@ -43,11 +45,17 @@ import StoryboardAssetCard from '@/components/StoryboardAssetCard.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import SceneAssetVariantPicker, { type SceneAssetVariantSelection } from '@/components/SceneAssetVariantPicker.vue'
 import { boundPrompt, cachedModelPrompt, genericPrompt, modelPromptTexts, plainPrompt, resolveModelPrompt } from '@/shared/sceneModelPrompt'
-import { unbindBlocking, withBlockingReference } from '@/shared/sceneBlockingReference'
+import { bindBlocking, unbindBlocking, withBlockingReference } from '@/shared/sceneBlockingReference'
 import { bindSheet, unbindSheet, includeSheet, sheetReference, SHEET_ID } from '@/shared/storyboardSheetReference'
+import SceneBlockingMapAction from '@/components/SceneBlockingMapAction.vue'
 import StoryboardSheetCard from '@/components/StoryboardSheetCard.vue'
 import { storyboardGallery, storyboardGalleryKey, type PreviewImage } from '@/shared/imageGallery'
 import { modelImageMentions } from '@/shared/modelImageMentions'
+import {
+  stripTrailingTotalDurationLine,
+  sumPromptSegmentDurations,
+  syncStoryboardSegmentTimeRanges,
+} from '@/shared/directorPromptTokens'
 import ScenePromptEditor, { type ScenePromptMentionOption } from '@/components/ScenePromptEditor.vue'
 import ScenePromptFocusDialog from '@/components/ScenePromptFocusDialog.vue'
 import SaveVideoToLibrary from '@/features/resource-library/SaveVideoToLibrary.vue'
@@ -75,17 +83,26 @@ import { chapterHasCompletedVideo } from '@/shared/chapterVideoTimeline'
 import { resolveSceneGenerationState, type SceneStatusRailItem } from '@/shared/sceneGenerationStatus'
 import { chapterAssetCandidates, replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
 import { readVideoReferenceMedia as readReferenceMedia, buildVideoInputImageReferences, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
+import { isSystemReferenceMedia, normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { readShortDramaSettings } from '@/shared/shortDramaProject'
-import { readAutoEnhancement, isVideoGenerationActive, autoEnhancementLabel, preserveAutoEnhancement, autoEnhancementAvailable, currentAutoEnhancement, enhancementEstimate } from '@/shared/autoEnhancement'
+import { readAutoEnhancement, readAutoAudioEnhancement, audioEnhancementEstimate, isVideoGenerationActive, autoEnhancementLabel, preserveAutoEnhancement, autoEnhancementAvailable, currentAutoEnhancement, enhancementEstimate } from '@/shared/autoEnhancement'
 import { exportApi, type EnhancementModel } from '@/features/video-export/api'
 import { analysisGate } from '@/shared/analysisGate'
 import { nextManualSceneSequence } from '@/shared/manualSceneSequence'
 import { formatVideoGenerationError } from '@/shared/videoGenerationError'
-import { hasLastFrameContinuity, injectLastFrameContinuityInstruction, rebaseLastFrameContinuity } from '@/shared/lastFrameContinuity'
+import {
+  hasLastFrameContinuity,
+  injectLastFrameContinuityInstruction,
+  isPreviousSceneTailReference,
+  rebaseLastFrameContinuity,
+  stripLastFrameContinuityInstruction,
+  transitionTailFrameBetweenModes,
+  type FirstFrameSource,
+} from '@/shared/lastFrameContinuity'
 import { buildVoiceReferenceMappings, injectEditableVoiceReferenceInstruction } from '@/shared/voiceReferencePrompt'
 import { referenceAudioUsage } from '@/shared/referenceAudioUsage'
 import { AssetTypeEnum, TaskStatusEnum } from '@/types'
-import type { AiTask, Asset, AssetVariant, AudioReference, Chapter, Novel, Scene, Video as VideoResult, VideoGenerationModel, VideoInputImageReference, VideoReferenceMedia, AutoEnhancement, VideoDefaults } from '@/types'
+import type { AiTask, Asset, AssetVariant, AudioReference, Chapter, Novel, Scene, Video as VideoResult, VideoGenerationModel, VideoInputImageReference, VideoReferenceMedia, AutoEnhancement, AutoAudioEnhancement, SeedAudioModelOption, VideoDefaults } from '@/types'
 
 interface ProjectView extends Novel {
   aspectRatio: string
@@ -111,20 +128,27 @@ interface SceneDraft {
   selectedVariantIds: SceneVariantBindings
   videoGenerationMode: 'reference' | 'keyframes'
   firstFrameUrl: string
+  firstFrameSource: FirstFrameSource | null
   lastFrameUrl: string
+  previousSceneTailFrame: VideoReferenceMedia | null
+  previousSceneTailInstruction: string
   referenceMedia: VideoReferenceMedia[]
   videoResolution: string
   videoAspectRatio: string
+  videoOutputFormat: string
   returnLastFrame: boolean
   autoEnhancement: AutoEnhancement | null
+  autoAudioEnhancement: AutoAudioEnhancement | null
 }
 
 interface SceneVideoGenerationSettings {
   model: VideoGenerationModel
   resolution: string
   aspectRatio: string
+  outputFormat?: string
   returnLastFrame: boolean
   autoEnhancement?: AutoEnhancement | null
+  autoAudioEnhancement?: AutoAudioEnhancement | null
   continuityTargetSceneId?: number
 }
 
@@ -146,8 +170,14 @@ const storyboardSkillId = ref<number>()
 const stageModelId = ref('')
 const sheetModelId = ref('')
 const generateBlockingMaps = ref(false)
+const shotDurationMax = ref(15)
+const autoOptimizeVideoPrompts = ref(true)
+const regenerateSetupOpen = ref(false)
+const storyboardExtraOptions = ref<{ videoModelConfigId?: number; shotDurationMax?: number; autoOptimizeVideoPrompts?: boolean }>({})
 const updatingSheetOptions = ref(false)
 const submittingSheets = ref(false)
+const submittingBlockingMaps = ref(false)
+let blockingMapsController: AbortController | null = null
 const missingGenerationOptions = computed(() => !stageModelId.value || updatingSheetOptions.value ||
   (project.value?.storyboard_enabled && !sheetModelId.value))
 
@@ -173,6 +203,47 @@ async function fillChapterSheets() {
   } catch (error) { notice.error((error as Error).message) }
   finally { submittingSheets.value = false }
 }
+
+async function fillChapterBlockingMaps() {
+  const chapterId = activeChapterId.value
+  if (!chapterId || submittingBlockingMaps.value) return
+  submittingBlockingMaps.value = true
+  const current = new AbortController()
+  blockingMapsController?.abort()
+  blockingMapsController = current
+  try {
+    await flushPendingSceneSaves()
+    const { data: task } = await api.generateChapterBlockingMaps(
+      chapterId,
+      stageModelId.value ? Number(stageModelId.value) : undefined,
+    )
+    if (!task) {
+      notice.success(tr('本集空间定位图已齐全'))
+      return
+    }
+    for (;;) {
+      const latest = (await api.task(task.id, current.signal)).data
+      if ([3, 4, 5].includes(latest.status)) {
+        if (latest.status !== 3) {
+          throw new Error(latest.error_message || tr('空间定位图未完成，可重新生成。'))
+        }
+        const rows = await fetchChapterScenes(chapterId)
+        if (activeChapterId.value === chapterId) {
+          for (const updated of rows.scenes) replaceBlockingScene(updated)
+        }
+        const count = Number(latest.response_data?.blocking_maps ?? (Array.isArray(latest.response_data?.scene_ids) ? latest.response_data.scene_ids.length : 0))
+        notice.success(count ? tr('已补齐 {p0} 个分镜的空间定位图', { p0: count }) : tr('本集空间定位图已齐全'))
+        break
+      }
+      await sleep(1500)
+      if (current.signal.aborted) return
+    }
+  } catch (error) {
+    if (!current.signal.aborted) notice.error((error as Error).message)
+  } finally {
+    if (blockingMapsController === current) submittingBlockingMaps.value = false
+  }
+}
 const projectId = computed(() => Number(route.params.projectId))
 const project = ref<ProjectView | null>(null)
 const chapters = ref<Chapter[]>([])
@@ -186,6 +257,7 @@ const chapterToolbarHeight = ref(104)
 const videoModels = ref<VideoGenerationModel[]>([])
 const selectedVideoModel = ref('')
 const enhancementModels = ref<EnhancementModel[]>([])
+const audioEnhancementModels = ref<SeedAudioModelOption[]>([])
 const batchParametersOnly = ref(false)
 const savingVideoDefaults = ref(false)
 const persistedVideoModelId = ref<number | null>(null)
@@ -273,7 +345,9 @@ const assistantTargets = computed<AgentTarget[]>(() => {
     }
     return targets
   }
-  return []
+  return activeSceneId.value && scenes.value.some(scene => scene.id === activeSceneId.value)
+    ? [{ kind: 'scene', id: activeSceneId.value }]
+    : []
 })
 
 async function refreshAgentChanges(changes: AgentChange[]) {
@@ -343,7 +417,7 @@ const generatingStoryboard = computed(() => generatingChapterIds.value.has(activ
 const waitingAnalysis = ref(false)
 const creatingManualScene = ref(false)
 
-async function waitForAnalysisThenGenerate(chapterId: number) {
+async function waitForAnalysisThenGenerate(chapterId: number, replaceExisting = false) {
   const loadVersion = chapterLoadVersion
   waitingAnalysis.value = true
   try {
@@ -360,7 +434,7 @@ async function waitForAnalysisThenGenerate(chapterId: number) {
     }
     if (!alive || chapterLoadVersion !== loadVersion) return
     waitingAnalysis.value = false
-    await generateChapterStoryboard(chapterId)
+    await generateChapterStoryboard(chapterId, replaceExisting)
   } catch (error) {
     if (chapterLoadVersion === loadVersion) {
       const message = (error as Error).message
@@ -390,15 +464,17 @@ const fallbackVideoModel = computed(() => {
 })
 const videoModelOptions = computed(() => [
   ...(!selectedVideoModel.value ? [{ value: '', label: tr('未选择视频模型') }] : []),
-  ...videoModels.value.map(item => ({ value: String(item.config_id), label: item.name })),
+  ...videoModels.value.map(item => toGroupedSelectOption(item)),
 ])
-const videoModelSelectWidth = computed(() => Math.min(420, Math.max(
-  220,
-  ...videoModelOptions.value.map(option => Math.ceil(Array.from(option.label).reduce(
+const videoModelSelectWidth = computed(() => {
+  const current = videoModelOptions.value.find(option => option.value === selectedVideoModel.value) ?? videoModelOptions.value[0]
+  if (!current) return 210
+  const estimated = Math.ceil(Array.from(current.label).reduce(
     (width, character) => width + (/^[\x00-\x7F]$/.test(character) ? 7.2 : 13),
     42,
-  ))),
-)))
+  ))
+  return Math.min(248, Math.max(180, estimated))
+})
 const selectedVideoModelConfig = computed(() => videoModels.value.find(item => String(item.config_id) === selectedVideoModel.value) || null)
 const selectedVideoModelInput = computed({
   get: () => selectedVideoModel.value,
@@ -423,15 +499,18 @@ const sceneStatusItems = computed<SceneStatusRailItem[]>(() => scenes.value.map(
 })))
 const batchVideoSceneOptions = computed<BatchVideoSceneOption[]>(() => scenes.value.map(scene => {
   const draft = draftFor(scene)
+  const referencedVideos = draft.videoGenerationMode === 'reference'
+    ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia).filter(item => item.type === 'video')
+    : []
   const disabledReason = batchVideoBaseDisabledReason(scene)
   return {
     id: scene.id,
     sequence: scene.sequence,
     mode: draft.videoGenerationMode,
     duration: Math.max(1, Math.round(Number(draft.duration) || 0)),
-    hasVideoReference: draft.referenceMedia.some(item => item.type === 'video'),
-    inputVideoSeconds: draft.referenceMedia.reduce(
-      (sum, item) => item.type === 'video' ? sum + (Number(item.duration) || 0) : sum,
+    hasVideoReference: referencedVideos.length > 0,
+    inputVideoSeconds: referencedVideos.reduce(
+      (sum, item) => sum + (Number(item.duration) || 0),
       0,
     ),
     inputImageCount: draft.videoGenerationMode === 'keyframes'
@@ -480,24 +559,42 @@ function makeSceneDraft(scene: Scene): SceneDraft {
   const previousSheet = sheet && savedMedia.find(item => item.url === sheet.url)
   if (sheet && previousSheet) prompt = prompt.split(videoReferenceMentionSyntax(previousSheet)).join(videoReferenceMentionSyntax(sheet))
   const media = sheet && !sheetExcluded ? includeSheet(savedMedia, sheet) : savedMedia
+  const cleanedPrompt = stripTrailingTotalDurationLine(prompt)
+  const firstFrameUrl = typeof metadata.first_frame_url === 'string' ? metadata.first_frame_url : ''
+  const firstFrameSource: FirstFrameSource | null = !firstFrameUrl
+    ? null
+    : metadata.first_frame_source === 'previous_scene_last_frame'
+      ? 'previous_scene_last_frame'
+      : 'manual'
+  const savedTailRef = readReferenceMedia(
+    metadata.previous_scene_last_frame_reference ? [metadata.previous_scene_last_frame_reference] : [],
+  )[0] || media.find(item => isPreviousSceneTailReference(item)) || null
+  const previousSceneTailInstruction = typeof metadata.previous_scene_last_frame_prompt_instruction === 'string'
+    ? metadata.previous_scene_last_frame_prompt_instruction
+    : ''
   return {
     description: scene.description || '',
-    prompt: metadata.video_generation_mode === 'keyframes' ? unbindBlocking(prompt, scene) : boundPrompt(prompt, scene, promptModel, sheetExcluded),
+    prompt: metadata.video_generation_mode === 'keyframes' ? unbindBlocking(cleanedPrompt, scene) : boundPrompt(cleanedPrompt, scene, promptModel, sheetExcluded),
     promptModel, sheetExcluded,
-    generic: genericPrompt(scene),
+    generic: stripTrailingTotalDurationLine(genericPrompt(scene)),
     modelVersions: { ...(metadata.video_prompt_versions as SceneDraft['modelVersions'] || {}) },
     basePrompt: scene.prompt ?? null,
     duration: scene.duration || 6,
     selectedAssetIds: [...new Set(linkedAssetIds)],
     selectedVariantIds: readSelectedVariantIds(metadata.asset_variant_ids),
     videoGenerationMode: metadata.video_generation_mode === 'keyframes' ? 'keyframes' : 'reference',
-    firstFrameUrl: typeof metadata.first_frame_url === 'string' ? metadata.first_frame_url : '',
+    firstFrameUrl,
+    firstFrameSource,
     lastFrameUrl: typeof metadata.last_frame_url === 'string' ? metadata.last_frame_url : '',
+    previousSceneTailFrame: savedTailRef,
+    previousSceneTailInstruction,
     referenceMedia: media,
     videoResolution: typeof metadata.video_resolution === 'string' ? metadata.video_resolution : defaults?.resolution || '',
     videoAspectRatio: typeof metadata.video_aspect_ratio === 'string' ? metadata.video_aspect_ratio : defaults?.aspect_ratio || '',
+    videoOutputFormat: typeof metadata.video_output_format === 'string' ? metadata.video_output_format : defaults?.output_format || 'mp4',
     returnLastFrame: typeof metadata.return_last_frame === 'boolean' ? metadata.return_last_frame : defaults?.return_last_frame === true,
     autoEnhancement: readAutoEnhancement('auto_enhancement' in metadata ? metadata.auto_enhancement : defaults?.auto_enhancement),
+    autoAudioEnhancement: readAutoAudioEnhancement('auto_audio_enhancement' in metadata ? metadata.auto_audio_enhancement : defaults?.auto_audio_enhancement),
   }
 }
 
@@ -562,6 +659,11 @@ function pollVideo(sceneId: number, videoId: number, waitForEnhancement = true):
         if (terminalTaskStatuses.has(updated.status)) resolveGenerated(updated)
         const followup = updated.metadata?.auto_enhancement as { stage?: string; applied_to_scene?: boolean; result_video_id?: number } | undefined
         if (followup?.stage === 'completed' && followup.applied_to_scene && followup.result_video_id) {
+          const scene = scenes.value.find(item => item.id === sceneId)
+          if (scene) await refreshVideoHistory(scene)
+        }
+        const audioFollowup = updated.metadata?.auto_audio_enhancement as { stage?: string; result_video_id?: number } | undefined
+        if (audioFollowup?.stage === 'completed' && audioFollowup.result_video_id && !(videos.value[sceneId] || []).some(item => item.id === audioFollowup.result_video_id)) {
           const scene = scenes.value.find(item => item.id === sceneId)
           if (scene) await refreshVideoHistory(scene)
         }
@@ -687,6 +789,13 @@ function sceneAspectRatio(scene: Scene, model: VideoGenerationModel | null = sel
   return modelAspectRatio(model, draft.videoGenerationMode)
 }
 
+function sceneOutputFormat(scene: Scene, model: VideoGenerationModel | null = selectedVideoModelConfig.value) {
+  const saved = (draftFor(scene).videoOutputFormat || '').toLowerCase()
+  const supported = model?.capabilities.output_formats?.map(item => item.toLowerCase()) || ['mp4']
+  if (supported.includes(saved)) return saved
+  return (model?.capabilities.default_output_format || 'mp4').toLowerCase()
+}
+
 function sceneDuration(scene: Scene, model: VideoGenerationModel | null = selectedVideoModelConfig.value) {
   const draftDuration = Math.round(Number(draftFor(scene).duration) || 0)
   if (!model) return Math.max(1, draftDuration)
@@ -697,9 +806,12 @@ function sceneVideoEstimate(scene: Scene) {
   const model = selectedVideoModelConfig.value
   if (!model) return 0
   const draft = draftFor(scene)
-  const hasVideoReference = draft.referenceMedia.some(item => item.type === 'video')
-  const inputVideoSeconds = draft.referenceMedia.reduce(
-    (sum, item) => item.type === 'video' ? sum + (Number(item.duration) || 0) : sum,
+  const referencedVideos = draft.videoGenerationMode === 'reference'
+    ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia).filter(item => item.type === 'video')
+    : []
+  const hasVideoReference = referencedVideos.length > 0
+  const inputVideoSeconds = referencedVideos.reduce(
+    (sum, item) => sum + (Number(item.duration) || 0),
     0,
   )
   return estimateVideoCost(
@@ -715,11 +827,20 @@ function sceneVideoEstimate(scene: Scene) {
 }
 
 function sceneEnhancementEstimate(scene: Scene) {
+  const parts: string[] = []
   const setting = draftFor(scene).autoEnhancement
-  const model = enhancementModels.value.find(item => item.id === setting?.model_config_id)
-  const target = model?.resolutions.find(item => item.value === setting?.resolution)
-  const estimate = target ? enhancementEstimate(model?.pricing, target.short_side, sceneDuration(scene)) : null
-  return estimate ? tr('另计高清化 {p0}–{p1}', { p0: money(estimate.min), p1: money(estimate.max) }) : tr('高清化费用待结算')
+  if (setting) {
+    const model = enhancementModels.value.find(item => item.id === setting.model_config_id)
+    const target = model?.resolutions.find(item => item.value === setting.resolution)
+    const estimate = target ? enhancementEstimate(model?.pricing, target.short_side, sceneDuration(scene)) : null
+    parts.push(estimate ? tr('另计高清化 {p0}–{p1}', { p0: money(estimate.min), p1: money(estimate.max) }) : tr('高清化费用待结算'))
+  }
+  const audioSetting = draftFor(scene).autoAudioEnhancement
+  if (audioSetting?.enabled) {
+    const audioFee = audioEnhancementEstimate(audioEnhancementModels.value, sceneDuration(scene), audioSetting.model_config_id)
+    parts.push(audioFee > 0 ? tr('音频增强 {p0}', { p0: money(audioFee) }) : tr('含音频增强'))
+  }
+  return parts.join(' · ')
 }
 
 function selectedAssetsFor(scene: Scene, group: (typeof assetGroups.value)[number]) {
@@ -1202,6 +1323,12 @@ function selectedAssetReferenceImageCount(scene: Scene) {
     .filter(reference => reference.source === 'asset' && !uploaded.has(mediaUrl(reference.url))).length
 }
 
+function referencePreview(scene: Scene, url: string) {
+  if (url.startsWith('/api/')) return { blockingPreview: url === scene.blocking_reference?.url }
+  const previewUrl = mediaUrl(url)
+  return { previewUrl, thumbnailUrl: previewUrl }
+}
+
 function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
   const assetOptions = assetGroups.value
     .filter(group => [AssetTypeEnum.PERSON, AssetTypeEnum.SCENE, AssetTypeEnum.ITEM].includes(group.type))
@@ -1221,16 +1348,20 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
     description: asset.description || asset.canonical_name,
     aliases: asset.aliases || [],
   })))
-  const mediaOptions: ScenePromptMentionOption[] = withBlockingReference(scene, draftFor(scene).referenceMedia).map((reference, index) => ({
-    id: `reference-${reference.type}-${reference.url}`,
-    kind: reference.type,
-    label: reference.name || tr('{p0} {p1}', { p0: reference.type === 'image' ? '参考图片' : '参考视频', p1: index + 1 }),
-    syntax: videoReferenceMentionSyntax(reference),
-    group: reference.type === 'image' ? tr('参考图片') : tr('参考视频'),
-    previewUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
-    thumbnailUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
-    description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
-  }))
+  const draft = draftFor(scene)
+  const mediaOptions: ScenePromptMentionOption[] = normalizeSequentialReferenceMedia(withBlockingReference(scene, draft.referenceMedia)).map((reference, index) => {
+    const label = reference.name || tr('{p0} {p1}', { p0: reference.type === 'image' ? '参考图片' : '参考视频', p1: index + 1 })
+    return {
+      id: `reference-${reference.type}-${reference.url}`,
+      kind: reference.type,
+      label,
+      syntax: videoReferenceMentionSyntax(reference),
+      aliases: !draft.promptModel && !isSystemReferenceMedia(reference) ? [label] : undefined,
+      group: reference.type === 'image' ? tr('参考图片') : tr('参考视频'),
+      ...referencePreview(scene, reference.url),
+      description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
+    }
+  })
   const audioOptions: ScenePromptMentionOption[] = sceneVoiceReferenceMappings(scene).map((mapping, index) => {
     const reference = audioReferencesById.value[mapping.referenceId]
     const subject = mapping.kind === 'narrator' ? tr('旁白') : mapping.subjects.join('、')
@@ -1244,13 +1375,11 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
       description: tr('仅用于参考{p0}的音色，点击播放', { p0: subject }),
     }
   })
-  const draft = draftFor(scene)
   const numbered: ScenePromptMentionOption[] = draft.promptModel && draft.videoGenerationMode === 'reference'
     ? modelImageMentions(draft.prompt, videoInputImageReferences(scene)).map(({syntax, image}) => ({
         id: `numbered-${syntax}`, kind: 'image', syntax, label: `${syntax.startsWith('<') ? syntax.slice(1, -1) : syntax} · ${image.label}`,
         group: tr('参考图片'), displayOnly: true,
-        previewUrl: image.url.startsWith('/api/') ? undefined : mediaUrl(image.url),
-        blockingPreview: image.url === scene.blocking_reference?.url && image.url.startsWith('/api/'),
+        ...referencePreview(scene, image.url),
       }))
     : []
   return [
@@ -1355,7 +1484,10 @@ async function uploadReferenceMedia(scene: Scene, files: File[]) {
     await validateReferenceFiles(scene, files, model)
     const uploaded: VideoReferenceMedia[] = []
     for (const file of files) uploaded.push(await api.uploadVideoReference(file, model.config_id))
-    draftFor(scene).referenceMedia.push(...uploaded)
+    const draft = draftFor(scene)
+    const existingKeys = new Set(draft.referenceMedia.map(item => `${item.type}:${item.mention_url || item.url}`))
+    const additions = uploaded.filter(item => !existingKeys.has(`${item.type}:${item.mention_url || item.url}`))
+    draft.referenceMedia = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
     await saveScene(scene, false)
     notice.success(tr('已添加 {p0} 个参考素材', { p0: uploaded.length }))
   } catch (error) {
@@ -1370,7 +1502,7 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
   if (!model) return
   const draft = draftFor(scene)
   const additions = references.filter(item => !draft.referenceMedia.some(current => (item.library_resource_id != null && current.library_resource_id === item.library_resource_id) || current.url === item.url))
-  const combined = [...draft.referenceMedia, ...additions]
+  const combined = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
   const videos = combined.filter(item => item.type === 'video')
   if (withBlockingReference(scene, combined).filter(item => item.type === 'image').length > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
   if (videos.length > model.capabilities.max_reference_videos || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
@@ -1383,12 +1515,83 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
 
 async function removeReferenceMedia(scene: Scene, index: number) {
   const draft = draftFor(scene)
-  if (draft.referenceMedia[index]?.mention_url === SHEET_ID) {
+  const removed = draft.referenceMedia[index]
+  if (removed?.mention_url === SHEET_ID) {
     draft.sheetExcluded = true
     draft.prompt = unbindSheet(draft.prompt, scene)
+  } else if (removed) {
+    const syntax = videoReferenceMentionSyntax(removed)
+    draft.prompt = draft.prompt.split(syntax).join('').replace(/[ \t]{2,}/g, ' ').trim()
+    if (draft.generic.includes(syntax)) {
+      draft.generic = draft.generic.split(syntax).join('').replace(/[ \t]{2,}/g, ' ').trim()
+    }
   }
   draft.referenceMedia.splice(index, 1)
+  draft.referenceMedia = normalizeSequentialReferenceMedia(draft.referenceMedia)
   await saveScene(scene, false)
+}
+
+function scenePromptLanguage(scene: Scene): string {
+  const lang = (scene.prompt_params as Record<string, unknown> | undefined)?.prompt_language
+    ?? scene.metadata?.prompt_language
+  return lang === 'en' ? 'en' : 'zh'
+}
+
+function nextOrderedSceneFor(scene: Scene): Scene | null {
+  const ordered = [...scenes.value].sort((left, right) => left.sequence - right.sequence || left.id - right.id)
+  const index = ordered.findIndex(item => item.id === scene.id)
+  return index >= 0 && index + 1 < ordered.length ? ordered[index + 1]! : null
+}
+
+function resolvePreviousSceneTailReference(scene: Scene, draft: SceneDraft): VideoReferenceMedia | null {
+  const ordered = [...scenes.value].sort((left, right) => left.sequence - right.sequence || left.id - right.id)
+  const index = ordered.findIndex(item => item.id === scene.id)
+  if (index > 0) {
+    const prevScene = ordered[index - 1]!
+    const prevVideo = selectedVideoFor(prevScene)
+    const prevMeta = prevVideo?.metadata
+    if (
+      prevVideo?.status === TaskStatusEnum.COMPLETED
+      && prevMeta
+      && typeof prevMeta.last_frame_url === 'string'
+      && prevMeta.last_frame_url
+      && ['provider', 'ffmpeg'].includes(String(prevMeta.last_frame_source))
+      && !prevMeta.last_frame_extraction_error
+    ) {
+      const existingRef = readReferenceMedia([prevMeta.last_frame_reference])[0]
+      return existingRef
+        ? {
+            ...existingRef,
+            url: prevMeta.last_frame_url,
+            source: 'previous_scene_last_frame',
+            source_scene_id: prevScene.id,
+            source_video_id: prevVideo.id,
+          }
+        : {
+            type: 'image',
+            url: prevMeta.last_frame_url,
+            name: tr('分镜{p0}生成尾帧.png', { p0: prevScene.sequence }),
+            content_type: 'image/png',
+            source: 'previous_scene_last_frame',
+            source_scene_id: prevScene.id,
+            source_video_id: prevVideo.id,
+          }
+    }
+    const prevDraft = sceneDrafts.value[prevScene.id] || makeSceneDraft(prevScene)
+    if (prevDraft.videoGenerationMode === 'keyframes' && prevDraft.lastFrameUrl) {
+      return {
+        type: 'image',
+        url: prevDraft.lastFrameUrl,
+        name: tr('分镜{p0}生成尾帧.png', { p0: prevScene.sequence }),
+        content_type: 'image/png',
+        source: 'previous_scene_last_frame',
+        source_scene_id: prevScene.id,
+      }
+    }
+  }
+  return draft.referenceMedia.find(item => isPreviousSceneTailReference(item))
+    || draft.previousSceneTailFrame
+    || null
 }
 
 async function uploadFrame(scene: Scene, kind: 'first' | 'last', event: Event) {
@@ -1410,9 +1613,40 @@ async function uploadFrame(scene: Scene, kind: 'first' | 'last', event: Event) {
     const uploaded = await api.upload(file, selectedVideoModelConfig.value?.config_id)
     const url = uploaded.url || `/media/${uploaded.filename}`
     const draft = draftFor(scene)
-    if (kind === 'first') draft.firstFrameUrl = url
-    else draft.lastFrameUrl = url
+    if (kind === 'first') {
+      draft.firstFrameUrl = url
+      draft.firstFrameSource = 'manual'
+    } else {
+      draft.lastFrameUrl = url
+    }
     await saveScene(scene, false)
+    if (kind === 'last') {
+      const nextScene = nextOrderedSceneFor(scene)
+      if (nextScene) {
+        const nextDraft = draftFor(nextScene)
+        const resolvedTail = resolvePreviousSceneTailReference(nextScene, nextDraft)
+        if (resolvedTail && resolvedTail.url === url && nextDraft.videoGenerationMode === 'keyframes') {
+          const transitioned = transitionTailFrameBetweenModes({
+            targetMode: 'keyframes',
+            prompt: nextDraft.prompt,
+            firstFrameUrl: nextDraft.firstFrameUrl,
+            firstFrameSource: nextDraft.firstFrameSource,
+            referenceMedia: nextDraft.referenceMedia,
+            previousSceneTailFrame: nextDraft.previousSceneTailFrame,
+            livePreviousSceneTailFrame: resolvedTail,
+            promptInstruction: nextDraft.previousSceneTailInstruction,
+            language: scenePromptLanguage(nextScene),
+          })
+          nextDraft.prompt = transitioned.prompt
+          nextDraft.firstFrameUrl = transitioned.firstFrameUrl
+          nextDraft.firstFrameSource = transitioned.firstFrameSource
+          nextDraft.referenceMedia = transitioned.referenceMedia
+          nextDraft.previousSceneTailFrame = transitioned.previousSceneTailFrame
+          nextDraft.previousSceneTailInstruction = transitioned.previousSceneTailInstruction
+          await saveScene(nextScene, false)
+        }
+      }
+    }
     notice.success(kind === 'first' ? tr('首帧已上传') : tr('尾帧已上传'))
   } catch (error) {
     notice.error((error as Error).message)
@@ -1421,10 +1655,41 @@ async function uploadFrame(scene: Scene, kind: 'first' | 'last', event: Event) {
   }
 }
 
+async function clearFrame(scene: Scene, kind: 'first' | 'last') {
+  const draft = draftFor(scene)
+  if (kind === 'first') {
+    draft.firstFrameUrl = ''
+    draft.firstFrameSource = null
+  } else {
+    draft.lastFrameUrl = ''
+  }
+  await saveScene(scene, false)
+}
+
 async function setVideoGenerationMode(scene: Scene, mode: 'reference' | 'keyframes') {
   const draft = draftFor(scene)
+  if (draft.videoGenerationMode === mode) return
   draft.videoGenerationMode = mode
-  draft.prompt = mode === 'reference' ? boundPrompt(draft.prompt, scene, draft.promptModel, draft.sheetExcluded) : plainPrompt(draft.prompt, scene)
+  const modeAdjustedPrompt = mode === 'reference'
+    ? boundPrompt(draft.prompt, scene, draft.promptModel, draft.sheetExcluded)
+    : plainPrompt(draft.prompt, scene)
+  const transitioned = transitionTailFrameBetweenModes({
+    targetMode: mode,
+    prompt: modeAdjustedPrompt,
+    firstFrameUrl: draft.firstFrameUrl,
+    firstFrameSource: draft.firstFrameSource,
+    referenceMedia: draft.referenceMedia,
+    previousSceneTailFrame: draft.previousSceneTailFrame,
+    livePreviousSceneTailFrame: resolvePreviousSceneTailReference(scene, draft),
+    promptInstruction: draft.previousSceneTailInstruction,
+    language: scenePromptLanguage(scene),
+  })
+  draft.prompt = transitioned.prompt
+  draft.firstFrameUrl = transitioned.firstFrameUrl
+  draft.firstFrameSource = transitioned.firstFrameSource
+  draft.referenceMedia = transitioned.referenceMedia
+  draft.previousSceneTailFrame = transitioned.previousSceneTailFrame
+  draft.previousSceneTailInstruction = transitioned.previousSceneTailInstruction
   await saveScene(scene, false)
 }
 
@@ -1516,6 +1781,7 @@ async function createManualScene(chapterId = activeChapterId.value) {
       scenes.value = [...scenes.value, created]
     }
     activeSceneId.value = created.id
+    regenerateSetupOpen.value = false
     videos.value[created.id] = []
     initializeSceneDrafts([created])
     void nextTick(setupSceneTracking)
@@ -1603,7 +1869,15 @@ async function generateChapterStoryboard(chapterId: number, replaceExisting = fa
   setChapterGenerating(chapterId, true)
   setGenerationError(chapterId)
   try {
-    const task = (await api.generateScenes(chapterId, replaceExisting, Number(stageModelId.value), project.value?.storyboard_enabled ? Number(sheetModelId.value) : undefined, generateBlockingMaps.value, storyboardSkillId.value)).data
+    const task = (await api.generateScenes(
+      chapterId,
+      replaceExisting,
+      Number(stageModelId.value),
+      project.value?.storyboard_enabled ? Number(sheetModelId.value) : undefined,
+      generateBlockingMaps.value,
+      storyboardSkillId.value,
+      storyboardExtraOptions.value,
+    )).data
     // 后端保证同章节唯一进行中任务：若已有任务在跑，这里拿到的就是同一任务。
     persistStoryboardTask(chapterId, task.id)
     await pollStoryboardTask(chapterId, task.id)
@@ -1616,35 +1890,70 @@ async function generateChapterStoryboard(chapterId: number, replaceExisting = fa
   }
 }
 
-async function regenerateStoryboard() {
+function toggleRegenerateSetup() {
+  const chapterId = activeChapterId.value
+  if (!chapterId || generatingChapterIds.value.has(chapterId) || waitingAnalysis.value) return
+  if (canReconnectStoryboard.value) {
+    void retryStoryboard()
+    return
+  }
+  regenerateSetupOpen.value = !regenerateSetupOpen.value
+}
+
+async function confirmStoryboardGenerate(payload: StoryboardGenerateConfirmPayload) {
   const chapterId = activeChapterId.value
   if (!chapterId || generatingChapterIds.value.has(chapterId)) return
-  if (!scenes.value.length || canReconnectStoryboard.value) { await retryStoryboard(); return }
-  // 分析未完成时：等待完成后自动生成本集分镜（不删除现有内容）
-  const analysis = (await api.novelAnalysis(projectId.value)).data
-  const gate = analysisGate(analysis?.status, analysis?.response_data?.analysis_completed === true)
-  if (gate === 'failed') {
-    notice.error(analysis?.error_message || tr('项目分析失败，请回到剧本页重新分析'))
+  storyboardSkillId.value = payload.skillId
+  stageModelId.value = String(payload.assistantModelConfigId)
+  generateBlockingMaps.value = payload.generateBlockingMaps
+  shotDurationMax.value = payload.shotDurationMax
+  autoOptimizeVideoPrompts.value = payload.autoOptimizeVideoPrompts
+  if (payload.sheetModelConfigId) sheetModelId.value = String(payload.sheetModelConfigId)
+  if (payload.videoModelConfigId) {
+    selectedVideoModel.value = String(payload.videoModelConfigId)
+    persistedVideoModelId.value = payload.videoModelConfigId
+  }
+  if (project.value) {
+    project.value = {
+      ...project.value,
+      shot_duration_max: payload.shotDurationMax,
+      ...(payload.videoModelConfigId ? { video_model_config_id: payload.videoModelConfigId } : {}),
+    }
+  }
+  if (Boolean(project.value?.storyboard_enabled) !== payload.storyboardEnabled) {
+    await toggleSheets(payload.storyboardEnabled)
+    if (Boolean(project.value?.storyboard_enabled) !== payload.storyboardEnabled) return
+  }
+  storyboardExtraOptions.value = {
+    videoModelConfigId: payload.videoModelConfigId,
+    shotDurationMax: payload.shotDurationMax,
+    autoOptimizeVideoPrompts: payload.autoOptimizeVideoPrompts,
+  }
+  regenerateSetupOpen.value = false
+  if (payload.replaceExisting) {
+    const analysis = (await api.novelAnalysis(projectId.value)).data
+    const gate = analysisGate(analysis?.status, analysis?.response_data?.analysis_completed === true)
+    if (gate === 'failed') {
+      const msg = analysis?.error_message || tr('项目分析失败，请回到剧本页重新分析')
+      setGenerationError(chapterId, msg)
+      notice.error(msg)
+      return
+    }
+    if (gate === 'wait') {
+      notice.info(tr('项目分析尚未完成，完成后将自动生成本集分镜'))
+      await waitForAnalysisThenGenerate(chapterId, true)
+      return
+    }
+    await generateChapterStoryboard(chapterId, true)
     return
   }
-  if (gate === 'wait') {
-    notice.info(tr('项目分析尚未完成，完成后将自动生成本集分镜'))
-    await waitForAnalysisThenGenerate(chapterId)
-    return
-  }
-  const chapterScenes = [...scenes.value]
-  if (!await appConfirm({
-    get title() { return tr('重新生成本集分镜？') },
-    message: tr('新分镜校验成功后将替换本集 {p0} 个分镜；失败时保留原内容。', { p0: chapterScenes.length }),
-    get confirmLabel() { return tr('重新生成') },
-    tone: 'warning',
-  })) return
-  await generateChapterStoryboard(chapterId, true)
+  await waitForAnalysisThenGenerate(chapterId, false)
 }
 
 async function loadChapter(chapterId: number) {
   cancelPromptOptimizations()
   batchMonitor?.abort()
+  blockingMapsController?.abort()
   batchGeneratingVideos.value = false
   const loadVersion = ++chapterLoadVersion
   stopVideoPolling()
@@ -1652,6 +1961,7 @@ async function loadChapter(chapterId: number) {
   generatingVideoSceneIds.value = new Set()
   videoSyncErrors.value = {}
   focusedPromptSceneId.value = 0
+  regenerateSetupOpen.value = false
   activeChapterId.value = chapterId
   activeChapter.value = chapters.value.find(item => item.id === chapterId) ?? null
   scenes.value = []
@@ -1701,9 +2011,11 @@ async function load() {
       workflowKind: novelResponse.data.workflow_kind,
       creationMode: novelResponse.data.author?.includes('Agent') ? 'agent' : 'manual',
     }
+    shotDurationMax.value = novelResponse.data.shot_duration_max ?? 15
     chapters.value = chapterResponse.data.items
     videoModels.value = videoModelResponse.data
     void exportApi.models().then(response => { if (alive) enhancementModels.value = response.data }).catch(() => { enhancementModels.value = [] })
+    void api.audioEnhancementModels?.()?.then(response => { if (alive) audioEnhancementModels.value = response.data || [] }).catch(() => { audioEnhancementModels.value = [] })
     const savedVideoModel = videoModels.value.find(item => item.config_id === novelResponse.data.video_model_config_id)
     persistedVideoModelId.value = savedVideoModel?.config_id ?? null
     selectedVideoModel.value = String(savedVideoModel?.config_id || fallbackVideoModel.value)
@@ -1880,6 +2192,24 @@ function replaceSheetScene(updated: Scene) {
   const excluded = draftFor(updated).sheetExcluded
   scenes.value = scenes.value.map(scene => scene.id === updated.id ? updated : scene)
   if (!excluded) restoreSheet(updated)
+}
+
+function replaceBlockingScene(updated: Scene) {
+  scenes.value = scenes.value.map(scene => scene.id === updated.id ? updated : scene)
+  const draft = draftFor(updated)
+  if (draft.videoGenerationMode === 'reference' && updated.blocking_reference) {
+    draft.prompt = bindBlocking(draft.prompt, updated, draft.promptModel)
+  }
+}
+
+async function flushSceneBeforeAuxGenerate(scene: Scene) {
+  if (sceneAutoSaveTimers.has(scene.id)) {
+    clearTimeout(sceneAutoSaveTimers.get(scene.id))
+    sceneAutoSaveTimers.delete(scene.id)
+    await saveScene(scene, false)
+  } else if (sceneSaveQueues.has(scene.id)) {
+    await sceneSaveQueues.get(scene.id)
+  }
 }
 const agentStore = useCreationAgentStore()
 const sheetReceipts = computed(() => agentStore.projectId === projectId.value
@@ -2092,7 +2422,13 @@ async function optimizeModelPrompt(scene: Scene, model: VideoGenerationModel, re
 }
 
 function updateScenePrompt(scene: Scene, value: string) {
-  draftFor(scene).prompt = value
+  const draft = draftFor(scene)
+  const synced = syncStoryboardSegmentTimeRanges(value)
+  draft.prompt = synced
+  const summed = sumPromptSegmentDurations(synced)
+  if (summed !== null) {
+    draft.duration = Math.max(1, Math.round(summed))
+  }
   scheduleSceneSave(scene)
 }
 
@@ -2139,7 +2475,10 @@ async function saveScene(
           ...(currentScene.metadata || {}),
           video_generation_mode: draft.videoGenerationMode,
           first_frame_url: draft.firstFrameUrl || undefined,
+          first_frame_source: draft.firstFrameUrl ? (draft.firstFrameSource || 'manual') : undefined,
           last_frame_url: draft.lastFrameUrl || undefined,
+          previous_scene_last_frame_reference: draft.previousSceneTailFrame || undefined,
+          previous_scene_last_frame_prompt_instruction: draft.previousSceneTailInstruction || undefined,
           asset_variant_ids: draft.selectedVariantIds,
           video_prompt_model: draft.promptModel,
           ...(draft.generic ? {generic_video_prompt: draft.generic} : {}),
@@ -2148,8 +2487,10 @@ async function saveScene(
           video_reference_media: draft.referenceMedia,
           video_resolution: sceneResolution(currentScene, model),
           video_aspect_ratio: sceneAspectRatio(currentScene, model),
+          video_output_format: sceneOutputFormat(currentScene, model),
           return_last_frame: draft.returnLastFrame,
           auto_enhancement: draft.autoEnhancement,
+          auto_audio_enhancement: draft.autoAudioEnhancement,
         },
       }, draft.basePrompt)
       let updated: Scene
@@ -2241,13 +2582,18 @@ async function duplicateScene(scene: Scene) {
         asset_variant_ids: draft.selectedVariantIds,
         video_generation_mode: draft.videoGenerationMode,
         first_frame_url: draft.firstFrameUrl || undefined,
+        first_frame_source: draft.firstFrameUrl ? (draft.firstFrameSource || 'manual') : undefined,
         last_frame_url: draft.lastFrameUrl || undefined,
+        previous_scene_last_frame_reference: draft.previousSceneTailFrame || undefined,
+        previous_scene_last_frame_prompt_instruction: draft.previousSceneTailInstruction || undefined,
         video_prompt_model: draft.promptModel,
           storyboard_sheet_excluded: draft.sheetExcluded,
           video_reference_media: draft.referenceMedia,
         video_resolution: sceneResolution(scene),
         video_aspect_ratio: sceneAspectRatio(scene),
+        video_output_format: sceneOutputFormat(scene),
         return_last_frame: draft.returnLastFrame,
+        auto_audio_enhancement: draft.autoAudioEnhancement,
       },
     })).data
     scenes.value.push(created)
@@ -2318,10 +2664,11 @@ async function generateVideo(
       duration: sceneDuration(scene, selectedModel),
       resolution: settings?.resolution || sceneResolution(scene, selectedModel),
       aspect_ratio: settings?.aspectRatio || sceneAspectRatio(scene, selectedModel),
-      output_format: selectedModel.capabilities.default_output_format,
+      output_format: settings?.outputFormat || sceneOutputFormat(scene, selectedModel),
       generate_audio: selectedModel.capabilities.default_generate_audio,
       return_last_frame: settings?.returnLastFrame ?? draft.returnLastFrame,
       auto_enhancement: currentAutoEnhancement(settings?.autoEnhancement === undefined ? draft.autoEnhancement : settings.autoEnhancement, enhancementModels.value),
+      auto_audio_enhancement: settings?.autoAudioEnhancement === undefined ? draft.autoAudioEnhancement : settings.autoAudioEnhancement,
       reference_media: draft.videoGenerationMode === 'reference'
         ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia)
         : [],
@@ -2420,26 +2767,53 @@ function syncInjectedLastFrame(result: VideoResult) {
   if (!metadata || typeof metadata !== 'object') return
   const targetSceneId = Number(metadata.last_frame_injected_scene_id)
   if (!Number.isInteger(targetSceneId) || targetSceneId < 1) return
-  const reference = readReferenceMedia([metadata.last_frame_reference])[0]
+  const rawReference = readReferenceMedia([metadata.last_frame_reference])[0]
   const promptInstruction = typeof metadata.last_frame_prompt_instruction === 'string'
     ? metadata.last_frame_prompt_instruction
     : ''
   const targetScene = scenes.value.find(item => item.id === targetSceneId)
-  if (!reference || !targetScene) return
-  const draft = draftFor(targetScene)
-  if (!draft.referenceMedia.some(item => item.type === 'image' && item.url === reference.url)) {
-    draft.referenceMedia = [reference, ...draft.referenceMedia]
+  if (!rawReference || !targetScene) return
+  const reference: VideoReferenceMedia = {
+    ...rawReference,
+    source: rawReference.source || 'previous_scene_last_frame',
+    source_scene_id: rawReference.source_scene_id ?? result.scene_id,
+    source_video_id: rawReference.source_video_id ?? result.id,
   }
-  if (promptInstruction) {
-    draft.basePrompt = injectLastFrameContinuityInstruction(draft.basePrompt || '', promptInstruction)
-    draft.prompt = injectLastFrameContinuityInstruction(draft.prompt, promptInstruction)
-    targetScene.prompt = injectLastFrameContinuityInstruction(targetScene.prompt || '', promptInstruction)
+  const draft = draftFor(targetScene)
+  const transitioned = transitionTailFrameBetweenModes({
+    targetMode: draft.videoGenerationMode,
+    prompt: draft.prompt,
+    firstFrameUrl: draft.firstFrameUrl,
+    firstFrameSource: draft.firstFrameSource,
+    referenceMedia: draft.referenceMedia,
+    previousSceneTailFrame: draft.previousSceneTailFrame,
+    livePreviousSceneTailFrame: reference,
+    promptInstruction,
+    language: scenePromptLanguage(targetScene),
+  })
+  draft.prompt = transitioned.prompt
+  draft.firstFrameUrl = transitioned.firstFrameUrl
+  draft.firstFrameSource = transitioned.firstFrameSource
+  draft.referenceMedia = transitioned.referenceMedia
+  draft.previousSceneTailFrame = transitioned.previousSceneTailFrame
+  draft.previousSceneTailInstruction = transitioned.previousSceneTailInstruction
+  if (draft.videoGenerationMode === 'keyframes') {
+    draft.basePrompt = stripLastFrameContinuityInstruction(draft.basePrompt || '')
+    targetScene.prompt = stripLastFrameContinuityInstruction(targetScene.prompt || '')
+  } else if (transitioned.previousSceneTailInstruction) {
+    draft.basePrompt = injectLastFrameContinuityInstruction(draft.basePrompt || '', transitioned.previousSceneTailInstruction)
+    targetScene.prompt = injectLastFrameContinuityInstruction(targetScene.prompt || '', transitioned.previousSceneTailInstruction)
   }
   targetScene.metadata = {
     ...(targetScene.metadata || {}),
+    video_generation_mode: draft.videoGenerationMode,
+    first_frame_url: draft.firstFrameUrl || undefined,
+    first_frame_source: draft.firstFrameUrl ? (draft.firstFrameSource || 'manual') : undefined,
+    previous_scene_last_frame_reference: draft.previousSceneTailFrame || undefined,
+    previous_scene_last_frame_prompt_instruction: draft.previousSceneTailInstruction || undefined,
     video_prompt_model: draft.promptModel,
-          storyboard_sheet_excluded: draft.sheetExcluded,
-          video_reference_media: draft.referenceMedia,
+    storyboard_sheet_excluded: draft.sheetExcluded,
+    video_reference_media: draft.referenceMedia,
   }
 }
 
@@ -2500,10 +2874,14 @@ async function applyVideoDefaults(settings: VideoDefaults, remember: boolean) {
     for (const scene of scenes.value) {
       const draft = draftFor(scene)
       draft.videoResolution = settings.resolution; draft.videoAspectRatio = settings.aspect_ratio
+      if (settings.output_format) draft.videoOutputFormat = settings.output_format
       draft.returnLastFrame = settings.return_last_frame; draft.autoEnhancement = settings.auto_enhancement
+      draft.autoAudioEnhancement = settings.auto_audio_enhancement ?? null
       scene.metadata = { ...(scene.metadata || {}), video_model_config_id: settings.model_config_id,
         video_resolution: settings.resolution, video_aspect_ratio: settings.aspect_ratio,
-        return_last_frame: settings.return_last_frame, auto_enhancement: settings.auto_enhancement }
+        ...(settings.output_format ? { video_output_format: settings.output_format } : {}),
+        return_last_frame: settings.return_last_frame, auto_enhancement: settings.auto_enhancement,
+        auto_audio_enhancement: settings.auto_audio_enhancement ?? null }
     }
     selectedVideoModel.value = String(settings.model_config_id)
     if (remember && project.value) project.value = { ...project.value, video_model_config_id: settings.model_config_id, video_generation_defaults: settings }
@@ -2572,8 +2950,10 @@ async function batchGenerateVideos(request: BatchVideoGenerationRequest) {
     const draft = draftFor(scene)
     draft.videoResolution = request.resolution
     draft.videoAspectRatio = request.aspectRatio
+    if (request.outputFormat) draft.videoOutputFormat = request.outputFormat
     draft.returnLastFrame = request.returnLastFrame
     draft.autoEnhancement = request.autoEnhancement || null
+    draft.autoAudioEnhancement = request.autoAudioEnhancement || null
   }
   const chapterId = activeChapterId.value
   try {
@@ -2589,8 +2969,11 @@ async function batchGenerateVideos(request: BatchVideoGenerationRequest) {
         generation_mode: draft.videoGenerationMode, first_frame_url: draft.firstFrameUrl || undefined,
         last_frame_url: draft.lastFrameUrl || undefined, duration: sceneDuration(scene, model),
         resolution: request.resolution, aspect_ratio: request.aspectRatio,
-        output_format: model.capabilities.default_output_format, generate_audio: model.capabilities.default_generate_audio,
-        return_last_frame: request.returnLastFrame, auto_enhancement: request.autoEnhancement || null,
+        output_format: request.outputFormat || sceneOutputFormat(scene, model),
+        generate_audio: model.capabilities.default_generate_audio,
+        return_last_frame: request.returnLastFrame,
+        auto_enhancement: request.autoEnhancement || null,
+        auto_audio_enhancement: request.autoAudioEnhancement || null,
         reference_media: draft.videoGenerationMode === 'reference' ? referencedVideoMedia(referencePrompt(draft), draft.referenceMedia) : [] }
     })
     const task = (await api.generateVideoBatch(requests)).data
@@ -2661,6 +3044,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelPromptOptimizations()
   batchMonitor?.abort()
+  blockingMapsController?.abort()
   void flushPendingSceneSaves()
   alive = false
   stopVideoPolling()
@@ -2730,11 +3114,9 @@ onBeforeUnmount(() => {
             <AppButton class="batch-skills-optimize" variant="secondary" size="sm" :loading="batchPromptProgress?.running"
               :disabled="loading || generatingStoryboard || waitingAnalysis || !selectedVideoModelConfig || !pendingModelPrompts.length || Boolean(promptOptimizations.size)"
               @click="optimizeChapterPrompts"><WandSparkles v-if="!batchPromptProgress?.running" :size="15" aria-hidden="true" />{{ tr('一键 Skills 优化') }}</AppButton>
-            <TaskSkillPicker v-if="isAgent && scenes.length" v-model="storyboardSkillId" task="storyboard" class="storyboard-skill-picker"
-              :disabled="generatingStoryboard || waitingAnalysis" />
-            <StageModelSelect v-if="isAgent && scenes.length" v-model="stageModelId" :project-id="projectId" stage="storyboard" :label="tr('选择分镜模型')" :disabled="generatingStoryboard || waitingAnalysis" />
-            <StoryboardGenerationOptions v-if="isAgent && scenes.length" v-model="sheetModelId" v-model:blocking-maps="generateBlockingMaps" :enabled="Boolean(project?.storyboard_enabled)" :disabled="updatingSheetOptions || generatingStoryboard || waitingAnalysis || submittingSheets" @toggle="toggleSheets" />
-            <AppButton v-if="isAgent && scenes.length" :disabled="missingGenerationOptions && !canReconnectStoryboard" variant="secondary" size="sm" :loading="generatingStoryboard || waitingAnalysis" @click="regenerateStoryboard"><Sparkles v-if="!generatingStoryboard" :size="15" />{{ generatingStoryboard ? tr('Agent 生成中') : canReconnectStoryboard ? tr('重新连接') : scenes.length ? tr('重新生成分镜') : tr('生成本章分镜') }}</AppButton>
+            <AppButton v-if="isAgent && scenes.length" variant="secondary" size="sm" :active="regenerateSetupOpen" :loading="generatingStoryboard || waitingAnalysis" @click="toggleRegenerateSetup"><Sparkles v-if="!generatingStoryboard" :size="15" />{{ generatingStoryboard ? tr('Agent 生成中') : canReconnectStoryboard ? tr('重新连接') : tr('重新生成分镜') }}</AppButton>
+            <AppButton v-if="scenes.length" variant="secondary" size="sm" :aria-label="tr('补齐本集空间定位图')" :disabled="loading || generatingStoryboard || waitingAnalysis" :loading="submittingBlockingMaps" @click="fillChapterBlockingMaps"><Compass v-if="!submittingBlockingMaps" :size="15" aria-hidden="true" />{{ submittingBlockingMaps ? tr('定位图生成中') : tr('补齐本集定位图') }}</AppButton>
+            <ImageModelSelect v-if="isAgent && scenes.length && project?.storyboard_enabled" v-model="sheetModelId" :label="tr('线稿生图模型')" :empty-label="tr('选择故事版生图模型')" :disabled="updatingSheetOptions || generatingStoryboard || waitingAnalysis || submittingSheets" />
             <AppButton v-if="isAgent && scenes.length && project?.storyboard_enabled" variant="secondary" size="sm" :disabled="!sheetModelId || generatingStoryboard || waitingAnalysis || updatingSheetOptions" :loading="submittingSheets" @click="fillChapterSheets">{{ tr('补齐本集故事版') }}</AppButton>
             <AppButton variant="secondary" size="sm" type="button" :disabled="loading || generatingStoryboard || waitingAnalysis" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" aria-hidden="true" />{{ creatingManualScene ? tr('创建中') : tr('创建分镜') }}</AppButton>
             <AppButton variant="primary" size="sm" :loading="batchGeneratingVideos" @click="openBatchVideoDialog"><Clapperboard v-if="!batchGeneratingVideos" :size="15" />{{ batchGeneratingVideos ? tr('批量生成中') : tr('批量生视频') }}</AppButton>
@@ -2747,13 +3129,30 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="loading || generatingStoryboard || waitingAnalysis" class="storyboard-state"><LoaderCircle class="storyboard-state__spinner" :size="28" /><strong>{{ generatingStoryboard ? tr('Agent 正在生成第 {p0} 集的全部分镜', { p0: activeChapter?.number || '-' }) : waitingAnalysis ? tr('项目分析尚未完成') : tr('正在读取第 {p0} 集分镜', { p0: activeChapter?.number || '-' }) }}</strong><p>{{ generatingStoryboard ? tr('仅处理当前选中的这一集，不会自动生成其他集。') : waitingAnalysis ? tr('AI 正在理解书稿并生成封面，完成后将自动生成本集分镜，请稍候…') : tr('正在准备本集章节、资产和视频信息。') }}</p></div>
-        <div v-else-if="generationError && !scenes.length" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ canReconnectStoryboard ? tr('生成进度暂时断开') : tr('暂时无法生成分镜') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><TaskSkillPicker v-if="isAgent && !canReconnectStoryboard" v-model="storyboardSkillId" task="storyboard" class="storyboard-skill-picker" :disabled="generatingStoryboard || waitingAnalysis" /><StageModelSelect v-if="isAgent && !canReconnectStoryboard" v-model="stageModelId" :project-id="projectId" stage="storyboard" :label="tr('选择分镜模型')" :disabled="generatingStoryboard || waitingAnalysis" />
-            <StoryboardGenerationOptions v-if="isAgent && !canReconnectStoryboard" v-model="sheetModelId" v-model:blocking-maps="generateBlockingMaps" :enabled="Boolean(project?.storyboard_enabled)" :disabled="updatingSheetOptions || generatingStoryboard || waitingAnalysis || submittingSheets" @toggle="toggleSheets" /><AppButton variant="primary" size="sm" :disabled="isAgent && !canReconnectStoryboard && missingGenerationOptions" @click="isAgent ? retryStoryboard() : createManualScene()">{{ canReconnectStoryboard ? tr('重新连接') : tr('重试') }}</AppButton></div><AppButton v-if="isAgent && !canReconnectStoryboard" variant="ghost" size="sm" @click="returnToScript">{{ tr('返回剧本') }}</AppButton></div>
+        <div v-else-if="generationError && !scenes.length && (!isAgent || canReconnectStoryboard)" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ canReconnectStoryboard ? tr('生成进度暂时断开') : tr('暂时无法生成分镜') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><AppButton variant="primary" size="sm" @click="isAgent ? retryStoryboard() : createManualScene()">{{ canReconnectStoryboard ? tr('重新连接') : tr('重试') }}</AppButton></div></div>
         <div v-else-if="!isAgent && !scenes.length" class="storyboard-state"><Clapperboard :size="28" /><strong>{{ tr('还没有分镜') }}</strong><p>{{ tr('从第一个分镜开始，逐步搭建你的镜头列表。') }}</p><AppButton variant="primary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" />{{ creatingManualScene ? tr('创建中') : tr('创建第一个分镜') }}</AppButton></div>
-        <div v-else-if="isAgent && !scenes.length" class="storyboard-state"><Clapperboard :size="28" /><strong>{{ tr('还没有分镜') }}</strong><p>{{ tr('可以手动创建分镜，也可以让 AI 生成本集全部分镜。') }}</p><div class="stage-actions"><TaskSkillPicker v-model="storyboardSkillId" task="storyboard" class="storyboard-skill-picker" :disabled="generatingStoryboard || waitingAnalysis" /><StageModelSelect v-model="stageModelId" :project-id="projectId" stage="storyboard" :label="tr('选择分镜模型')" :disabled="generatingStoryboard || waitingAnalysis" />
-            <StoryboardGenerationOptions v-model="sheetModelId" v-model:blocking-maps="generateBlockingMaps" :enabled="Boolean(project?.storyboard_enabled)" :disabled="updatingSheetOptions || generatingStoryboard || waitingAnalysis || submittingSheets" @toggle="toggleSheets" /><AppButton :disabled="missingGenerationOptions || creatingManualScene" variant="primary" size="sm" :loading="generatingStoryboard || waitingAnalysis" @click="waitForAnalysisThenGenerate(activeChapterId)"><Sparkles v-if="!generatingStoryboard && !waitingAnalysis" :size="15" />{{ generatingStoryboard ? tr('Agent 生成中') : waitingAnalysis ? tr('等待项目分析') : tr('生成全部分镜') }}</AppButton></div>
-          <AppButton variant="secondary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" aria-hidden="true" />{{ creatingManualScene ? tr('创建中') : tr('手动创建分镜') }}</AppButton>
-        </div>
+        <StoryboardGeneratePanel
+          v-else-if="isAgent && (!scenes.length || regenerateSetupOpen)"
+          :project-id="projectId"
+          :chapter="activeChapter"
+          :video-models="videoModels"
+          :initial-skill-id="storyboardSkillId"
+          :initial-assistant-model-id="stageModelId"
+          :initial-video-model-id="selectedVideoModel"
+          :initial-shot-duration-max="shotDurationMax"
+          :initial-auto-optimize="autoOptimizeVideoPrompts"
+          :initial-blocking-maps="generateBlockingMaps"
+          :initial-storyboard-enabled="Boolean(project?.storyboard_enabled)"
+          :initial-sheet-model-id="sheetModelId"
+          :replace-existing="scenes.length > 0"
+          :existing-scene-count="scenes.length"
+          :error-message="!scenes.length ? generationError : ''"
+          :submitting="generatingStoryboard || waitingAnalysis || updatingSheetOptions"
+          @cancel="regenerateSetupOpen = false"
+          @inspect-chapter="openChapterDetails()"
+          @return-script="returnToScript"
+          @confirm="confirmStoryboardGenerate"
+        />
         <div v-else-if="workspaceView === 'workflow'" class="workflow-canvas-shell">
           <CreativeCanvas assistant :key="`workflow-${activeChapterId}`" :novel-id="projectId" :chapter-id="activeChapterId" :aspect-ratio="project?.aspectRatio || '9:16'" :resolution="project?.resolution || '720p'" />
         </div>
@@ -2818,8 +3217,16 @@ onBeforeUnmount(() => {
                 <header>
                   <div><span><strong>{{ tr('分镜视频生成') }}</strong><small>{{ tr('组合角色、场景和动作，生成连续镜头') }}</small></span></div>
                   <div class="prompt-header-actions">
+                    <SceneBlockingMapAction
+                      :scene="scene"
+                      :assistant-model-config-id="stageModelId ? Number(stageModelId) : undefined"
+                      :disabled="generatingStoryboard || waitingAnalysis || submittingBlockingMaps"
+                      :before-generate="() => flushSceneBeforeAuxGenerate(scene)"
+                      @updated="replaceBlockingScene"
+                    />
                     <StoryboardSheetCard v-if="project?.storyboard_enabled || scene.metadata?.storyboard_sheet" :scene="scene"
                       :enabled="project?.storyboard_enabled ?? false" :can-use="draftFor(scene).sheetExcluded"
+                      :before-generate="() => flushSceneBeforeAuxGenerate(scene)"
                       @updated="replaceSheetScene" @use="useSavedSheet(scene)" />
                   <AppButton
                     variant="ghost"
@@ -2833,15 +3240,17 @@ onBeforeUnmount(() => {
                   </div>
                 </header>
                 <div v-if="draftFor(scene).videoGenerationMode === 'keyframes'" class="keyframe-inputs">
-                  <label :class="{ 'has-image': draftFor(scene).firstFrameUrl }"><input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadFrame(scene, 'first', $event)" /><img v-if="draftFor(scene).firstFrameUrl" :src="mediaUrl(draftFor(scene).firstFrameUrl)" :alt="tr('首帧')" /><span v-else><LoaderCircle v-if="uploadingFrameKey === `${scene.id}:first`" :size="18" /><Upload v-else :size="18" /><strong>{{ tr('上传首帧') }}</strong><small>{{ tr('视频开始画面') }}</small></span><i>{{ tr('首帧') }}</i></label>
+                  <label :class="{ 'has-image': draftFor(scene).firstFrameUrl }"><input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadFrame(scene, 'first', $event)" /><img v-if="draftFor(scene).firstFrameUrl" :src="mediaUrl(draftFor(scene).firstFrameUrl)" :alt="tr('首帧')" /><span v-else><LoaderCircle v-if="uploadingFrameKey === `${scene.id}:first`" :size="18" /><Upload v-else :size="18" /><strong>{{ tr('上传首帧') }}</strong><small>{{ tr('视频开始画面') }}</small></span><i>{{ draftFor(scene).firstFrameUrl && draftFor(scene).firstFrameSource === 'previous_scene_last_frame' ? tr('首帧 · 上镜尾帧') : tr('首帧') }}</i><button v-if="draftFor(scene).firstFrameUrl" type="button" class="keyframe-clear-btn" :aria-label="tr('清除首帧')" :title="tr('清除首帧')" @click.prevent.stop="clearFrame(scene, 'first')">×</button></label>
                   <span>→</span>
-                  <label :class="{ 'has-image': draftFor(scene).lastFrameUrl }"><input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadFrame(scene, 'last', $event)" /><img v-if="draftFor(scene).lastFrameUrl" :src="mediaUrl(draftFor(scene).lastFrameUrl)" :alt="tr('尾帧')" /><span v-else><LoaderCircle v-if="uploadingFrameKey === `${scene.id}:last`" :size="18" /><Upload v-else :size="18" /><strong>{{ tr('上传尾帧') }}</strong><small>{{ tr('视频结束画面') }}</small></span><i>{{ tr('尾帧') }}</i></label>
+                  <label :class="{ 'has-image': draftFor(scene).lastFrameUrl }"><input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadFrame(scene, 'last', $event)" /><img v-if="draftFor(scene).lastFrameUrl" :src="mediaUrl(draftFor(scene).lastFrameUrl)" :alt="tr('尾帧')" /><span v-else><LoaderCircle v-if="uploadingFrameKey === `${scene.id}:last`" :size="18" /><Upload v-else :size="18" /><strong>{{ tr('上传尾帧') }}</strong><small>{{ tr('视频结束画面') }}</small></span><i>{{ tr('尾帧') }}</i><button v-if="draftFor(scene).lastFrameUrl" type="button" class="keyframe-clear-btn" :aria-label="tr('清除尾帧')" :title="tr('清除尾帧')" @click.prevent.stop="clearFrame(scene, 'last')">×</button></label>
                 </div>
+                <p v-if="draftFor(scene).videoGenerationMode === 'keyframes' && selectedVideoModelConfig && !selectedVideoModelConfig.capabilities.generation_modes.includes('keyframes')" class="keyframe-unsupported-note" role="status">{{ tr('当前所选视频模型不支持首尾帧模式，请切换支持首尾帧的模型后生成') }}</p>
                 <SceneReferenceMediaBar
                   :scene-id="scene.id"
                   :model="selectedVideoModelConfig"
                   :media="draftFor(scene).referenceMedia"
                   :scene="scene"
+                  sequential-labels
                   :asset-image-count="selectedAssetReferenceImageCount(scene)"
                   :assets-use-descriptions="videoInputImageReferences(scene, Infinity).length > videoInputImageReferences(scene).length"
                   :audio-durations="sceneAudioDurations(scene)"
@@ -2864,25 +3273,30 @@ onBeforeUnmount(() => {
                 />
                 <footer>
                   <div>
-                    <AppSelect v-model="selectedVideoModelInput" class="video-model-select" density="compact" :ariaLabel="tr('视频模型')" :options="videoModelOptions" :menu-width="videoModelSelectWidth" :style="{ width: `${videoModelSelectWidth}px`, minWidth: `${videoModelSelectWidth}px` }" />
+                    <AppSelect v-model="selectedVideoModelInput" class="video-model-select" density="compact" :ariaLabel="tr('视频模型')" :options="videoModelOptions" :style="{ width: `${videoModelSelectWidth}px`, minWidth: `${videoModelSelectWidth}px` }" />
                     <SceneVideoParameterPicker
                       :model="selectedVideoModelConfig"
                       :mode="draftFor(scene).videoGenerationMode"
                       :duration="sceneDuration(scene)"
                       :resolution="sceneResolution(scene)"
                       :aspect-ratio="sceneAspectRatio(scene)"
+                      :output-format="sceneOutputFormat(scene)"
                       :return-last-frame="draftFor(scene).returnLastFrame"
                       :auto-enhancement="draftFor(scene).autoEnhancement"
                       :enhancement-models="enhancementModels"
+                      :auto-audio-enhancement="draftFor(scene).autoAudioEnhancement"
+                      :audio-enhancement-models="audioEnhancementModels"
                       @update:duration="updateSceneDraft(scene, 'duration', $event)"
                       @update:resolution="updateSceneDraft(scene, 'videoResolution', $event)"
                       @update:aspect-ratio="updateSceneDraft(scene, 'videoAspectRatio', $event)"
+                      @update:output-format="updateSceneDraft(scene, 'videoOutputFormat', $event)"
                       @update:return-last-frame="updateSceneDraft(scene, 'returnLastFrame', $event)"
                       @update:auto-enhancement="updateSceneDraft(scene, 'autoEnhancement', $event)"
+                      @update:auto-audio-enhancement="updateSceneDraft(scene, 'autoAudioEnhancement', $event)"
                     />
                   </div>
                   <div class="prompt-actions">
-                    <span v-if="draftFor(scene).autoEnhancement" class="scene-video-cost">{{ sceneEnhancementEstimate(scene) }}</span>
+                    <span v-if="draftFor(scene).autoEnhancement || draftFor(scene).autoAudioEnhancement?.enabled" class="scene-video-cost">{{ sceneEnhancementEstimate(scene) }}</span>
                     <AppButton class="prompt-version-toggle" variant="soft" size="md"
                       :aria-pressed="Boolean(draftFor(scene).promptModel)" :loading="promptOptimizations.has(scene.id)"
                       :disabled="draftFor(scene).promptModel ? !draftFor(scene).generic : !selectedVideoModelConfig || !draftFor(scene).prompt.trim()"
@@ -2898,10 +3312,19 @@ onBeforeUnmount(() => {
               <aside class="preview-panel">
                 <header>
                   <strong>{{ tr('视频预览') }}</strong>
-                  <SaveVideoToLibrary v-if="selectedVideoFor(scene)?.url" :source="{ source: 'video', source_id: selectedVideoFor(scene)!.id, name: tr('分镜 {p0} 视频', { p0: scene.sequence }) }" />
-                  <VideoLastFrameButton v-if="selectedVideoFor(scene)" :key="selectedVideoFor(scene)!.id" :video="selectedVideoFor(scene)!" @extracted="updateVideoSnapshot" />
-                  <VideoEnhanceButton v-if="selectedVideoFor(scene)" :video="selectedVideoFor(scene)!" :scene-sequence="scene.sequence" @applied="refreshVideoHistory(scene)" />
-                  <AppButton variant="ghost" icon-only size="sm" :aria-label="tr('刷新视频状态')" :disabled="refreshingVideoHistorySceneIds.has(scene.id)" @click="refreshVideoHistory(scene)"><RefreshCw :size="15" /></AppButton>
+                  <div class="preview-header-actions">
+                    <SaveVideoToLibrary v-if="selectedVideoFor(scene)?.url" :source="{ source: 'video', source_id: selectedVideoFor(scene)!.id, name: tr('分镜 {p0} 视频', { p0: scene.sequence }) }" />
+                    <VideoLastFrameButton v-if="selectedVideoFor(scene)" :key="selectedVideoFor(scene)!.id" :video="selectedVideoFor(scene)!" @extracted="updateVideoSnapshot" />
+                    <VideoAudioEnhanceButton
+                      v-if="selectedVideoFor(scene)"
+                      :video="selectedVideoFor(scene)!"
+                      :scene-sequence="scene.sequence"
+                      @submitted="updateVideoSnapshot($event); void pollVideo(scene.id, $event.id)"
+                      @applied="refreshVideoHistory(scene)"
+                    />
+                    <VideoEnhanceButton v-if="selectedVideoFor(scene)" :video="selectedVideoFor(scene)!" :scene-sequence="scene.sequence" @applied="refreshVideoHistory(scene)" />
+                    <AppButton variant="ghost" icon-only size="xs" :aria-label="tr('刷新视频状态')" :disabled="refreshingVideoHistorySceneIds.has(scene.id)" @click="refreshVideoHistory(scene)"><RefreshCw :size="14" /></AppButton>
+                  </div>
                 </header>
                 <div class="preview-stage">
                   <VideoGenerationErrorState
@@ -2957,6 +3380,9 @@ onBeforeUnmount(() => {
       :parameters-only="batchParametersOnly"
       :saving="savingVideoDefaults"
       :enhancement-models="enhancementModels"
+      :audio-enhancement-models="audioEnhancementModels"
+      :initial-output-format="project?.video_generation_defaults?.output_format || undefined"
+      :initial-auto-audio-enhancement="project?.video_generation_defaults?.auto_audio_enhancement"
       :initial-return-last-frame="project?.video_generation_defaults?.return_last_frame"
       :initial-auto-enhancement="project?.video_generation_defaults?.auto_enhancement"
       :initial-model-config-id="selectedVideoModelConfig?.config_id"
@@ -3062,7 +3488,7 @@ onBeforeUnmount(() => {
 .shot-editor-header strong { font-size: 12px; }
 .shot-editor-header small { padding: 3px 5px; border-radius: 5px; color: #7476df; background: #efefff; font-size: 8px; }
 .drag-mark { color: #9ba0ae; font-size: 17px; }
-.shot-editor-grid { display: grid; min-height: 630px; grid-template-columns: minmax(230px,1fr) minmax(320px,2fr) minmax(260px,1fr); gap: 12px; padding: 12px; background: #f8f9fc; }
+.shot-editor-grid { display: grid; min-height: 630px; grid-template-columns: minmax(220px,0.95fr) minmax(320px,1.9fr) minmax(335px,1.15fr); gap: 12px; padding: 12px; background: #f8f9fc; }
 .shot-info-panel,.prompt-panel,.preview-panel { min-width: 0; border-radius: 12px; background: #fff; box-shadow: inset 0 0 0 1px #e7e9f0; }
 .shot-info-panel { display: grid; align-content: start; gap: 16px; padding: 16px; overflow-y: auto; scrollbar-width: none; }
 .shot-info-panel::-webkit-scrollbar { display: none; }
@@ -3087,6 +3513,7 @@ onBeforeUnmount(() => {
 .prompt-panel { display: grid; grid-template-rows: auto auto minmax(0,1fr) auto; overflow: hidden; border: 1px solid var(--app-border); background: var(--app-surface); box-shadow: 0 8px 24px rgb(25 30 46 / 3%); transition: border-color .18s ease,box-shadow .18s ease; }
 .prompt-panel:focus-within { border-color: color-mix(in srgb,var(--app-accent) 52%,var(--app-border)); box-shadow: 0 0 0 3px color-mix(in srgb,var(--app-accent) 8%,transparent),0 10px 28px rgb(25 30 46 / 4%); }
 .prompt-panel.has-keyframes { grid-template-rows: auto auto auto minmax(0,1fr) auto; }
+.prompt-panel.has-keyframes:has(.keyframe-unsupported-note) { grid-template-rows: auto auto auto auto minmax(0,1fr) auto; }
 .prompt-panel > header { display: flex; min-height: 62px; align-items: center; justify-content: space-between; padding: 0 16px; }
 .prompt-panel > header > div { display: flex; min-width: 0; align-items: center; gap: 10px; color: var(--app-text); }
 .prompt-panel > header span { display: grid; min-width: 0; gap: 3px; }
@@ -3104,14 +3531,24 @@ onBeforeUnmount(() => {
 .keyframe-inputs label > span strong { color: currentColor; font-size: 11px; }
 .keyframe-inputs label > span small { color: #a1a6b3; font-size: 9px; }
 .keyframe-inputs label > i { position: absolute; top: 8px; left: 8px; padding: 4px 7px; border-radius: 7px; color: #5e60e9; background: rgb(255 255 255 / 92%); box-shadow: 0 3px 10px rgb(37 40 58 / 8%); font-size: 9px; font-style: normal; font-weight: 700; }
+.keyframe-clear-btn { position: absolute; top: 8px; right: 8px; z-index: 2; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--app-border); border-radius: 50%; background: color-mix(in srgb, var(--app-surface) 92%, transparent); color: var(--app-text-secondary); font-size: 14px; line-height: 1; cursor: pointer; transition: color .14s ease, background-color .14s ease, border-color .14s ease; }
+.keyframe-clear-btn:hover { color: var(--app-accent); background: var(--app-surface); border-color: var(--app-border-strong); }
+.keyframe-clear-btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+.keyframe-unsupported-note { margin: -4px 16px 10px; padding: 7px 10px; border: 1px solid color-mix(in srgb, #d97706 32%, var(--app-border)); border-radius: 8px; background: color-mix(in srgb, #f59e0b 10%, var(--app-surface-muted)); color: var(--app-text-secondary); font-size: 11px; line-height: 1.5; }
 .prompt-panel > textarea { min-height: 420px; padding: 8px 16px 18px; background: #fff; font-size: 11px; line-height: 1.8; white-space: pre-wrap; }
 .prompt-panel > footer { display: flex; flex-wrap: wrap; min-height: 58px; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px 12px; border-top: 0; background: transparent; }
 .prompt-panel > footer > div { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .prompt-panel > footer > .prompt-actions { margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; overflow: visible; }
 .prompt-panel > footer > div > span { display: inline-flex; min-height: 34px; align-items: center; gap: 4px; padding: 0 10px; border-radius: 9px; color: #777d8d; background: #fff; box-shadow: 0 1px 3px rgb(35 39 55 / 8%); font-size: 10px; }
 .prompt-panel input { width: 23px; padding: 0; border: 0; outline: 0; color: #555b6a; background: transparent; font: inherit; text-align: right; }
-.preview-panel { display: grid; grid-template-rows: minmax(48px,auto) minmax(0,1fr) auto; overflow: hidden; }
-.preview-panel > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; padding: 7px 15px; }
+.preview-panel { display: grid; grid-template-rows: minmax(46px,auto) minmax(0,1fr) auto; overflow: hidden; }
+.preview-panel > header { display: flex; align-items: center; justify-content: space-between; flex-wrap: nowrap; gap: 6px; padding: 7px 11px; min-width: 0; }
+.preview-panel > header > strong { flex: 0 0 auto; white-space: nowrap; }
+.preview-header-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: nowrap; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.preview-header-actions::-webkit-scrollbar { display: none; }
+.preview-header-actions :deep(.app-button) { min-height: 27px; padding: 0 7px; gap: 3.5px; border-radius: 7px; font-size: 11px; flex: 0 0 auto; }
+.preview-header-actions :deep(.app-button.is-icon-only) { width: 27px; padding: 0; }
+.preview-header-actions :deep(.app-button svg) { width: 13px; height: 13px; flex-shrink: 0; }
 .preview-panel > header svg { color: #9197a6; }
 .preview-stage { display: grid; min-height: 520px; overflow: hidden; place-items: center; background: #292e39; }
 .preview-stage :deep(.deferred-video-player),.preview-stage video { width: 100%; height: 100%; object-fit: contain; }

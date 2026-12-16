@@ -493,3 +493,105 @@ async def test_canvas_archive_history_preserves_scene_order_videos_and_atomicity
     rejected = (await client.post(route, json={"scene_ids": ids, "action": "archive"})).json()
     assert rejected["code"] == 409
     assert await Scene.filter(chapter=chapter).order_by("sequence").values_list("id", flat=True) == [s.id for s in scenes]
+
+
+@pytest.mark.asyncio
+async def test_generate_scene_blocking_map_and_chapter_fill(client: AsyncClient, configured_creation_agent):
+    from schemas.scene import BlockingMap
+    from services.creation_agent.skill_execution import current_execution
+    from services.storyboard.blocking_plans import fill_saved_shots
+    from services.storyboard.blocking_staging import prompt_signature
+
+    novel, chapter, _ = await _setup_scene_env()
+    first = await Scene.create(chapter=chapter, sequence=1, description="方平在教室回神", prompt="方平坐在课桌前环顾教室", duration=12)
+    second = await Scene.create(chapter=chapter, sequence=2, description="同桌搭话", prompt="陈凡转头看向方平", duration=8)
+
+    with patch.object(ai_task_executor, "run", AsyncMock()):
+        res = (await client.post(f"/api/scene/{first.id}/blocking-map")).json()
+        assert res["code"] == 0, res
+        task = await AiTask.get(id=res["data"]["id"])
+        assert task.request_params["operation"] == "blocking_maps"
+        assert task.request_params["scene_id"] == first.id
+        assert task.request_params["generate_blocking_maps"] is True
+        assert task.request_params["force"] is True
+        assert "blocking_guide" in task.request_params["skill_snapshot"]["contents"]
+
+        reused = (await client.post(f"/api/scene/{first.id}/blocking-map")).json()
+        assert reused["code"] == 0
+        assert reused["data"]["id"] == str(task.id)
+
+        blocked_gen = (await client.post("/api/scene/generate/", json={"chapter_id": chapter.id})).json()
+        assert blocked_gen["code"] == 409
+
+    await AiTask.filter(id=task.id).update(status=TaskStatusEnum.completed.value)
+
+    sample_plan = BlockingMap.model_validate({
+        "orientation": "北",
+        "layout": {
+            "id": "classroom",
+            "name": "高三教室",
+            "orientation": "北",
+            "features": [{"name": "黑板", "kind": "wall", "points": [{"x": 10, "y": 10}, {"x": 90, "y": 10}]}],
+        },
+        "assets": [{"name": "方平", "kind": "person", "x": 50, "y": 50, "heading": 0}],
+        "cameras": [{
+            "x": 50,
+            "y": 80,
+            "target": "方平",
+            "framing": "MS",
+            "frame": [{"x": 20, "y": 20}, {"x": 80, "y": 20}],
+        }],
+    })
+
+    async def fake_place_shot(_execution, shot, _entities, layouts, _previous, _source, _segment, **_kwargs):
+        layouts[sample_plan.layout.id] = sample_plan.layout.model_dump()
+        return shot.model_copy(update={"blocking_map": sample_plan})
+
+    fake_execution = type("Exec", (), {"before_request": AsyncMock()})()
+    token = current_execution.set(fake_execution)
+    try:
+        with patch("services.storyboard.blocking_plans.place_shot", side_effect=fake_place_shot):
+            result = await fill_saved_shots({
+                "chapter_id": chapter.id,
+                "novel_id": novel.id,
+                "scene_id": first.id,
+                "force": True,
+            })
+    finally:
+        current_execution.reset(token)
+
+    assert result == {"scene_ids": [first.id], "blocking_maps": 1}
+    first_detail = (await client.get(f"/api/scene/{first.id}")).json()
+    assert first_detail["code"] == 0
+    assert first_detail["data"]["blocking_reference"]["url"] == f"/api/scene/{first.id}/blocking-map.svg"
+
+    # Chapter fill should queue a task because the second shot still lacks a blocking map.
+    with patch.object(ai_task_executor, "run", AsyncMock()):
+        chapter_res = (await client.post(f"/api/scene/chapter/{chapter.id}/blocking-maps")).json()
+        assert chapter_res["code"] == 0, chapter_res
+        assert chapter_res["data"] is not None
+        chapter_task = await AiTask.get(id=chapter_res["data"]["id"])
+        assert chapter_task.request_params["operation"] == "blocking_maps"
+        assert "scene_id" not in chapter_task.request_params
+        assert chapter_task.request_params["force"] is False
+
+    await AiTask.filter(id=chapter_task.id).update(status=TaskStatusEnum.completed.value)
+
+    # Once every shot has a valid, up-to-date blocking map, chapter fill returns None.
+    second.prompt_params = {
+        "blocking_map": sample_plan.model_dump(exclude_none=True),
+        "blocking_prompt_signature": prompt_signature(second.prompt),
+    }
+    await second.save(update_fields=["prompt_params"])
+    with patch.object(ai_task_executor, "run", AsyncMock()):
+        noop = (await client.post(f"/api/scene/chapter/{chapter.id}/blocking-maps")).json()
+        assert noop["code"] == 0
+        assert noop["data"] is None
+
+
+@pytest.mark.asyncio
+async def test_generate_scene_blocking_map_rejects_empty_scene(client: AsyncClient, configured_creation_agent):
+    _, chapter, _ = await _setup_scene_env()
+    empty_scene = await Scene.create(chapter=chapter, sequence=1, description="", prompt="", duration=6)
+    res = (await client.post(f"/api/scene/{empty_scene.id}/blocking-map")).json()
+    assert res["code"] == 422

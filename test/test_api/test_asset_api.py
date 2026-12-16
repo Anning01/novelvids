@@ -291,6 +291,51 @@ async def test_api_asset_generation_history_resolves_oss_object_keys(
 
 
 @pytest.mark.asyncio
+async def test_api_get_variant_generation_history_includes_reference_records(client: AsyncClient):
+    from models.asset_variant import AssetVariant
+    novel = await Novel.create(name="Variant Reference History Novel")
+    asset = await Asset.create(
+        novel=novel,
+        asset_type=AssetTypeEnum.person.value,
+        canonical_name="余白",
+        main_image="/media/assets/yubai.png",
+    )
+    variant = await AssetVariant.create(
+        asset=asset,
+        name="少年余白",
+        images=["/media/assets/yubai_young.png"],
+    )
+    variant_task = await AiTask.create(
+        task_type=AiTaskTypeEnum.reference_image.value,
+        status=TaskStatusEnum.completed.value,
+        request_params={
+            "asset_id": asset.id,
+            "variant_id": variant.id,
+            "reference_images": ["/media/assets/yubai.png"],
+            "image_reference_bindings": [
+                {"asset_id": asset.id, "variant_id": None, "image_number": 1, "name": "余白"},
+            ],
+        },
+        response_data={"images": ["/media/assets/yubai_young.png"]},
+    )
+
+    base_resp = await client.get(f"/api/asset/{asset.id}/generation-history")
+    assert base_resp.status_code == 200
+    assert base_resp.json()["data"] == []
+
+    variant_resp = await client.get(f"/api/asset/{asset.id}/generation-history", params={"variant_id": variant.id})
+    assert variant_resp.status_code == 200, variant_resp.text
+    records = variant_resp.json()["data"]
+    assert len(records) == 1
+    assert records[0]["id"] == str(variant_task.id)
+    assert records[0]["is_current"] is True
+    assert records[0]["reference_images"] == ["/media/assets/yubai.png"]
+    assert records[0]["image_reference_bindings"] == [
+        {"asset_id": asset.id, "variant_id": None, "image_number": 1, "name": "余白"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_api_records_annotated_asset_image_as_generation_history(
     client: AsyncClient,
 ):

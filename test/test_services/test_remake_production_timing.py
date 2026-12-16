@@ -47,7 +47,7 @@ def test_completed_throw_is_excluded_but_a_distinct_repeat_and_the_catch_survive
     assert 'handoff' not in y
     prompt=prepare_remake_prompt(y,[],synthetic_snapshot(),'zh')['prompt']
     assert a['transition'] not in prompt and prompt.count(y['actions'][1])==1
-    assert '总时长：@{镜头时长:5s}' in prompt
+    assert '【镜头1 · @{镜头时长:5s}' in prompt and '总时长：' not in prompt
 
 
 def test_short_batch_uses_integer_plan_without_rounding_internal_timestamps():

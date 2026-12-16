@@ -56,6 +56,8 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         submitting = method == "POST"
         platform_call = None
         headers = {"Authorization": f"Bearer {self.config.api_key}", "Content-Type": "application/json"}
+        if getattr(self.config, "group_id", None):
+            headers["X-Cat-Group-Id"] = str(self.config.group_id)
         if submitting and self.config.api_protocol == "novelvids" and billing_video_id is not None:
             from services.billing.platform import begin_platform_call
             from services.ai_task_executor import current_task_id
@@ -135,7 +137,7 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
                 "url": await resolver.resolve(item[item["type"]]["url"])})
         payload = {"model": self.config.model, "prompt": render_reference_prompt(prepared, images, videos, kwargs.get("reference_video_names") or []),
             "duration": selection.duration, "aspect_ratio": selection.aspect_ratio,
-            "resolution": selection.resolution, "watermark": False}
+            "resolution": selection.resolution, "output_format": selection.output_format, "watermark": False}
         if references:
             payload["references"] = references
         logger.info("video_api_submit images=%d videos=%d audios=%d duration=%d resolution=%s",

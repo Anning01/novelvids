@@ -79,8 +79,9 @@ async def _initialize_database_schema() -> None:
     await ensure_billing_integration_schema()
     from services.schema_compat import ensure_model_reasoning_schema
     await ensure_model_reasoning_schema()
-    from services.schema_compat import ensure_model_local_activation_schema
+    from services.schema_compat import ensure_model_local_activation_schema, ensure_grouped_model_config_schema
     await ensure_model_local_activation_schema()
+    await ensure_grouped_model_config_schema()
     # PostgreSQL emits column comments for existing tables during safe schema
     # generation. Add fields referenced by the current models first, otherwise
     # startup fails before the compatibility migrations can run.
@@ -98,9 +99,10 @@ async def _initialize_database_schema() -> None:
     await ensure_chapter_screenplay_schema()
     await ensure_novel_analysis_schema()
     if settings.AUTH_ENABLED:
-        from services.schema_compat import _ensure_qiling_issuer_columns, ensure_recharge_refund_columns
+        from services.schema_compat import _ensure_qiling_issuer_columns, ensure_recharge_refund_columns, ensure_user_email_schema
         await _ensure_qiling_issuer_columns(Tortoise.get_connection("default"))
         await ensure_recharge_refund_columns()
+        await ensure_user_email_schema()
     if settings.GENERATE_SCHEMAS:
         await Tortoise.generate_schemas(safe=True)
     await ensure_ai_model_config_schema()
@@ -113,13 +115,23 @@ async def _initialize_database_schema() -> None:
     await ensure_story_memory_schema()
     from services.schema_compat import ensure_video_erasure_schema
     await ensure_video_erasure_schema()
-    from services.schema_compat import ensure_recharge_order_schema
+    from services.schema_compat import (
+        ensure_recharge_order_schema,
+        ensure_user_email_schema,
+        ensure_custom_visual_style_schema,
+        ensure_drama_dubbing_schema,
+    )
     await ensure_recharge_order_schema()
+    await ensure_user_email_schema()
+    await ensure_custom_visual_style_schema()
+    await ensure_drama_dubbing_schema()
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     await _initialize_database_schema()
+    from services.system_settings import sync_runtime_system_settings
+    await sync_runtime_system_settings()
     if settings.DEPLOYMENT_ROLE == "studio":
         await remake_upload_service.cleanup_expired()
         await backfill_last_frame_continuity()
@@ -257,6 +269,14 @@ if settings.AUTH_ENABLED:
             await request.body(), headers=request.headers
         )
 
+    @app.post("/api/payment/alipay/notify", tags=["支付宝支付通知"])
+    async def global_alipay_notify(request: Request):
+        from fastapi.responses import PlainTextResponse
+
+        form = await request.form()
+        result = await team_controller.handle_alipay_notify({k: str(v) for k, v in form.items()})
+        return PlainTextResponse(result)
+
 # 注册 AI 任务处理器
 ai_task_executor.register(AiTaskTypeEnum.extraction, ExtractionTaskHandler())
 ai_task_executor.register(AiTaskTypeEnum.reference_image, AssetReferenceHandler())
@@ -277,6 +297,10 @@ from services.video_erasure.handler import VideoErasureHandler
 _erasure_handler = VideoErasureHandler()
 ai_task_executor.register(AiTaskTypeEnum.watermark_removal, _erasure_handler)
 ai_task_executor.register(AiTaskTypeEnum.subtitle_removal, _erasure_handler)
+from services.seed_audio.audio_enhancement import AudioEnhancementTaskHandler
+from services.seed_audio.dubbing import DramaDubbingTaskHandler
+ai_task_executor.register(AiTaskTypeEnum.audio_enhancement, AudioEnhancementTaskHandler())
+ai_task_executor.register(AiTaskTypeEnum.drama_dubbing, DramaDubbingTaskHandler())
 
 
 # 为媒体（图像、视频、音频）安装静态文件

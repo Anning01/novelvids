@@ -37,6 +37,7 @@ class VolcSeedAsrClient:
         poll_interval: float = 0.8,
         *,
         cat_model: str | None = None,
+        cat_group_id: int | None = None,
     ):
         self.api_key = (api_key or "").strip()
         self.base_url = (base_url or "").rstrip("/")
@@ -44,6 +45,7 @@ class VolcSeedAsrClient:
         self.timeout = timeout
         self.poll_interval = poll_interval
         self.cat_model = cat_model
+        self.cat_group_id = cat_group_id
 
     def _parse_keys(self) -> tuple[str, str]:
         """支持 app_id:token、app_id;token 或单一 api_key。"""
@@ -67,6 +69,8 @@ class VolcSeedAsrClient:
         }
         if self.cat_model:
             headers["X-Cat-Model"] = self.cat_model
+        if self.cat_group_id is not None:
+            headers["X-Cat-Group-Id"] = str(self.cat_group_id)
         if app_id:
             headers["X-Api-App-Key"] = app_id
             headers["X-Api-Access-Key"] = token

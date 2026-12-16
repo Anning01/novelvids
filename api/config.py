@@ -1,14 +1,21 @@
 
 from utils.messages import localized_message
 import re
-from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, SecretStr, field_validator
+from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from auth.deps import AuthContext, get_auth_context, require_roles, require_super_admin
 from config import settings
 from controllers.config import ai_model_config_controller, general_config_controller
 from models.config import AiModelConfig
-from services.studio_platform import SYNC_SCOPE, platform_connection_status, sync_platform_models, platform_account
+from services.studio_platform import (
+    SYNC_SCOPE,
+    platform_account,
+    platform_connection_status,
+    poll_platform_authorization,
+    start_platform_authorization,
+    sync_platform_models,
+)
 from schemas.config import (
     AiModelConfigCreate,
     AiModelConfigOut,
@@ -35,6 +42,7 @@ from utils.enums import (
 from utils.page import QueryParams, get_list_params
 from utils.response_format import PaginationResponse, ResponseSchema
 from schemas.platform_billing import PlatformAccountOut
+from schemas.visual_style import CustomVisualStyleInput
 
 router = APIRouter()
 
@@ -42,6 +50,8 @@ router = APIRouter()
 _LOGGED_IN = Depends(get_auth_context)
 # 设置类接口（模型配置 CRUD 与通用配置）仅团队管理员与超管可访问
 _ADMIN = Depends(require_roles("admin"))
+# 团队可复用自定义视觉风格供创作者与管理员维护
+_EDITOR = Depends(require_roles("admin", "creator"))
 
 
 def _check_config_ownership(instance: AiModelConfig, ctx: AuthContext) -> None:
@@ -75,9 +85,22 @@ class PlatformKeyInput(BaseModel):
     @field_validator("api_key")
     @classmethod
     def validate_api_key(cls, value: SecretStr) -> SecretStr:
-        if not re.fullmatch(r"nv_[A-Za-z0-9_-]{1,125}", value.get_secret_value()):
+        raw = value.get_secret_value().strip()
+        if not re.fullmatch(r"(?:sk-|nv_)[A-Za-z0-9._-]{4,240}", raw):
             raise ValueError("Invalid platform API Key")
-        return value
+        return SecretStr(raw)
+
+
+class GroupToggleInput(BaseModel):
+    is_active: bool
+
+
+class PlatformAuthorizeStartInput(BaseModel):
+    return_to: str | None = Field(default=None, max_length=1024)
+
+
+class PlatformAuthorizePollInput(BaseModel):
+    session_id: str = Field(min_length=8, max_length=128)
 
 
 async def require_studio_owner(ctx: AuthContext = Depends(require_super_admin)) -> None:
@@ -118,6 +141,21 @@ async def get_platform_image_tariff(config_id: int):
 async def sync_studio_platform(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return ResponseSchema(data=await sync_platform_models())
+
+
+@router.post("/studio-platform/authorize/start", dependencies=[_STUDIO_OWNER])
+async def start_studio_platform_authorize(
+    response: Response,
+    payload: PlatformAuthorizeStartInput | None = Body(default=None),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await start_platform_authorization(payload.return_to if payload else None))
+
+
+@router.post("/studio-platform/authorize/poll", dependencies=[_STUDIO_OWNER])
+async def poll_studio_platform_authorize(payload: PlatformAuthorizePollInput, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await poll_platform_authorization(payload.session_id))
 
 
 def _serialize_enum(enum_cls) -> list[dict]:
@@ -175,11 +213,62 @@ async def get_generation_capabilities(_: AuthContext = _LOGGED_IN):
 
 @router.get(
     "/visual-styles",
-    summary="获取视觉风格清单（生图/生视频提示词注册表）",
+    summary="获取视觉风格清单（生图/生视频提示词注册表 + 团队自定义风格）",
     response_model=ResponseSchema,
 )
-async def get_visual_styles(_: AuthContext = _LOGGED_IN):
-    return ResponseSchema(data=await ai_model_config_controller.list_visual_styles())
+async def get_visual_styles(ctx: AuthContext = _LOGGED_IN):
+    return ResponseSchema(data=await ai_model_config_controller.list_visual_styles(team_id=ctx.team_id))
+
+
+@router.post(
+    "/visual-styles/custom",
+    summary="创建团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def create_custom_visual_style(
+    payload: CustomVisualStyleInput,
+    ctx: AuthContext = _EDITOR,
+):
+    data = await ai_model_config_controller.create_custom_visual_style(
+        payload,
+        team_id=ctx.team_id,
+        created_by=ctx.user.id if ctx.user else None,
+    )
+    return ResponseSchema(data=data)
+
+
+@router.put(
+    "/visual-styles/custom/{style_id}",
+    summary="更新团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def update_custom_visual_style(
+    style_id: int,
+    payload: CustomVisualStyleInput,
+    ctx: AuthContext = _EDITOR,
+):
+    data = await ai_model_config_controller.update_custom_visual_style(
+        style_id,
+        payload,
+        team_id=ctx.team_id,
+    )
+    return ResponseSchema(data=data)
+
+
+@router.delete(
+    "/visual-styles/custom/{style_id}",
+    summary="删除团队自定义视觉风格",
+    response_model=ResponseSchema,
+)
+async def delete_custom_visual_style(
+    style_id: int,
+    ctx: AuthContext = _EDITOR,
+):
+    await ai_model_config_controller.delete_custom_visual_style(
+        style_id,
+        team_id=ctx.team_id,
+    )
+    return ResponseSchema(data=None)
 
 
 @router.post("", summary="创建模型配置", response_model=ResponseSchema[AiModelConfigOut])
@@ -297,11 +386,56 @@ async def update_config(config_id: int, config: AiModelConfigUpdate, ctx: AuthCo
 @router.patch("/{config_id}", summary="局部更新模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def patch_config(config_id: int, config: AiModelConfigPatch, ctx: AuthContext = _ADMIN):
     instance = await ai_model_config_controller.get(config_id)
-    if instance.scope == SYNC_SCOPE and config.model_fields_set and config.model_fields_set <= {"pricing", "thinking", "reasoning_effort"}:
+    is_synced_override = (
+        instance.scope == SYNC_SCOPE
+        and config.model_fields_set
+        and config.model_fields_set <= {"pricing", "thinking", "reasoning_effort", "processing_options", "local_pricing_override", "schema_in_prompt"}
+    )
+    if is_synced_override:
         await require_studio_owner(ctx)
+        if "pricing" in config.model_fields_set and instance.platform_pricing is None and instance.pricing:
+            instance.platform_pricing = dict(instance.pricing)
+            await instance.save(update_fields=["platform_pricing", "updated_at"])
     else:
         _check_config_ownership(instance, ctx)
     instance = await ai_model_config_controller.patch(config_id, config)
+    if is_synced_override and "pricing" in config.model_fields_set and "local_pricing_override" not in config.model_fields_set:
+        instance.local_pricing_override = True
+        await instance.save(update_fields=["local_pricing_override", "updated_at"])
+    return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
+
+
+@router.post("/{config_id}/reset-platform-pricing", summary="恢复平台同步模型的默认基准价格", dependencies=[_STUDIO_OWNER], response_model=ResponseSchema[AiModelConfigOut])
+async def reset_platform_model_pricing(config_id: int, ctx: AuthContext = _ADMIN):
+    instance = await ai_model_config_controller.get(config_id)
+    if instance.scope != SYNC_SCOPE:
+        raise HTTPException(409, "仅平台同步模型可恢复平台基准价格")
+    restored = instance.platform_pricing
+    if not restored:
+        from services.platform.catalog import public_tariff
+        from services.studio_platform import _entry_group_key, _read_platform_catalog
+
+        _, _, _, catalog = await _read_platform_catalog()
+        matched = next(
+            (
+                entry
+                for entry in catalog.data
+                if entry.id == instance.model
+                and (not instance.group_key or instance.group_key == "default" or _entry_group_key(entry) == instance.group_key)
+            ),
+            None,
+        )
+        if matched and matched.pricing:
+            restored = public_tariff(matched.pricing)
+            if matched.video_model_type and (matched.pricing or {}).get("type") == "video":
+                unit = (matched.pricing or {}).get("billing_unit", "token")
+                restored["billing_unit"] = "per_video" if unit == "call" else unit
+    if not restored:
+        raise HTTPException(409, "暂未记录该渠道的平台基准价格，请点击上方「同步模型」后再试")
+    instance.platform_pricing = dict(restored)
+    instance.pricing = dict(restored)
+    instance.local_pricing_override = False
+    await instance.save(update_fields=["platform_pricing", "pricing", "local_pricing_override", "updated_at"])
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
 
 
@@ -322,6 +456,32 @@ async def activate_config(config_id: int, ctx: AuthContext = _ADMIN):
     else:
         _check_config_ownership(instance, ctx)
     instance = await ai_model_config_controller.activate(config_id)
+    return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
+
+
+@router.post("/groups/{group_key}/toggle", summary="一键启用或停用整组模型", response_model=ResponseSchema)
+async def toggle_config_group(group_key: str, payload: GroupToggleInput, ctx: AuthContext = _ADMIN):
+    sample = await AiModelConfig.filter(group_key=group_key).first()
+    if sample is None:
+        raise HTTPException(404, "未找到对应的渠道分组")
+    if sample.scope == SYNC_SCOPE:
+        await require_studio_owner(ctx)
+        team_id = None
+    else:
+        _check_config_ownership(sample, ctx)
+        team_id = None if ctx.is_super_admin else ctx.team_id
+    updated = await ai_model_config_controller.toggle_group(group_key, payload.is_active, team_id=team_id)
+    return ResponseSchema(data={"group_key": group_key, "is_active": payload.is_active, "updated": updated})
+
+
+@router.post("/{config_id}/set-default", summary="设为默认优先模型", response_model=ResponseSchema[AiModelConfigOut])
+async def set_default_config(config_id: int, ctx: AuthContext = _ADMIN):
+    instance = await ai_model_config_controller.get(config_id)
+    if instance.scope == SYNC_SCOPE:
+        await require_studio_owner(ctx)
+    else:
+        _check_config_ownership(instance, ctx)
+    instance = await ai_model_config_controller.set_default(config_id)
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
 
 

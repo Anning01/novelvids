@@ -77,6 +77,14 @@ async def advance(operation):
     state = dict(operation.result or {})
     if video.status != 3 or (video.metadata or {}).get('billing_pending'):
         return state, False
+    from services.seed_audio.audio_enhancement import KEY as AUDIO_KEY
+    audio_op = await AgentOperation.get_or_none(task_id=parent.id, key=AUDIO_KEY)
+    if audio_op is not None and audio_op.state != 'completed':
+        return state, False
+    if audio_op is not None and isinstance(audio_op.result, dict) and audio_op.result.get('result_video_id'):
+        audio_enhanced_video = await Video.get_or_none(id=audio_op.result['result_video_id'])
+        if audio_enhanced_video is not None and audio_enhanced_video.status == 3:
+            video = audio_enhanced_video
     request = AutoEnhancement.model_validate(params['video_request']['auto_enhancement'])
     ctx = await execution_context(params)
     if state.get('enhancement_export_id'):

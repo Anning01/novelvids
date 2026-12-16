@@ -18,6 +18,18 @@ const emit = defineEmits<{
 const selectOptions = computed(() => props.options.map(option => ({
   value: String(option.value),
   label: option.label,
+  ...(option.description ? { description: option.description } : {}),
+  ...(option.searchKeywords ? { searchKeywords: option.searchKeywords } : {}),
+  ...(option.groupKey ? { groupKey: option.groupKey } : {}),
+  ...(option.groupName ? { groupName: option.groupName } : {}),
+  ...(option.discountBadge ? { discountBadge: option.discountBadge } : {}),
+  ...(option.discountTone ? { discountTone: option.discountTone } : {}),
+  ...(option.discountSort !== undefined ? { discountSort: option.discountSort } : {}),
+  ...(option.billingModeBadge ? { billingModeBadge: option.billingModeBadge } : {}),
+  ...(option.pricingDetail ? { pricingDetail: option.pricingDetail } : {}),
+  ...(option.perkNote ? { perkNote: option.perkNote } : {}),
+  ...(option.priceBadge ? { priceBadge: option.priceBadge } : {}),
+  ...(option.isDefault ? { isDefault: true } : {}),
 })))
 
 const selectedValue = computed(() => {
@@ -49,14 +61,14 @@ function select(value: string) {
 .media-generation-model-selector {
   min-width: 0;
 }
-/* The options can be wider than the selected model's trigger. */
+/* Bounded compact popup width so horizontal group pills scroll cleanly instead of stretching wide. */
 .media-generation-model-selector :deep(.workbench-select__content) {
-  width: max-content;
+  width: min(456px, calc(100vw - 32px));
   min-width: 100%;
-  max-width: min(30rem, calc(100vw - 32px));
+  max-width: min(456px, calc(100vw - 32px));
 }
 .workbench-prompt-panel .media-generation-model-selector :deep(.workbench-select__content) {
-  max-width: max(100%, min(30rem, calc(100cqw - 4rem)));
+  max-width: max(100%, min(456px, calc(100cqw - 1.5rem)));
 }
 .media-generation-model-selector :deep(.workbench-select__option-label) {
   white-space: normal;

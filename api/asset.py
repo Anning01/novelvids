@@ -237,9 +237,10 @@ async def get_asset(
 )
 async def get_asset_generation_history(
     asset_id: int,
+    variant_id: int | None = Query(default=None),
     _: AuthContext = Depends(require_asset_access),
 ):
-    return ResponseSchema(data=await asset_controller.generation_history(asset_id))
+    return ResponseSchema(data=await asset_controller.generation_history(asset_id, variant_id=variant_id))
 
 
 @router.delete('/{asset_id}/generation-history/{task_id}', summary='删除失败生图记录', response_model=ResponseSchema[None])

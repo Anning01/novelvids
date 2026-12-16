@@ -572,9 +572,12 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
         asset = await self.get(asset_id)
         await delete_asset(asset.id, asset.novel_id, variant_id)
 
-    async def generation_history(self, asset_id: int) -> list[dict[str, Any]]:
-        """Return sanitized base-asset image-generation history."""
+    async def generation_history(self, asset_id: int, *, variant_id: int | None = None) -> list[dict[str, Any]]:
+        """Return sanitized asset or variant image-generation history."""
         asset = await self.get(asset_id)
+        variant = await AssetVariant.get_or_none(id=variant_id, asset_id=asset_id) if variant_id is not None else None
+        if variant_id is not None and variant is None:
+            raise HTTPException(status_code=404, detail=localized_message('资产形态不存在'))
         tasks = await AiTask.filter(
             task_type=AiTaskTypeEnum.reference_image.value,
         ).order_by("-created_at")
@@ -583,7 +586,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
             request_params = task.request_params or {}
             if (
                 request_params.get("asset_id") != asset_id
-                or request_params.get("variant_id") is not None
+                or request_params.get("variant_id") != variant_id
             ):
                 continue
             response_data = task.response_data or {}
@@ -593,6 +596,27 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
             images = (
                 [image for image in raw_images if isinstance(image, str)]
                 if isinstance(raw_images, list)
+                else []
+            )
+            raw_references = request_params.get("reference_images", [])
+            reference_images = (
+                [ref for ref in raw_references if isinstance(ref, str) and ref.strip()]
+                if isinstance(raw_references, list)
+                else []
+            )
+            raw_bindings = request_params.get("image_reference_bindings", [])
+            bindings = (
+                [
+                    {
+                        "asset_id": item.get("asset_id"),
+                        "variant_id": item.get("variant_id"),
+                        "image_number": item.get("image_number"),
+                        "name": str(item.get("name") or ""),
+                    }
+                    for item in raw_bindings
+                    if isinstance(item, dict) and isinstance(item.get("image_number"), int)
+                ]
+                if isinstance(raw_bindings, list)
                 else []
             )
             records.append({
@@ -605,10 +629,13 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
                 "clarity": request_params.get("clarity"),
                 "aspect_ratio": request_params.get("aspect_ratio"),
                 "output_format": request_params.get("output_format"),
+                "reference_images": reference_images,
+                "image_reference_bindings": bindings,
                 "created_at": task.created_at,
                 "finished_at": task.finished_at,
             })
-        current_image = normalize_media_url(asset.main_image) or asset.main_image
+        target_image = (variant.images[0] if variant and variant.images else None) if variant_id is not None else asset.main_image
+        current_image = normalize_media_url(target_image) or target_image
         if current_image:
             matching_records = [
                 record
@@ -779,12 +806,23 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
             targets.extend((assets[variants[identifier].asset_id], variants[identifier]) for identifier in variant_ids)
             from services.reference.dependencies import ReferenceGraph, dependency_has_failed
             graph = await ReferenceGraph.load(payload.novel_id)
+            allow_existing = bool(getattr(payload, 'regenerate_existing', False))
             requested = {(asset.id, variant.id if variant else None) for asset, variant in targets}
             for asset, variant in targets:
-                if graph.image((asset.id, variant.id if variant else None)):
+                if not allow_existing and graph.image((asset.id, variant.id if variant else None)):
                     (skipped_variants if variant else skipped).append(variant.id if variant else asset.id)
-            ordered = graph.missing_ordered([(asset.id, variant.id if variant else None) for asset, variant in targets])
+            ordered = graph.missing_ordered(
+                [(asset.id, variant.id if variant else None) for asset, variant in targets],
+                regenerate=requested if allow_existing else None,
+            )
             targets = [(graph.assets[asset_id], graph.variants.get(variant_id)) for asset_id, variant_id in ordered]
+            prompt_language = (
+                await general_config_controller.get_prompt_language()
+                if payload.scene_reference_layout
+                else None
+            )
+            from prompts.reference import apply_scene_reference_layout
+            from utils.enums import AssetTypeEnum
             settings = {'model_config_id': payload.model_config_id, 'clarity': payload.clarity,
                 'resolution': payload.clarity, 'aspect_ratio': payload.aspect_ratio,
                 'output_format': payload.output_format, 'generation_count': 1}
@@ -801,15 +839,43 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
                     if previous:
                         tasks.append(previous)
                         continue
-                    if (variant.images if variant else asset.main_image) or (asset.id, variant.id if variant else None) in active:
+                    already_has_image = bool(variant.images if variant else asset.main_image)
+                    if (not allow_existing and already_has_image) or (asset.id, variant.id if variant else None) in active:
                         (skipped_variants if variant else skipped).append(target.id)
                         continue
                     metadata = {**(target.metadata or {}), **settings}
+                    next_traits: str | None = None
+                    if payload.scene_reference_layout and asset.asset_type == AssetTypeEnum.scene.value:
+                        metadata['reference_layout'] = payload.scene_reference_layout
+                        source_traits = (target.base_traits or asset.base_traits or '').strip()
+                        if source_traits:
+                            next_traits = apply_scene_reference_layout(
+                                source_traits,
+                                layout=payload.scene_reference_layout,
+                                aspect_ratio=payload.aspect_ratio,
+                                language=prompt_language or 'zh',
+                            )
+                        if isinstance(metadata.get('editor_form'), dict):
+                            metadata['editor_form'] = {
+                                **metadata['editor_form'],
+                                'reference_layout': payload.scene_reference_layout,
+                                **({'base_traits': next_traits} if next_traits is not None else {}),
+                            }
                     if variant:
-                        await self.patch_variant(asset.id, variant.id, AssetVariantPatch(metadata=metadata))
+                        patch_payload = (
+                            AssetVariantPatch(metadata=metadata, base_traits=next_traits)
+                            if next_traits is not None
+                            else AssetVariantPatch(metadata=metadata)
+                        )
+                        await self.patch_variant(asset.id, variant.id, patch_payload)
                         task = await self.reference(asset.id, variant_id=variant.id, team_id=team_id, user_id=user_id)
                     else:
-                        await self.patch(asset.id, AssetPatch(metadata=metadata))
+                        patch_payload = (
+                            AssetPatch(metadata=metadata, base_traits=next_traits)
+                            if next_traits is not None
+                            else AssetPatch(metadata=metadata)
+                        )
+                        await self.patch(asset.id, patch_payload)
                         task = await self.reference(asset.id, team_id=team_id, user_id=user_id)
                     tasks.append(task)
                 finally:
@@ -853,7 +919,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
         if not isinstance(workbench, dict):
             workbench = {}
         selection = validate_selection(
-            config.image_model_type,
+            config,
             frame_count=effective_metadata.get("frame_count"),
             frame_duration_ms=effective_metadata.get("frame_duration_ms"),
             clarity=(
@@ -887,6 +953,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
             "asset_id": asset.id,
             "novel_id": asset.novel_id,
             "model_config_id": config.id,
+            "group_id": config.group_id,
             "base_url": config.base_url,
             "api_key": config.api_key,
             "model": config.model,

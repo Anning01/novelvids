@@ -59,3 +59,19 @@ it('shows a new optional release even when the previous version was dismissed', 
   expect(w.text()).toContain('支持新模型')
   w.unmount()
 })
+
+it('never renders upgrade banner when installed version equals or exceeds latest version', async () => {
+  vi.stubEnv('VITE_STUDIO_BUILD', 'old')
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    json: async () => url.includes('studio-build')
+      ? { build: 'old' }
+      : { data: { installed: '2.2.0', has_update: false, latest: { version: '2.2.0', required: [], online: true, summary: '工作台 2.2.0', summary_en: 'Studio 2.2.0' }, updater: null } },
+  })))
+  const pinia = createPinia()
+  useAuthStore(pinia).$patch({ user: { is_super_admin: true } })
+  setLocale('zh')
+  const w = mount(StudioReleaseBanner, { global: { plugins: [pinia] } })
+  await flushPromises()
+  expect(w.find('.studio-release').exists()).toBe(false)
+  w.unmount()
+})

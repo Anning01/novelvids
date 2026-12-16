@@ -55,14 +55,24 @@ def _price(pricing, kind, tier):
     return pricing
 
 
+def compile_clip_video_prompt(prompt: str, reference_media, reference_binding: str = 'all') -> str:
+    compiled = render_named_references(prompt, {
+        item.mention_name: reference_mention_syntax(item.type, item.mention_url or item.url)
+        for item in reference_media
+        if item.mention_name
+    })
+    if reference_binding == 'mentions':
+        return compiled
+    missing = [
+        syntax
+        for item in reference_media
+        if (syntax := reference_mention_syntax(item.type, item.mention_url or item.url)) not in compiled
+    ]
+    return with_references(compiled, missing)
+
+
 def resolve_clip_references(payload: ExperienceGenerateIn):
-    if payload.reference_binding == 'mentions':
-        prompt = render_named_references(payload.prompt, {
-            item.mention_name: reference_mention_syntax(item.type, item.mention_url or item.url)
-            for item in payload.reference_media
-        })
-    else:
-        prompt = with_references(payload.prompt, [reference_mention_syntax(item.type, item.mention_url or item.url) for item in payload.reference_media])
+    prompt = compile_clip_video_prompt(payload.prompt, payload.reference_media, payload.reference_binding)
     return select_referenced_media(prompt, payload.reference_media)
 
 

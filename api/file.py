@@ -38,11 +38,13 @@ class OssFinalizeIn(BaseModel):
 async def get_upload_policy(
     filename: str = Query(..., max_length=255),
     content_type: str = Query("application/octet-stream", max_length=120),
+    size_bytes: int | None = Query(default=None, ge=0),
     novel_id: int | None = Query(default=None, ge=1),
     model_config_id: int | None = Query(default=None, ge=1),
     ctx: AuthContext = _EDITOR,
 ):
-    if settings.DEPLOYMENT_ROLE == "studio" or not oss.enabled:
+    studio_direct = getattr(oss, "studio_direct_enabled", False) is True
+    if (settings.DEPLOYMENT_ROLE == "studio" and not studio_direct) or not oss.enabled:
         return ResponseSchema(data={"direct": False})
     team_id = ctx.team_id
     if novel_id is not None:
@@ -61,13 +63,18 @@ async def get_upload_policy(
         ).exists():
             return ResponseSchema(data={"direct": False})
     key = make_upload_key(team_id, filename)
-    policy = oss.sign_form_upload(key, content_type, _DIRECT_UPLOAD_MAX_BYTES)
+    try:
+        policy = oss.sign_form_upload(key, content_type, _DIRECT_UPLOAD_MAX_BYTES, size_bytes=size_bytes)
+    except TypeError:
+        policy = oss.sign_form_upload(key, content_type, _DIRECT_UPLOAD_MAX_BYTES)
     return ResponseSchema(
         data={
             "direct": True,
             "provider": oss.name,
             "key": key,
+            "method": policy.get("method", "POST"),
             "upload_url": policy["url"],
+            "headers": policy.get("headers", {}),
             "fields": policy["fields"],
             "public_url": oss.public_url(key),
             "filename": Path(filename).name,

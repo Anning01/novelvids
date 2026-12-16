@@ -30,8 +30,14 @@ from services.billing.recorder import _consume_team_balance, billing_recorder
 from services.oss import oss
 from services.oss.studio_client import cat_api_base_url, studio_client
 from services.platform.call_errors import platform_error_text, response_error_body
-from services.video_erasure.service import normalize_erasure_params, store_media_file, task_type_for_kind
+from services.video_erasure.service import (
+    normalize_erasure_params,
+    store_media_file,
+    task_type_for_kind,
+    try_extract_erasure_poster,
+)
 from utils.enums import TaskStatusEnum
+from utils.image_protocol import is_cat_media_model
 from utils.messages import localized_message
 
 
@@ -162,6 +168,7 @@ class VideoErasureHandler(BaseTaskHandler):
             "Authorization": f"Bearer {config.api_key}",
             "X-Cat-Model": config.model,
             "Idempotency-Key": str(row.request_key),
+            **({"X-Cat-Group-Id": str(config.group_id)} if getattr(config, "group_id", None) else {}),
         }
         resolved_params = normalize_erasure_params(erasure.params)
         async with httpx.AsyncClient(timeout=120, follow_redirects=False, trust_env=False) as http:
@@ -188,7 +195,11 @@ class VideoErasureHandler(BaseTaskHandler):
             task_data = await self._poll_task(
                 http,
                 f"{base_url}/api/v1/tasks/{quote(provider_task_id, safe='')}",
-                {"Authorization": f"Bearer {config.api_key}", "X-Cat-Model": config.model},
+                {
+                    "Authorization": f"Bearer {config.api_key}",
+                    "X-Cat-Model": config.model,
+                    **({"X-Cat-Group-Id": str(config.group_id)} if getattr(config, "group_id", None) else {}),
+                },
                 config.api_key,
                 erasure,
                 ai_task_id,
@@ -207,8 +218,9 @@ class VideoErasureHandler(BaseTaskHandler):
         await self._update_progress(erasure, ai_task_id, status=TaskStatusEnum.running.value, stage="saving", progress=92)
         out_path, size_bytes = await _download_result_video(download_url)
         try:
-            key = f"{'uploads/' if oss.enabled else ''}video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
-            result_ref = await store_media_file(out_path, key, "video/mp4")
+            key = f"video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
+            result_ref = await store_media_file(out_path, key, "video/mp4", keep_local=True)
+            await try_extract_erasure_poster(out_path, result_ref, str(erasure.id))
         finally:
             out_path.unlink(missing_ok=True)
 
@@ -284,8 +296,9 @@ class VideoErasureHandler(BaseTaskHandler):
         await self._update_progress(erasure, ai_task_id, status=TaskStatusEnum.running.value, stage="saving", progress=92)
         out_path, size_bytes = await _download_result_video(download_url)
         try:
-            key = f"{'uploads/' if oss.enabled else ''}video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
-            result_ref = await store_media_file(out_path, key, "video/mp4")
+            key = f"video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
+            result_ref = await store_media_file(out_path, key, "video/mp4", keep_local=is_cat_media_model(config))
+            await try_extract_erasure_poster(out_path, result_ref, str(erasure.id))
         finally:
             out_path.unlink(missing_ok=True)
 

@@ -19,8 +19,8 @@ class QueryParams(BaseModel):
     page_size: Optional[int] = Query(
         default=10,
         ge=1,
-        le=100,
-        description="每页条数：默认为10，范围1-100。示例：?page_size=20",
+        le=1000,
+        description="每页条数：默认为10，范围1-1000。示例：?page_size=20",
     )
     sort: Optional[str] = Query(
         default=None,
@@ -74,8 +74,8 @@ def get_list_params(
     page_size: Optional[int] = Query(
         default=10,
         ge=1,
-        le=100,
-        description="每页数量：默认为10，范围1-100。示例：?page_size=20",
+        le=1000,
+        description="每页数量：默认为10，范围1-1000。示例：?page_size=20",
     ),
     sort: Optional[str] = Query(
         default=None,

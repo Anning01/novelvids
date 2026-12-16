@@ -20,39 +20,15 @@ import AppSegmentedSwitch from '@/components/AppSegmentedSwitch.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import CreationConfigBar from '@/components/CreationConfigBar.vue'
 import CreationEntryShell from '@/components/CreationEntryShell.vue'
+import VisualStylePicker from '@/components/VisualStylePicker.vue'
 import { api } from '@/api'
 import { notice } from '@/shared/notice'
-import type { StoryboardStrategy } from '@/types'
+import { createFallbackVisualStyles, normalizeVisualStyles } from '@/shared/visualStylesCatalog'
+import type { StoryboardStrategy, VisualStyleItem } from '@/types'
 
-interface VisualStyle {
-  value: string
-  label: string
-  image?: string
-  separator?: boolean
-}
-
-const aspectRatios = ['16:9', '4:3', '3:4', '9:16', '21:9']
+const aspectRatios = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9']
 const resolutions = ['480p', '720p', '1080p', '4k']
-// 本地缩略图与回退列表；后端 /api/config/visual-styles 是风格唯一事实来源
-const localVisualStyles: VisualStyle[] = [
-  { value: 'realistic-general', get label() { return tr('写实通用') }, image: '/style-thumbnails/realistic-general.png' },
-  { value: 'realistic-urban', get label() { return tr('写实都市') }, image: '/style-thumbnails/realistic-urban.png' },
-  { value: 'realistic-cinematic', get label() { return tr('写实电影感') }, image: '/style-thumbnails/realistic-cinematic.png' },
-  { value: 'anime-japanese', get label() { return tr('2D日漫') }, image: '/style-thumbnails/anime-japanese.png' },
-  { value: 'manhwa-urban', get label() { return tr('2D韩漫都市') }, image: '/style-thumbnails/manhwa-urban.png' },
-  { value: 'chinese-3d', get label() { return tr('3D国风') }, image: '/style-thumbnails/chinese-3d.png' },
-  { value: 'xianxia-3d', get label() { return tr('3D仙侠') }, image: '/style-thumbnails/xianxia-3d.png' },
-  { value: 'manhwa-2d', get label() { return tr('2D韩漫') }, image: '/style-thumbnails/manhwa-2d.png' },
-  { value: 'otome-2d', get label() { return tr('2D乙女') }, image: '/style-thumbnails/otome-2d.png' },
-  { value: 'chinese-animation-2d', get label() { return tr('2D国漫') }, image: '/style-thumbnails/chinese-animation-2d.png' },
-  { value: 'cg', get label() { return tr('CG风格') }, image: '/style-thumbnails/cg.png' },
-  { value: 'cartoon-3d', get label() { return tr('3D卡通') }, image: '/style-thumbnails/cartoon-3d.png' },
-  { value: 'cyberpunk-cg', get label() { return tr('CG赛博朋克') }, image: '/style-thumbnails/cyberpunk-cg.png' },
-  { value: 'gongbi', get label() { return tr('工笔画') }, image: '/style-thumbnails/gongbi.png' },
-  { value: 'custom', get label() { return tr('自定义风格') }, separator: true },
-]
-
-const visualStyles = ref<VisualStyle[]>(localVisualStyles)
+const visualStyles = ref<VisualStyleItem[]>(createFallbackVisualStyles())
 const storyboardStrategies = ref<StoryboardStrategy[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const router = useRouter()
@@ -69,7 +45,6 @@ const aspectRatio = ref('16:9')
 const resolution = ref('720p')
 const styleId = ref('realistic-general')
 const storyboardStrategy = ref('cinematic')
-const customPrompt = ref('')
 const creating = ref(false)
 const elapsedSeconds = ref(0)
 watch(creating, (pending, _previous, onCleanup) => {
@@ -82,7 +57,9 @@ watch(creating, (pending, _previous, onCleanup) => {
   onCleanup(() => window.clearInterval(timer))
 })
 
-const selectedStyle = computed(() => visualStyles.value.find(item => item.value === styleId.value) ?? visualStyles.value[0])
+const selectedStyle = computed(() => (
+  visualStyles.value.find(item => item.key === styleId.value) ?? visualStyles.value[0]
+))
 const selectedStoryboardStrategy = computed(() => storyboardStrategies.value.find(
   item => item.key === storyboardStrategy.value,
 ))
@@ -101,16 +78,11 @@ const formattedFileSize = computed(() => {
 async function loadVisualStyles() {
   try {
     const response = await api.visualStyles()
-    const thumbnails = new Map(localVisualStyles.map(item => [item.value, item.image]))
-    const merged: VisualStyle[] = response.data.map(item => ({
-      value: item.key,
-      get label() { return tr(item.label) },
-      image: thumbnails.get(item.key),
-    }))
-    merged.push({ value: 'custom', get label() { return tr('自定义风格') }, separator: true })
+    const merged = normalizeVisualStyles(response.data)
     visualStyles.value = merged
-    // 若当前选中风格已被后端移除，回退到第一项
-    if (!merged.some(item => item.value === styleId.value)) styleId.value = merged[0].value
+    if (merged.length && !merged.some(item => item.key === styleId.value)) {
+      styleId.value = merged[0].key
+    }
   } catch {
     // 拉取失败时静默使用本地列表
   }
@@ -179,10 +151,6 @@ async function createProject() {
     notice.info(sourceMode.value === 'file' ? tr('请先上传剧本文件') : tr('请先粘贴小说或剧本正文'))
     return
   }
-  if (styleId.value === 'custom' && !customPrompt.value.trim()) {
-    notice.info(tr('请填写自定义画面风格'))
-    return
-  }
   const blank = sourceMode.value === 'blank'
   const projectName = storyTitle.value.trim()
     || (sourceMode.value === 'file' ? selectedFile.value?.name.replace(/\.[^.]+$/, '') : '')
@@ -198,8 +166,8 @@ async function createProject() {
       content: '',
       aspect_ratio: aspectRatio.value,
       resolution: resolution.value,
-      style_key: styleId.value === 'custom' ? null : styleId.value,
-      custom_style_prompt: styleId.value === 'custom' ? customPrompt.value.trim() : null,
+      style_key: styleId.value,
+      custom_style_prompt: null,
       storyboard_strategy: storyboardStrategy.value,
       storyboard_setting: selectedStoryboardStrategy.value?.description ?? '',
     }
@@ -350,45 +318,21 @@ async function resumeImport() {
           <AppSelect :disabled="creating || Boolean(importedProjectId)" v-model="resolution" class="format-select" :ariaLabel="tr('分辨率')" :options="resolutions">
             <template #leading><Monitor :size="15" /></template>
           </AppSelect>
-          <AppSelect
+          <VisualStylePicker
             v-model="styleId"
             :disabled="creating || Boolean(importedProjectId)"
             class="style-select"
-            :ariaLabel="tr('视觉风格')"
-            :menu-label="tr('风格')"
-            :menu-width="230"
-            :max-menu-height="404"
+            :aria-label="tr('视觉风格')"
+            :styles="visualStyles"
             align="end"
-            :options="visualStyles"
-          >
-            <template #leading="{ option }">
-              <img v-if="option.image" class="select-thumbnail" :src="option.image" alt="" />
-              <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
-            </template>
-            <template #option-leading="{ option }">
-              <img v-if="option.image" class="select-thumbnail" :src="option.image" alt="" />
-              <span v-else class="custom-style-icon"><Sparkles :size="16" /></span>
-            </template>
-          </AppSelect>
+            @styles-change="visualStyles = $event"
+          />
         </CreationConfigBar>
 
         <label class="project-name-field" for="story-title">
           <span>{{ tr('项目名称') }}</span>
           <input id="story-title" v-model="storyTitle" :disabled="creating || Boolean(importedProjectId)" maxlength="80" :placeholder="tr('给这个故事起个名字')" />
         </label>
-
-        <div v-if="styleId === 'custom'" class="custom-prompt-panel">
-          <label for="custom-style-prompt">{{ tr('自定义画面风格') }}</label>
-          <textarea
-            id="custom-style-prompt"
-            v-model="customPrompt"
-            :disabled="creating || Boolean(importedProjectId)"
-            maxlength="2000"
-            rows="4"
-            :placeholder="tr('描述画面质感、色彩、人物造型、灯光和镜头语言，例如：东方电影感，低饱和青绿色调，自然光，细腻皮肤质感……')"
-          />
-          <small>{{ customPrompt.length }} / 2000</small>
-        </div>
 
         <p v-if="createError" class="story-import-error" role="alert">{{ createError }}。{{ importedProjectId ? tr('项目已保存，可以继续。') : tr('正文和选择已保留，可以调整后重试。') }}</p>
         <p v-if="creating" class="story-import-progress" role="status">{{ createProgress }} · {{ tr('已用 {p0} 秒', { p0: elapsedSeconds }) }}</p>
@@ -501,44 +445,6 @@ async function resumeImport() {
 .remove-file:hover {
   color: var(--creation-danger);
   background: color-mix(in srgb, var(--creation-danger) 10%, var(--app-surface));
-}
-
-.custom-prompt-panel {
-  position: relative;
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-  padding: 14px;
-  border: 1px solid var(--app-border);
-  border-radius: 12px;
-  background: var(--app-surface);
-}
-
-.custom-prompt-panel label {
-  color: var(--app-text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.custom-prompt-panel textarea {
-  width: 100%;
-  border: 0;
-  outline: 0;
-  color: var(--app-text);
-  background: transparent;
-  font-size: 13px;
-  line-height: 1.7;
-  resize: vertical;
-}
-
-.custom-prompt-panel textarea::placeholder {
-  color: var(--app-text-muted);
-}
-
-.custom-prompt-panel small {
-  justify-self: end;
-  color: var(--app-text-muted);
-  font-size: 10px;
 }
 
 .create-short-drama {

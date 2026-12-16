@@ -16,6 +16,10 @@ class User(AbstractBaseModel):
         max_length=255, default="!", description="旧数据库兼容字段"
     )
     nickname = fields.CharField(max_length=100, default="", description="昵称")
+    bio = fields.CharField(max_length=200, default="", description="个人简介")
+    email = fields.CharField(
+        max_length=160, null=True, db_index=True, description="绑定邮箱"
+    )
     avatar_url = fields.CharField(
         max_length=500, default="", description="头像地址"
     )

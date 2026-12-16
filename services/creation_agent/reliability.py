@@ -28,13 +28,22 @@ async def recovery_root(params):
     return task_id
 
 
+NON_REPAIR_TOOLS = frozenset({
+    'read_file',
+    'ls',
+    'glob',
+    'grep',
+    'list_available_skills',
+})
+
+
 def retry_issues(messages):
-    """Only the newest request can authorize repair; old feedback is history."""
+    """Only business tool/output validation failures claim repair; missing virtual file reads do not."""
     if not messages or not isinstance(messages[-1], ModelRequest):
         return []
     issues = []
     for part in messages[-1].parts:
-        if not isinstance(part, RetryPromptPart):
+        if not isinstance(part, RetryPromptPart) or (part.tool_name or '') in NON_REPAIR_TOOLS:
             continue
         if isinstance(part.content, list):
             issues.extend({'tool': part.tool_name, 'path': list(error.get('loc', ())),

@@ -150,14 +150,22 @@ class CreationAgentTaskHandler(BaseTaskHandler):
             allowed_targets={(target.kind, target.id) for target in request.targets},
             max_batch_size=limits.max_targets, authorization_check=before_request)
         novel = await Novel.get(id=conversation.novel_id)
+        from services.visual_styles import parse_custom_style_id, visual_style_service
+        async def _novel_style_text(target_novel: Novel):
+            if target_novel.custom_style_prompt:
+                return target_novel.custom_style_prompt
+            if parse_custom_style_id(target_novel.style_key) is not None:
+                return await visual_style_service.resolve_project_prompt(target_novel, kind="image", with_label=True) or target_novel.style_key
+            return target_novel.style_key
         chapter = await Chapter.get_or_none(id=request.chapter_id, novel_id=novel.id) if request.chapter_id else None
         progressive = 'write_scope' in user_message.run_input
+        resolved_novel_style = await _novel_style_text(novel)
         context = {"project": {"id": novel.id, "name": novel.name, "outline": novel.story_outline,
-                              "setting": novel.project_setting, "style": novel.custom_style_prompt or novel.style_key},
+                              "setting": novel.project_setting, "style": resolved_novel_style},
                    "chapter": chapter_context(chapter, max(500, limits.max_context_characters // 3) if limits.max_context_characters is not None else limits.context_page_characters),
                    "conversation_summary": conversation.summary}
         if progressive:
-            context['project'] = {'id': novel.id, 'name': novel.name, 'style': novel.custom_style_prompt or novel.style_key}
+            context['project'] = {'id': novel.id, 'name': novel.name, 'style': resolved_novel_style}
             context['chapter'] = {'id': chapter.id, 'name': chapter.name, 'number': chapter.number} if chapter else None
         context['constraints'] = await creation_memory.applicable(novel.id, request)
         async def refresh_context(chapter_offset: int | None = None):
@@ -169,7 +177,7 @@ class CreationAgentTaskHandler(BaseTaskHandler):
                 {'id': current_chapter.id, 'name': current_chapter.name, 'number': current_chapter.number} if current_chapter else None)
             if not progressive:
                 context['project'].update(outline=novel.story_outline, setting=novel.project_setting,
-                                          style=novel.custom_style_prompt or novel.style_key)
+                                          style=await _novel_style_text(novel))
             context['constraints'] = await creation_memory.applicable(novel.id, request)
             return context
 

@@ -24,7 +24,7 @@ function mountPage(pinia: Pinia, path?: string) {
   return wrapper
 }
 
-describe('ProfilePage 用户中心', () => {
+describe('ProfilePage 个人中心（AIGC 创作者版）', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     localStorage.clear()
@@ -33,7 +33,7 @@ describe('ProfilePage 用户中心', () => {
 
   it('opens payment for the team named by the platform recharge link', async () => {
     const pinia = createPinia()
-    const user = { id: 1, username: 'admin', nickname: '', avatar_url: '', is_super_admin: true }
+    const user = { id: 1, username: 'admin', nickname: '安宁', avatar_url: '', is_super_admin: true }
     const memberships = [
       { team_id: 1, team_name: '当前选中团队', role: 'admin' as const, team_balance: 5 },
       { team_id: 2, team_name: 'Key 所属团队', role: 'admin' as const, team_balance: 20 },
@@ -59,29 +59,42 @@ describe('ProfilePage 用户中心', () => {
     expect(wrapper.find('.profile-topup-form').exists()).toBe(false)
   })
 
-  it.each(['light', 'dark'])('保存昵称并同步用户资料，失败后可以重试（%s）', async theme => {
+  it.each(['light', 'dark'])('通过编辑资料弹窗保存昵称与个人简介，失败后可重试（%s）', async theme => {
     document.documentElement.dataset.appTheme = theme
     const pinia = createPinia()
     const auth = useAuthStore(pinia)
-    const user = { id:1, username:'qiling-profile',nickname:'微信用户',avatar_url:'',is_super_admin:false }
-    auth.$patch({enabled:true,token:'t',provider:'qiling',user})
-    vi.spyOn(api,'me').mockResolvedValue({data:{user,memberships:[]}} as never)
-    const update = vi.spyOn(api,'updateProfile').mockRejectedValueOnce(new Error('保存失败')).mockResolvedValue({data:{...user,nickname:'新的昵称'}} as never)
+    const user = { id: 1, username: 'qiling-profile', nickname: '微信用户', bio: '', avatar_url: '', is_super_admin: false }
+    auth.$patch({ enabled: true, token: 't', provider: 'qiling', user })
+    vi.spyOn(api, 'me').mockResolvedValue({ data: { user, memberships: [] } } as never)
+    const update = vi
+      .spyOn(api, 'updateProfile')
+      .mockRejectedValueOnce(new Error('保存失败'))
+      .mockResolvedValue({ data: { ...user, nickname: '新的昵称', bio: '专注古风短剧与漫剧制作' } } as never)
+
     const wrapper = mountPage(pinia)
     expect(wrapper.get('[aria-label="修改昵称"]').attributes('disabled')).toBeDefined()
     await flushPromises()
+
     await wrapper.get('[aria-label="修改昵称"]').trigger('click')
+    expect(wrapper.find('[role="dialog"][aria-label="编辑个人资料"]').exists()).toBe(true)
     await wrapper.get('input[aria-label="昵称"]').setValue('  新的昵称  ')
-    await wrapper.get('form.profile-nickname-form').trigger('submit')
+    await wrapper.get('textarea[aria-label="个人简介"]').setValue('  专注古风短剧与漫剧制作  ')
+    await wrapper.get('form[aria-label="编辑个人资料"]').trigger('submit')
     await flushPromises()
+
     expect(auth.user?.nickname).toBe('微信用户')
-    expect(wrapper.find('form.profile-nickname-form').exists()).toBe(true)
-    await wrapper.get('form.profile-nickname-form').trigger('submit')
+    expect(wrapper.find('[role="dialog"][aria-label="编辑个人资料"]').exists()).toBe(true)
+
+    await wrapper.get('form[aria-label="编辑个人资料"]').trigger('submit')
     await flushPromises()
-    expect(update).toHaveBeenLastCalledWith('新的昵称')
+
+    expect(update).toHaveBeenLastCalledWith('新的昵称', '专注古风短剧与漫剧制作')
     expect(auth.user?.nickname).toBe('新的昵称')
+    expect(auth.user?.bio).toBe('专注古风短剧与漫剧制作')
     expect(wrapper.get('h1').text()).toBe('新的昵称')
-    expect(wrapper.find('form.profile-nickname-form').exists()).toBe(false)
+    expect(wrapper.text()).toContain('专注古风短剧与漫剧制作')
+    expect(wrapper.find('[role="dialog"][aria-label="编辑个人资料"]').exists()).toBe(false)
+
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme
   })
@@ -89,18 +102,23 @@ describe('ProfilePage 用户中心', () => {
   it('头像上传后同步显示，失败时保留原头像', async () => {
     const pinia = createPinia()
     const auth = useAuthStore(pinia)
-    const user = {id:1,username:'qiling-avatar',nickname:'小新',avatar_url:'/media/old.png',is_super_admin:false}
-    auth.$patch({enabled:true,token:'t',provider:'qiling',user})
-    vi.spyOn(api,'me').mockResolvedValue({data:{user,memberships:[]}} as never)
-    const upload = vi.spyOn(api,'uploadAvatar').mockRejectedValueOnce(new Error('上传失败')).mockResolvedValue({data:{...user,avatar_url:'https://media.example/new.png'}} as never)
+    const user = { id: 1, username: 'qiling-avatar', nickname: '小新', avatar_url: '/media/old.png', is_super_admin: false }
+    auth.$patch({ enabled: true, token: 't', provider: 'qiling', user })
+    vi.spyOn(api, 'me').mockResolvedValue({ data: { user, memberships: [] } } as never)
+    const upload = vi
+      .spyOn(api, 'uploadAvatar')
+      .mockRejectedValueOnce(new Error('上传失败'))
+      .mockResolvedValue({ data: { ...user, avatar_url: 'https://media.example/new.png' } } as never)
+
     const wrapper = mountPage(pinia)
     await flushPromises()
     const input = wrapper.get('input[aria-label="选择头像图片"]')
-    const file = new File(['image'],'avatar.png',{type:'image/png'})
-    Object.defineProperty(input.element,'files',{configurable:true,value:[file]})
+    const file = new File(['image'], 'avatar.png', { type: 'image/png' })
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
     await input.trigger('change')
     await flushPromises()
     expect(auth.user?.avatar_url).toBe('/media/old.png')
+
     await input.trigger('change')
     await flushPromises()
     expect(upload).toHaveBeenLastCalledWith(file)
@@ -108,36 +126,51 @@ describe('ProfilePage 用户中心', () => {
     wrapper.unmount()
   })
 
-  it('上传头像的旧资料响应不会覆盖刚保存的新昵称', async () => {
+  it('上传头像的旧资料响应不会覆盖刚保存的新昵称与简介', async () => {
     const pinia = createPinia()
     const auth = useAuthStore(pinia)
-    const user = {id:1,username:'qiling-profile',nickname:'微信用户',avatar_url:'',is_super_admin:false}
-    auth.$patch({enabled:true,token:'t',user})
-    vi.spyOn(api,'me').mockResolvedValue({data:{user,memberships:[]}} as never)
-    vi.spyOn(api,'updateProfile').mockResolvedValue({data:{...user,nickname:'新昵称'}} as never)
-    vi.spyOn(api,'uploadAvatar').mockResolvedValue({data:{...user,avatar_url:'/media/new.png'}} as never)
+    const user = { id: 1, username: 'qiling-profile', nickname: '微信用户', bio: '', avatar_url: '', is_super_admin: false }
+    auth.$patch({ enabled: true, token: 't', user })
+    vi.spyOn(api, 'me').mockResolvedValue({ data: { user, memberships: [] } } as never)
+    vi.spyOn(api, 'updateProfile').mockResolvedValue({ data: { ...user, nickname: '新昵称', bio: 'AI 导演' } } as never)
+    vi.spyOn(api, 'uploadAvatar').mockResolvedValue({ data: { ...user, avatar_url: '/media/new.png' } } as never)
+
     const wrapper = mountPage(pinia)
     await flushPromises()
     await wrapper.get('[aria-label="修改昵称"]').trigger('click')
     await wrapper.get('input[aria-label="昵称"]').setValue('新昵称')
-    await wrapper.get('form.profile-nickname-form').trigger('submit')
+    await wrapper.get('textarea[aria-label="个人简介"]').setValue('AI 导演')
+    await wrapper.get('form[aria-label="编辑个人资料"]').trigger('submit')
     await flushPromises()
+
     const input = wrapper.get('input[aria-label="选择头像图片"]')
-    Object.defineProperty(input.element,'files',{configurable:true,value:[new File(['image'],'avatar.png',{type:'image/png'})]})
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: [new File(['image'], 'avatar.png', { type: 'image/png' })],
+    })
     await input.trigger('change')
     await flushPromises()
-    expect(auth.user).toMatchObject({nickname:'新昵称',avatar_url:'/media/new.png'})
+    expect(auth.user).toMatchObject({ nickname: '新昵称', bio: 'AI 导演', avatar_url: '/media/new.png' })
     wrapper.unmount()
   })
 
-  it('展示昵称、历史花费、注册时间与团队信息', async () => {
+  it('清爽展示昵称、UID、登录邮箱、注册时间与创作额度，剔除内部账号句柄与冗余管理跳转', async () => {
     vi.spyOn(api, 'me').mockResolvedValue({
       data: {
-        user: { id: 1, username: 'alice', nickname: '爱丽丝', avatar_url: '', is_super_admin: false, created_at: '2026-08-01 10:00:00' },
+        user: {
+          id: 7,
+          username: 'admin',
+          email: 'alice@studio.cn',
+          nickname: '爱丽丝',
+          bio: 'AIGC 短剧创作者',
+          avatar_url: '',
+          is_super_admin: true,
+          created_at: '2026-08-01 10:00:00',
+        },
         memberships: [
-          { team_id: 1, team_name: '甲队', role: 'admin', status: 1, total_cost: '12.500000', joined_at: '2026-08-02 09:00:00' },
+          { team_id: 1, team_name: '甲队', role: 'admin', status: 1, total_cost: '12.500000', team_balance: 88, joined_at: '2026-08-02 09:00:00' },
         ],
-        is_super_admin: false,
+        is_super_admin: true,
         total_cost: '12.500000',
       },
     } as never)
@@ -148,33 +181,49 @@ describe('ProfilePage 用户中心', () => {
     store.$patch({
       enabled: true,
       token: 't',
-      user: { id: 1, username: 'alice', nickname: '爱丽丝', avatar_url: '', is_super_admin: false },
+      user: { id: 7, username: 'admin', email: 'alice@studio.cn', nickname: '爱丽丝', bio: 'AIGC 短剧创作者', avatar_url: '', is_super_admin: true },
       memberships: [],
     })
 
     const wrapper = mountPage(pinia)
     await flushPromises()
 
-    expect(wrapper.text()).toContain('爱丽丝')
-    expect(wrapper.text()).toContain('12.50')
-    expect(wrapper.text()).toContain('注册于 2026-08-01')
-    expect(wrapper.text()).toContain('甲队')
-    expect(wrapper.text()).toContain('团队管理员')
-    // 身份栏去掉右侧重复的「当前工作范围」
-    expect(wrapper.find('.profile-context').exists()).toBe(false)
-    // 只有一个团队时省掉空列表，只留一句邀请链接提示
+    const text = wrapper.text()
+    expect(text).toContain('爱丽丝')
+    expect(text).toContain('UID 10007')
+    expect(text).toContain('alice@studio.cn')
+    expect(text).toContain('AIGC 短剧创作者')
+    expect(text).toContain('加入于 2026-08-01')
+    expect(text).toContain('甲队')
+    expect(text).toContain('¥ 88.00')
+    expect(text).toContain('¥ 12.50')
+
+    // 严禁暴露 @admin 内部句柄、内部技术说明与杂乱导航按钮群
+    expect(text).not.toContain('@admin')
+    expect(text).not.toContain('API 平台余额可在模型配置中查看')
+    expect(wrapper.find('a[href="/projects"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/members"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/settings"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/teams"]').exists()).toBe(false)
+    expect(wrapper.find('a[href="/users"]').exists()).toBe(false)
+
+    // 单一空间用户不渲染「切换空间」按钮或多余的空团队卡片
+    expect(wrapper.find('.profile-switch-trigger').exists()).toBe(false)
     expect(wrapper.find('.team-list').exists()).toBe(false)
-    expect(wrapper.find('.profile-teams .profile-copy').exists()).toBe(true)
+    // 全页仅保留单一充值按钮，不重复渲染两个充值入口
+    expect(wrapper.findAll('.profile-topup-btn').length).toBe(1)
   })
 
-  it('has no password form', async () => {
+  it('微信扫码模式不渲染密码表单', async () => {
     const pinia = createPinia()
     useAuthStore(pinia).$patch({ provider: 'qiling' })
     const wrapper = mountPage(pinia)
+    await flushPromises()
+    expect(wrapper.find('[data-action="open-password-modal"]').exists()).toBe(false)
     expect(wrapper.find('input[type="password"]').exists()).toBe(false)
   })
 
-  it('switches the team scope and shows only the actions for that membership', async () => {
+  it('多空间用户支持按需展开空间抽屉并切换当前创作空间', async () => {
     const pinia = createPinia()
     const auth = useAuthStore(pinia)
     const user = { id: 1, username: 'qiling-generated', nickname: '安宁', avatar_url: '', is_super_admin: false }
@@ -195,32 +244,38 @@ describe('ProfilePage 用户中心', () => {
     })
     const wrapper = mountPage(pinia)
     await flushPromises()
+
     expect(wrapper.text()).not.toContain('qiling-generated')
-    expect(wrapper.get('.profile-current').text()).toContain('个人团队')
-    expect(wrapper.get('.profile-spend').text()).toContain('¥ 0.00')
-    expect(wrapper.get('.profile-spend').text()).toContain('剩余个人额度')
-    expect(wrapper.get('.profile-spend').text()).toContain('¥ 30.00')
-    expect(wrapper.find('.profile-current a[href="/members"]').exists()).toBe(true)
-    expect(wrapper.find('button[aria-label="切换到 已停用的团队"]').exists()).toBe(false)
+    expect(wrapper.get('.profile-workspace-cell').text()).toContain('我的团队')
+    expect(wrapper.get('.profile-workspace-cell').text()).toContain('个人空间')
+    expect(wrapper.get('.profile-wallet-card').text()).toContain('¥ 30.00')
+    expect(wrapper.get('.profile-wallet-card').text()).toContain('¥ 0.00')
+    expect(wrapper.get('.profile-wallet-card').text()).toContain('剩余个人配额')
     expect(wrapper.find('.profile-footer a[href="/api/auth/legal/privacy#account-data-requests"]').exists()).toBe(true)
 
-    // 其他团队列表中不展示当前选中的「我的团队」
-    const teamListText = wrapper.get('.profile-teams .team-list').text()
+    // 默认折叠空间列表，点击「切换空间 (2)」后展开
+    expect(wrapper.find('.profile-workspace-drawer').exists()).toBe(false)
+    await wrapper.get('.profile-switch-trigger').trigger('click')
+    expect(wrapper.find('.profile-workspace-drawer').exists()).toBe(true)
+
+    const teamListText = wrapper.get('.profile-workspace-drawer .team-list').text()
     expect(teamListText).not.toContain('切换到 我的团队')
     expect(teamListText).toContain('邀请团队')
     expect(teamListText).toContain('已停用的团队')
+    expect(wrapper.find('button[aria-label="切换到 已停用的团队"]').exists()).toBe(false)
 
-    // 切换到邀请团队
+    // 切换到邀请团队（查看者），自动收起抽屉且隐藏团队余额与账单入口
     await wrapper.get('button[aria-label="切换到 邀请团队"]').trigger('click')
     expect(auth.activeTeamId).toBe(2)
-    expect(wrapper.get('.profile-current').text()).toContain('邀请团队')
-    expect(wrapper.get('.profile-spend').text()).toContain('¥ 7.00')
-    expect(wrapper.get('.profile-spend').text()).not.toContain('¥ 120.00')
+    expect(wrapper.find('.profile-workspace-drawer').exists()).toBe(false)
+    expect(wrapper.get('.profile-workspace-cell').text()).toContain('邀请团队')
+    expect(wrapper.get('.profile-wallet-card').text()).toContain('¥ 7.00')
+    expect(wrapper.get('.profile-wallet-card').text()).not.toContain('¥ 120.00')
     expect(wrapper.find('a[href="/billing"]').exists()).toBe(false)
-    expect(wrapper.find('a[href="/members"]').exists()).toBe(false)
 
-    // 原团队「我的团队」回到其他团队列表
-    expect(wrapper.get('.profile-teams .team-list').text()).toContain('我的团队')
+    // 再次展开可见原「我的团队」
+    await wrapper.get('.profile-switch-trigger').trigger('click')
+    expect(wrapper.get('.profile-workspace-drawer .team-list').text()).toContain('我的团队')
   })
 
   it('shows a retryable error instead of an empty team or zero amount when loading fails', async () => {
@@ -236,14 +291,14 @@ describe('ProfilePage 用户中心', () => {
     expect(wrapper.get('[role="status"]').text()).toContain('正在加载个人中心')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('个人中心加载失败')
-    expect(wrapper.find('.profile-grid').exists()).toBe(false)
+    expect(wrapper.find('.profile-sections').exists()).toBe(false)
     await wrapper.get('[role="alert"] button').trigger('click')
     await flushPromises()
     expect(me).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('.profile-current').text()).toContain('暂无可用团队')
+    expect(wrapper.get('.profile-workspace-cell').text()).toContain('暂未加入空间')
   })
 
-  it('renders platform admin mode properly when super admin has no active team', async () => {
+  it('renders super admin without active workspace cleanly without redundant admin nav soup', async () => {
     const pinia = createPinia()
     const store = useAuthStore(pinia)
     const user = { id: 1, username: 'admin', nickname: '系统超管', avatar_url: '', is_super_admin: true }
@@ -267,50 +322,12 @@ describe('ProfilePage 用户中心', () => {
     const wrapper = mountPage(pinia)
     await flushPromises()
 
-    expect(wrapper.get('.profile-header').text()).toContain('超级管理员')
-    expect(wrapper.get('.profile-current').text()).toContain('平台管理')
-    expect(wrapper.find('.profile-current a[href="/teams"]').exists()).toBe(true)
-    expect(wrapper.find('.profile-current a[href="/users"]').exists()).toBe(true)
-    expect(wrapper.find('.profile-current a[href="/settings"]').exists()).toBe(true)
-    expect(wrapper.get('.profile-spend').text()).toContain('选择团队后可查看你的消费。')
+    expect(wrapper.get('.profile-hero').text()).toContain('超级管理员')
+    expect(wrapper.get('.profile-workspace-cell').text()).toContain('全平台管理视角')
+    expect(wrapper.find('.profile-wallet-card').exists()).toBe(false)
   })
 
-  it('shows configuration link only to super admin and hides it from regular admin', async () => {
-    const pinia = createPinia()
-    const store = useAuthStore(pinia)
-    // 普通团队管理员（is_super_admin: false）
-    const user = { id: 2, username: 'admin_user', nickname: '团队管家', avatar_url: '', is_super_admin: false }
-    store.$patch({
-      enabled: true,
-      token: 'token-admin',
-      user,
-      memberships: [{ team_id: 1, team_name: '创意小组', role: 'admin', status: 1, total_cost: 0 }],
-      activeTeamId: 1,
-    })
-    vi.spyOn(api, 'me').mockResolvedValue({
-      code: 0,
-      message: '',
-      data: {
-        user,
-        memberships: [{ team_id: 1, team_name: '创意小组', role: 'admin', status: 1, total_cost: 0 }],
-        is_super_admin: false,
-      },
-    })
-    const wrapper = mountPage(pinia)
-    await flushPromises()
-
-    // 普通管理员看不到模型配置入口
-    expect(wrapper.find('a[href="/settings"]').exists()).toBe(false)
-
-    // 超级管理员切换进团队，仍然可以看到配置入口
-    store.$patch({
-      user: { ...user, is_super_admin: true },
-    })
-    await flushPromises()
-    expect(wrapper.find('a[href="/settings"]').exists()).toBe(true)
-  })
-
-  it('allows super admin to perform team balance top-up', async () => {
+  it('allows super admin to perform team balance top-up via AppModalDialog', async () => {
     localStorage.setItem('novelvids_active_team', '10')
     const pinia = createPinia()
     const store = useAuthStore(pinia)
@@ -340,16 +357,13 @@ describe('ProfilePage 用户中心', () => {
     const wrapper = mountPage(pinia)
     await flushPromises()
 
-    // 点击充值按钮打开弹窗
     const topUpBtn = wrapper.find('.profile-topup-btn')
     expect(topUpBtn.exists()).toBe(true)
     await topUpBtn.trigger('click')
 
-    expect(wrapper.find('.profile-modal-card').exists()).toBe(true)
-    expect(wrapper.get('.profile-modal-title').text()).toContain('团队充值')
+    expect(wrapper.find('[role="dialog"][aria-label="账户余额充值"]').exists()).toBe(true)
     expect(wrapper.get('.profile-topup-team-name').text()).toContain('制作一组')
 
-    // 输入充值金额并提交
     const amountInput = wrapper.get('.profile-topup-field input[type="number"]')
     await amountInput.setValue(200)
 
@@ -362,7 +376,7 @@ describe('ProfilePage 用户中心', () => {
       note: '管理端充值',
     })
     expect(meSpy).toHaveBeenCalled()
-    expect(wrapper.find('.profile-modal-card').exists()).toBe(false)
+    expect(wrapper.find('[role="dialog"][aria-label="账户余额充值"]').exists()).toBe(false)
   })
 
   it('allows non-super admin to initiate wechat pay recharge order on top up modal', async () => {
@@ -408,10 +422,9 @@ describe('ProfilePage 用户中心', () => {
     expect(topUpBtn.exists()).toBe(true)
     await topUpBtn.trigger('click')
 
-    expect(wrapper.find('.profile-modal-card').exists()).toBe(true)
+    expect(wrapper.find('[role="dialog"][aria-label="账户余额充值"]').exists()).toBe(true)
     expect(wrapper.find('form.profile-topup-form').exists()).toBe(true)
 
-    // 输入充值金额并提交微信支付
     const amountInput = wrapper.get('.profile-topup-field input[type="number"]')
     await amountInput.setValue(100)
     await wrapper.get('form.profile-topup-form').trigger('submit.prevent')
@@ -426,7 +439,7 @@ describe('ProfilePage 用户中心', () => {
     expect(wrapper.get('.profile-qrcode-order-no').text()).toContain('REC_TEST_123')
   })
 
-  it('supports password change and logout in password mode', async () => {
+  it('supports modal password change and logout in password mode', async () => {
     const pinia = createPinia()
     const store = useAuthStore(pinia)
     const user = { id: 1, username: 'bob', nickname: '鲍勃', avatar_url: '', is_super_admin: false }
@@ -453,17 +466,21 @@ describe('ProfilePage 用户中心', () => {
     const wrapper = mountPage(pinia)
     await flushPromises()
 
-    // 检查改密表单存在
-    expect(wrapper.find('details.profile-password').exists()).toBe(true)
+    // 默认不裸露改密输入框，点击「修改密码」打开弹窗
+    expect(wrapper.find('input[type="password"]').exists()).toBe(false)
+    await wrapper.get('[data-action="open-password-modal"]').trigger('click')
+    expect(wrapper.find('[role="dialog"][aria-label="修改登录密码"]').exists()).toBe(true)
+
     const inputs = wrapper.findAll('input[type="password"]')
     expect(inputs.length).toBe(3)
     await inputs[0].setValue('oldpass123')
     await inputs[1].setValue('newpass1234')
     await inputs[2].setValue('newpass1234')
 
-    await wrapper.find('form.password-form').trigger('submit.prevent')
+    await wrapper.get('form[aria-label="修改登录密码"]').trigger('submit')
     await flushPromises()
     expect(changePasswordSpy).toHaveBeenCalledWith('oldpass123', 'newpass1234')
+    expect(wrapper.find('[role="dialog"][aria-label="修改登录密码"]').exists()).toBe(false)
 
     // 检查退出登录
     const logoutBtn = wrapper.find('.profile-logout')

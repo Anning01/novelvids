@@ -1,7 +1,7 @@
 from api._production_request import production_request
 
 from utils.messages import localized_message
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 
 from pydantic import BaseModel, Field
 
@@ -81,6 +81,10 @@ class VideoReferenceOssFinalizeIn(BaseModel):
     model_config_id: int = Field(ge=1)
     key: str = Field(min_length=1, max_length=500)
     filename: str = Field(min_length=1, max_length=255)
+    duration: float | None = Field(default=None, gt=0)
+    width: int | None = Field(default=None, gt=0)
+    height: int | None = Field(default=None, gt=0)
+    size_bytes: int | None = Field(default=None, ge=0)
 
 
 IMAGE_REFERENCE_CAPABILITIES = VideoModelCapabilities(
@@ -104,8 +108,12 @@ IMAGE_REFERENCE_CAPABILITIES = VideoModelCapabilities(
     max_request_size_mb=30,
     reference_image_formats=("png", "jpg", "jpeg", "webp"),
     reference_video_formats=(),
-    reference_image_max_size_mb=10,
+    reference_image_max_size_mb=20,
     reference_video_max_size_mb=0,
+    reference_media_ratio_min=0.125,
+    reference_media_ratio_max=8.0,
+    reference_media_side_min=64,
+    reference_media_side_max=8000,
 )
 
 
@@ -123,8 +131,14 @@ async def finalize_video_reference_oss(
     payload: VideoReferenceOssFinalizeIn,
     ctx: AuthContext = _EDITOR,
 ):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
     from services.oss import oss
-    from services.video.reference_media import media_kind_for_extension
+    from services.video.reference_media import (
+        media_kind_for_extension,
+        probe_reference_path,
+        validate_reference_metadata,
+    )
 
     if not oss.enabled:
         from fastapi import HTTPException
@@ -132,6 +146,24 @@ async def finalize_video_reference_oss(
         raise HTTPException(status_code=400, detail=localized_message('未启用对象存储'))
     capabilities = await _reference_capabilities(payload.model_config_id, ctx)
     kind = media_kind_for_extension(payload.filename, capabilities)
+    metadata: dict = {}
+    if payload.width is not None and payload.height is not None and (kind == "image" or payload.duration is not None):
+        metadata = validate_reference_metadata(
+            kind,
+            width=payload.width,
+            height=payload.height,
+            size_bytes=payload.size_bytes,
+            duration=payload.duration,
+            capabilities=capabilities,
+        )
+    elif kind == "video":
+        suffix = Path(payload.filename).suffix.lower() or ".mp4"
+        with TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir) / f"reference{suffix}"
+            await oss.download_to_file(payload.key, temp_path)
+            metadata = await probe_reference_path(kind, temp_path, capabilities)
+            if payload.size_bytes is None:
+                payload.size_bytes = temp_path.stat().st_size
     url = oss.public_url(payload.key)
     return ResponseSchema(
         data={
@@ -139,6 +171,8 @@ async def finalize_video_reference_oss(
             "url": url,
             "name": payload.filename,
             "content_type": payload.filename.rsplit(".", 1)[-1].lower(),
+            **({"size_bytes": payload.size_bytes} if payload.size_bytes is not None else {}),
+            **metadata,
         }
     )
 
@@ -174,6 +208,51 @@ async def get_video_generation_history(
 ):
     videos = await video_controller.generation_history(scene_id)
     return ResponseSchema(data=[VideoOut.model_validate(video) for video in videos])
+
+
+@router.get(
+    "/audio-enhancement/models",
+    summary="获取可用的 SeedAudio-1.5 音频质感增强模型与定价",
+    response_model=ResponseSchema,
+)
+async def get_audio_enhancement_models(ctx: AuthContext = Depends(get_auth_context)):
+    from services.seed_audio.audio_enhancement import list_audio_enhancement_models
+    return ResponseSchema(data=await list_audio_enhancement_models(ctx))
+
+
+@router.get(
+    "/{video_id}/audio-enhancement/draft",
+    summary="提取视频原始分镜台词与音色绑定草稿（用于手动修复读错字与音效补全）",
+    response_model=ResponseSchema,
+)
+async def get_video_audio_enhancement_draft(
+    video_id: int,
+    ctx: AuthContext = Depends(require_video_access),
+):
+    from services.seed_audio.audio_enhancement import build_video_audio_enhancement_draft
+    return ResponseSchema(data=await build_video_audio_enhancement_draft(video_id, ctx))
+
+
+@router.post(
+    "/{video_id}/audio-enhancement",
+    summary="对已有视频执行 SeedAudio-1.5 音频质感增强与台词重配（保留原视频并生成可切换新版本）",
+    response_model=ResponseSchema[VideoOut],
+)
+async def submit_video_audio_enhancement(
+    video_id: int,
+    payload: dict,
+    background_tasks: BackgroundTasks,
+    ctx: AuthContext = Depends(require_video_access),
+    __: AuthContext = _EDITOR,
+):
+    from schemas.drama_dubbing import VideoAudioEnhanceIn
+    from services.ai_task_executor import ai_task_executor
+    from services.seed_audio.audio_enhancement import enhance_existing_video_audio
+
+    parsed = VideoAudioEnhanceIn.model_validate(payload)
+    video, ai_task = await enhance_existing_video_audio(video_id, parsed, ctx)
+    background_tasks.add_task(ai_task_executor.run, ai_task)
+    return ResponseSchema(data=VideoOut.model_validate(video))
 
 
 @router.post(

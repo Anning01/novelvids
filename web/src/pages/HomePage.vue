@@ -6,12 +6,13 @@ import { api } from '@/api'
 import ShowcaseGallery from '@/features/showcase/ShowcaseGallery.vue'
 import ClipReferencePrompt from '@/features/creation-agent/ClipReferencePrompt.vue'
 import { useClipQuote } from '@/features/creation-agent/useClipQuote'
-import { nameClipReference } from '@/features/creation-agent/clipReferences'
+import { extractMentionedReferenceNames, normalizeSequentialReferenceMedia } from '@/features/creation-agent/clipReferences'
 import { locale, localeSaving, tr } from '@/i18n'
 import inspirationPrompts from '../../../prompts/home_inspirations.json'
 import AppButton from '@/components/AppButton.vue'
 import AppSegmentedSwitch from '@/components/AppSegmentedSwitch.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import AgentActivity from '@/features/creation-agent/AgentActivity.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
@@ -70,12 +71,22 @@ const durations = computed(() => {
   if (caps.duration_choices?.length) return caps.duration_choices.map(String)
   return Array.from({ length: caps.duration_max - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
 })
+const uploadAccept = computed(() => {
+  if (taskType.value !== 'video') return 'image/*'
+  const caps = videoModel.value?.capabilities
+  if (typeof caps?.max_reference_videos === 'number' && caps.max_reference_videos <= 0) return 'image/*'
+  return 'image/*,video/*'
+})
 const quoteInput = computed(() => {
   if (!model.value || !ratio.value || !resolution.value || !gifParametersValid.value) return null
-  const markers = references.value.filter(item => item.mention_name && prompt.value.includes(`@{${item.mention_name}}`)).map(item => `@{${item.mention_name}}`)
+  const normalizedReferences = normalizeSequentialReferenceMedia(references.value)
+  const mentionedNames = extractMentionedReferenceNames(
+    prompt.value,
+    normalizedReferences.map(item => item.mention_name || item.name || ''),
+  )
   return { task_type:taskType.value, mode:mode.value, model_config_id:Number(modelId.value),
-    prompt:markers.join(' '), aspect_ratio:ratio.value, resolution:resolution.value, duration:Number(duration.value),
-    output_format:outputFormat.value, ...gifParameters.value, reference_media:references.value, reference_binding:'mentions' as const }
+    prompt:mentionedNames.map(name => `@{${name}}`).join(' '), aspect_ratio:ratio.value, resolution:resolution.value, duration:Number(duration.value),
+    output_format:outputFormat.value, ...gifParameters.value, reference_media:normalizedReferences, reference_binding:'mentions' as const }
 })
 const {quote, loading:quoteLoading, error:quoteError, allowed:quoteAllowed, refresh:refreshQuote} = useClipQuote(quoteInput, computed(() => JSON.stringify([auth.activeTeamId, auth.user?.id])))
 const checkingFunds = ref(false)
@@ -119,7 +130,7 @@ function applyInspiration(item: { text: string }) {
 watch([taskType, models], () => {
   if (!models.value.some(item => String(item.config_id) === modelId.value)) modelId.value = String(models.value[0]?.config_id ?? '')
   if (taskType.value === 'image') {
-    references.value = references.value.filter(item => item.type === 'image')
+    references.value = normalizeSequentialReferenceMedia(references.value.filter(item => item.type === 'image'))
   }
 })
 watch(modelId, () => { references.value = [] })
@@ -206,6 +217,12 @@ async function upload(event: Event) {
       if (!isVideo && kind !== 'image') {
         throw new Error('图片创作仅支持参考图片')
       }
+      if (isVideo && kind === 'video' && (caps?.max_reference_videos ?? 3) <= 0) {
+        throw new Error('当前模型不支持参考视频，请切换支持参考视频的模型')
+      }
+      if (isVideo && kind === 'image' && (caps?.max_reference_images ?? 10) <= 0) {
+        throw new Error('当前模型不支持参考图片')
+      }
       const maximum = isVideo ? (kind === 'image' ? (caps?.max_reference_images ?? 10) : (caps?.max_reference_videos ?? 3)) : 10
       if (references.value.filter(item => item.type === kind).length >= maximum || references.value.length >= 10) {
         throw new Error('已达到当前模型的参考素材数量上限')
@@ -213,11 +230,15 @@ async function upload(event: Event) {
       const result = await api.uploadVideoReference(file, Number(selected))
       if (current !== epoch || selected !== modelId.value) return
       if (!references.value.some(item => item.type === result.type && item.url === result.url)) {
-        references.value = [...references.value, nameClipReference(result, references.value)]
+        references.value = normalizeSequentialReferenceMedia([...references.value, result])
       }
     }
   } catch (caught) { if (current === epoch) error.value = caught instanceof Error ? caught.message : '参考素材上传失败' }
   finally { uploading.value = false }
+}
+
+function removeReference(index: number) {
+  references.value = normalizeSequentialReferenceMedia(references.value.filter((_item, i) => i !== index))
 }
 
 async function create() {
@@ -228,7 +249,8 @@ async function create() {
   checkingFunds.value = false
   if (!affordable || current !== epoch) return
   entering.value = true; error.value = ''
-  const body = { task_type: taskType.value, mode: mode.value, model_config_id: Number(modelId.value), prompt: prompt.value.trim(), aspect_ratio: ratio.value, resolution: resolution.value, duration: Number(duration.value), output_format: outputFormat.value, ...gifParameters.value, reference_media: references.value, reference_binding: 'mentions' as const }
+  const normalizedReferences = normalizeSequentialReferenceMedia(references.value)
+  const body = { task_type: taskType.value, mode: mode.value, model_config_id: Number(modelId.value), prompt: prompt.value.trim(), aspect_ratio: ratio.value, resolution: resolution.value, duration: Number(duration.value), output_format: outputFormat.value, ...gifParameters.value, reference_media: normalizedReferences, reference_binding: 'mentions' as const }
   const serialized = JSON.stringify(body)
   if (pending?.body !== serialized) pending = { body: serialized, id: crypto.randomUUID() }
   try {
@@ -264,16 +286,29 @@ async function create() {
             </div>
             <div class="composer-models">
               <span class="models-label">{{ tr('生成模型') }}</span>
-              <AppSelect menu-class="home-select-menu" v-model="modelId" :options="models.length ? models.map(item => ({ value: String(item.config_id), label: item.name })) : [{ value: '', label: loading ? tr('读取模型…') : tr('无可用模型') }]" :ariaLabel="tr('生成模型')" density="compact" :disabled="loading || !models.length" />
+              <AppSelect menu-class="home-select-menu" v-model="modelId" :options="models.length ? models.map(item => toGroupedSelectOption(item)) : [{ value: '', label: loading ? tr('读取模型…') : tr('无可用模型') }]" :ariaLabel="tr('生成模型')" density="compact" :disabled="loading || !models.length" />
             </div>
           </header>
           <div class="prompt-well">
-            <ClipReferencePrompt ref="referencePrompt" v-model="prompt" :references="references" :uploading="uploading" :placeholder="gifEnabled ? tr('描述 GIF 的画面、运动与循环方式，输入 @ 引用已上传的素材…') : undefined" @remove="index => references = references.filter((_item,i) => i !== index)" @upload="uploadInput?.click()" @submit="create" />
-            <div class="prompt-tools">
-              <div class="inspiration-list"><span>{{ gifEnabled ? tr('试试这些动效') : tr('试试这些灵感') }}</span><button v-for="item in inspirations" :key="item.title" type="button" @click="applyInspiration(item)">{{ item.title }}<ArrowUpRight :size="12" aria-hidden="true" /></button></div>
-              <input ref="uploadInput" type="file" multiple :accept="taskType === 'video' ? 'image/*,video/*' : 'image/*'" hidden @change="upload">
-              <AppButton class="upload-reference" size="sm" :loading="uploading" :disabled="!model || loading" :aria-label="tr('上传参考素材')" @click="uploadInput?.click()"><Paperclip :size="15" />{{ tr('添加参考') }}</AppButton>
-            </div>
+            <ClipReferencePrompt
+              ref="referencePrompt"
+              v-model="prompt"
+              :references="references"
+              :placeholder="gifEnabled ? tr('描述 GIF 的画面、运动与循环方式，输入 @ 引用已上传的素材…') : undefined"
+              @remove="removeReference"
+              @submit="create"
+            >
+              <template #inspirations>
+                <div class="inspiration-list">
+                  <span>{{ gifEnabled ? tr('试试这些动效') : tr('试试这些灵感') }}</span>
+                  <button v-for="item in inspirations" :key="item.title" type="button" @click="applyInspiration(item)">{{ item.title }}<ArrowUpRight :size="12" aria-hidden="true" /></button>
+                </div>
+              </template>
+              <template #upload>
+                <AppButton class="upload-reference" size="sm" :loading="uploading" :disabled="!model || loading" :aria-label="tr('上传参考素材')" @click="uploadInput?.click()"><Paperclip :size="15" aria-hidden="true" />{{ tr('添加参考') }}</AppButton>
+              </template>
+            </ClipReferencePrompt>
+            <input ref="uploadInput" type="file" multiple :accept="uploadAccept" hidden @change="upload">
           </div>
           <div class="composer-controls">
             <div class="composer-settings">
@@ -375,8 +410,10 @@ async function create() {
 .composer-models { display: flex; align-items: center; gap: 12px; min-width: 0; }.models-label { color: var(--app-text-muted); font-size: 12px; }.composer-models :deep(.app-select) { max-width: 300px; }
 .composer-frame-interval { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 5px 7px; border-radius: 7px; background: var(--app-surface-muted); color: var(--app-text-secondary); font-size: 11px; }.composer-frame-interval input { flex: 1; width: 60px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--app-text); font: inherit; }.composer-frame-interval input[aria-invalid='true'] { color: var(--app-danger, var(--creation-danger)); }
 .prompt-well { border: 0; background: transparent; overflow: visible; }.prompt-well:focus-within { box-shadow: none; }
-.prompt-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 4px 0; border: 0; }.inspiration-list { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }.inspiration-list > span { color: var(--app-text-muted); font-size: 11px; margin-right: 4px; }.inspiration-list button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px; min-height: 30px; border: 0; border-radius: 6px; color: var(--app-text-secondary); background: transparent; font-size: 11px; cursor: pointer; }.inspiration-list button:hover { border-color: var(--home-accent); color: var(--home-accent); }
+.inspiration-list { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }.inspiration-list > span { color: var(--app-text-muted); font-size: 11px; margin-right: 4px; }.inspiration-list button { display: inline-flex; align-items: center; gap: 4px; padding: 5px 9px; min-height: 30px; border: 0; border-radius: 6px; color: var(--app-text-secondary); background: transparent; font-size: 11px; cursor: pointer; }.inspiration-list button:hover { border-color: var(--home-accent); color: var(--home-accent); }
 .upload-reference { flex-shrink: 0; color: var(--app-text-secondary); }
+.upload-reference:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+@media (pointer: coarse) { .upload-reference { min-block-size: 44px; } }
 .composer-controls { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 10px; }.composer-settings, .composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }.composer-settings > div { display: flex; align-items: center; gap: 7px; }.composer-settings > div > span { font-size: 11px; color: var(--app-text-muted); }
 .generate-action-btn { display: inline-grid; flex: none; grid-template-columns: 17px max-content minmax(0,1fr); align-items: center; gap: 5px; width: 224px; max-width: 100%; height: 42px; padding: 0 12px; border: 0; border-radius: 9999px; background: #5c5bd6; color: #ffffff; font-family: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color .16s ease,box-shadow .16s ease; box-shadow: 0 4px 14px rgba(92, 91, 214, 0.28); user-select: none; white-space: nowrap; }
 .generate-action-btn:hover:not(:disabled) { background: #6d6ce6; box-shadow: 0 6px 20px rgba(92, 91, 214, 0.38); }
@@ -404,8 +441,8 @@ async function create() {
 .entry-state { min-height: 70dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }.entry-mark { width: 60px; height: 60px; display: grid; place-items: center; background: var(--app-surface); border: 0; border-radius: 18px; }.entry-state h1 { font-size: 24px; font-weight: 500; }.entry-state p { max-width: 600px; color: var(--app-text-secondary); line-height: 1.8; margin-bottom: 26px; }
 .studio-entry-enter-active, .studio-entry-leave-active { transition: opacity 220ms ease, transform 280ms cubic-bezier(.2,.8,.2,1); }.studio-entry-enter-from { opacity: 0; transform: translateY(20px); }.studio-entry-leave-to { opacity: 0; transform: translateY(-14px); }button:focus-visible, a:focus-visible { outline: 2px solid var(--home-accent); outline-offset: 4px; }
 @media(max-width:1200px) { .home-shortcuts { gap: 12px; }.home-shortcuts a { padding: 18px 14px; gap: 10px; }.shortcut-arrow { display: none; }.home-shortcuts p { font-size: 10px; }.composer-settings, .composer-actions { gap: 9px; }.composer-settings > div > span { display: none; } }
-@media(max-width:900px) { .clip-home { padding: 24px 20px 40px; }.home-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); }.home-shortcuts p { font-size: 12px; }.prompt-tools { flex-wrap: wrap; }.inspiration-list > span { display: none; }.recent-list { grid-template-columns: repeat(2,minmax(0,1fr)); } }
-@media(max-width:600px) { .clip-home { padding: 24px 14px 40px; }.home-heading { margin-bottom: 24px; }.home-heading h1 { font-size: 29px; }.home-heading p { max-width: 260px; margin: auto; font-size: 12px; }.home-composer { padding: 14px; border-radius: 16px; }.composer-top { flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }.composer-tabs { flex: 1; }.composer-tabs button { flex: 1; min-height: 34px; padding: 0 10px; }.composer-models { width: 100%; justify-content: space-between; }.composer-models :deep(.app-select) { max-width: 220px; }.prompt-tools { margin: 0 12px; }.inspiration-list { display: grid; width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }.inspiration-list button { justify-content: space-between; min-height: 40px; }.composer-controls { gap: 14px; margin-top: 14px; }.composer-settings { width: 100%; justify-content: space-between; }.composer-settings > div { flex: 1; min-width: 0; }.composer-settings :deep(.app-select) { min-width: 0; width: 100%; }.composer-settings :deep(.app-select__trigger) { min-width: 0; }.composer-actions { width: 100%; justify-content: space-between; }.composer-send { padding: 0 14px; }.home-composer :deep(.app-select__trigger) { min-height: 40px; }.composer-hint { text-align: left; font-size: 10px; }.home-shortcuts { gap: 9px; margin: 8px 0 26px; }.home-shortcuts a { flex-wrap: wrap; padding: 12px; gap: 8px; }.shortcut-icon { width: 35px; height: 36px; border-radius: 9px; }.home-shortcuts strong { font-size: 13px; }.home-shortcuts p { font-size: 10px; }.recent-list { grid-template-columns: 1fr; } }
+@media(max-width:900px) { .clip-home { padding: 24px 20px 40px; }.home-shortcuts { grid-template-columns: repeat(2,minmax(0,1fr)); }.home-shortcuts p { font-size: 12px; }.inspiration-list > span { display: none; }.recent-list { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:600px) { .clip-home { padding: 24px 14px 40px; }.home-heading { margin-bottom: 24px; }.home-heading h1 { font-size: 29px; }.home-heading p { max-width: 260px; margin: auto; font-size: 12px; }.home-composer { padding: 14px; border-radius: 16px; }.composer-top { flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }.composer-tabs { flex: 1; }.composer-tabs button { flex: 1; min-height: 34px; padding: 0 10px; }.composer-models { width: 100%; justify-content: space-between; }.composer-models :deep(.app-select) { max-width: 220px; }.inspiration-list { display: grid; width: 100%; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 6px; }.inspiration-list button { justify-content: space-between; min-height: 40px; }.composer-controls { gap: 14px; margin-top: 14px; }.composer-settings { width: 100%; justify-content: space-between; }.composer-settings > div { flex: 1; min-width: 0; }.composer-settings :deep(.app-select) { min-width: 0; width: 100%; }.composer-settings :deep(.app-select__trigger) { min-width: 0; }.composer-actions { width: 100%; justify-content: space-between; }.composer-send { padding: 0 14px; }.home-composer :deep(.app-select__trigger) { min-height: 40px; }.composer-hint { text-align: left; font-size: 10px; }.home-shortcuts { gap: 9px; margin: 8px 0 26px; }.home-shortcuts a { flex-wrap: wrap; padding: 12px; gap: 8px; }.shortcut-icon { width: 35px; height: 36px; border-radius: 9px; }.home-shortcuts strong { font-size: 13px; }.home-shortcuts p { font-size: 10px; }.recent-list { grid-template-columns: 1fr; } }
 @media(prefers-reduced-motion:reduce) {  .studio-entry-enter-active, .studio-entry-leave-active, .home-shortcuts a, .composer-tabs::before, .composer-tabs button { transition: none; }.home-shortcuts a:hover { transform: none; } }
 
 /* No persistent outlines: separation comes from spacing, quiet fills and artwork. */

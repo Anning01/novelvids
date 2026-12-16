@@ -5,6 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { api, ApiRequestError } from '@/api'
 import ShortDramaStoryboardPage from './ShortDramaStoryboardPage.vue'
 import ScenePromptEditor from '@/components/ScenePromptEditor.vue'
+import ImageLightbox from '@/components/ImageLightbox.vue'
+import * as downloads from '@/shared/downloadFile'
 import { injectLastFrameContinuityInstruction } from '@/shared/lastFrameContinuity'
 import type { Scene, VideoGenerationModel } from '@/types'
 import SceneVideoParameterPicker from '@/components/SceneVideoParameterPicker.vue'
@@ -69,6 +71,28 @@ async function render() {
   wrappers.push(wrapper); await flushPromises()
   return { wrapper, router }
 }
+
+it.each(['light', 'dark'])('previews the generated blocking map from the general prompt in %s', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const url = '/api/scene/109/blocking-map.svg'
+  const shot = { ...scene, prompt_params: { blocking_map: {} },
+    blocking_reference: { type: 'image' as const, url, mention_url: 'novelvids:blocking-map',
+      name: '空间定位图', rules: { general: { line: '{image} 是本镜的俯视定位图。', headings: [] } } } }
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({ data: { chapter, scenes: [shot], assets: [], videos: {} } } as never)
+  const fetchMap = vi.spyOn(downloads, 'fetchFileBlob').mockResolvedValue(new Blob(['<svg/>'], { type: 'image/svg+xml' }))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:map')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const { wrapper } = await render()
+  const editor = wrapper.getComponent(ScenePromptEditor)
+  const mention = editor.get('[data-mention-kind="image"]')
+  expect(mention.text()).toBe('空间定位图')
+  expect(mention.attributes('role')).toBe('button')
+  expect(mention.get('img').attributes('src')).toBe('blob:map')
+  expect(fetchMap).toHaveBeenCalledExactlyOnceWith(url, expect.any(Object))
+  await mention.trigger('click')
+  expect(editor.getComponent(ImageLightbox).props()).toMatchObject({ open: true, src: 'blob:map', alt: '空间定位图' })
+  expect(editor.emitted('update:modelValue')).toBeUndefined()
+})
 
 it.each([false, true])('hands every selected scene to one persistent batch (continuity=%s)', async continuity => {
   vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)
@@ -556,4 +580,207 @@ it.each(['light', 'dark'])('pauses rejected platform queries and retrieves the o
   expect(wrapper.get('[data-testid="preview"]').attributes('src')).toBe(completed.url)
   expect(vi.mocked(api.queryVideo).mock.calls.every(([id]) => id === pending.id)).toBe(true)
   expect(api.generateVideo).not.toHaveBeenCalled()
+})
+
+it.each(['light', 'dark'] as const)('updates total video duration when segment durations change in 1.5, 1.0, or optimized prompts and strips legacy 1.0 trailing total duration (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const seedance = {
+    ...model,
+    capabilities: { ...model.capabilities, duration_min: 4, duration_max: 30 },
+  }
+  const scene15 = {
+    ...scene,
+    id: 201,
+    sequence: 1,
+    duration: 26,
+    prompt: [
+      '镜号：1 | 场次：夜晚 | 内殿 | @{镜头时长:22.5s} | 中景 | 平视 | 固定 | 前段动作 | 备注：无',
+      '镜号：2 | 场次：夜晚 | 内殿 | @{镜头时长:3.5s} | 近景 | 平视 | 固定 | 推门离开 | 备注：无',
+    ].join('\n'),
+    metadata: { video_model_config_id: seedance.config_id, video_prompt_model: seedance.model_type },
+  }
+  const scene10Legacy = {
+    ...scene,
+    id: 202,
+    sequence: 2,
+    duration: 6,
+    prompt: [
+      '【镜头描述】',
+      '【镜头1 · @{镜头时长:2s} · 近景 · 开盒】',
+      '时间范围：0s-2s',
+      '【镜头2 · @{镜头时长:4s} · 中景 · 转身】',
+      '时间范围：2s-6s',
+      '',
+      '总时长：@{镜头时长:6s}',
+    ].join('\n'),
+    metadata: { video_model_config_id: seedance.config_id },
+  }
+
+  vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [seedance] } as never)
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({
+    data: { chapter, scenes: [scene15, scene10Legacy], assets: [], videos: {} },
+  } as never)
+  vi.mocked(api.updateScene).mockImplementation(async (id, update) => ({
+    data: JSON.parse(JSON.stringify({ ...(id === 201 ? scene15 : scene10Legacy), ...update })),
+  }) as never)
+
+  const { wrapper } = await render()
+  const editors = wrapper.findAllComponents(ScenePromptEditor)
+  expect(editors).toHaveLength(2)
+
+  // Legacy 1.0 trailing 总时长 line is stripped immediately on load
+  expect(editors[1]!.props('modelValue')).not.toContain('总时长：')
+
+  // Editing 1.5 segment 3.5s -> 5.5s (even when video_prompt_model is set) updates total 26s -> 28s
+  editors[0]!.vm.$emit('update:modelValue', [
+    '镜号：1 | 场次：夜晚 | 内殿 | @{镜头时长:22.5s} | 中景 | 平视 | 固定 | 前段动作 | 备注：无',
+    '镜号：2 | 场次：夜晚 | 内殿 | @{镜头时长:5.5s} | 近景 | 平视 | 固定 | 推门离开 | 备注：无',
+  ].join('\n'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('28秒')
+
+  // Editing 1.0 segment 2s -> 5s updates total 6s -> 9s and syncs 时间范围
+  editors[1]!.vm.$emit('update:modelValue', [
+    '【镜头描述】',
+    '【镜头1 · @{镜头时长:5s} · 近景 · 开盒】',
+    '时间范围：0s-2s',
+    '【镜头2 · @{镜头时长:4s} · 中景 · 转身】',
+    '时间范围：2s-6s',
+  ].join('\n'))
+  await flushPromises()
+  expect(wrapper.text()).toContain('9秒')
+  expect(editors[1]!.props('modelValue')).toContain('时间范围：0s-5s')
+  expect(editors[1]!.props('modelValue')).toContain('时间范围：5s-9s')
+})
+
+it('bidirectionally moves the previous shot tail frame between reference bar and keyframes firstFrameUrl across repeated toggles', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)
+  const tailReference = {
+    type: 'image' as const,
+    url: '/media/videos/last-frames/last-frame-37.png',
+    name: '分镜1生成尾帧.png',
+    source: 'previous_scene_last_frame',
+    source_scene_id: 109,
+    source_video_id: 37,
+  }
+  const userPropReference = {
+    type: 'image' as const,
+    url: '/media/prop-sword.png',
+    name: '佩剑参考.png',
+  }
+  const continuityPrefix = '【首帧衔接】\n首帧参考：@{参考图片:%2Fmedia%2Fvideos%2Flast-frames%2Flast-frame-37.png}'
+  const shot1Video = {
+    ...completed,
+    metadata: {
+      last_frame_url: '/media/videos/last-frames/last-frame-37.png',
+      last_frame_source: 'ffmpeg',
+      last_frame_injected_scene_id: 110,
+      last_frame_reference: tailReference,
+      last_frame_prompt_instruction: continuityPrefix,
+    },
+  }
+  const shot2: Scene = {
+    ...scene,
+    id: 110,
+    sequence: 2,
+    prompt: `${continuityPrefix}\n\n人物拔剑转身`,
+    metadata: {
+      video_generation_mode: 'reference',
+      video_reference_media: [tailReference, userPropReference],
+      previous_scene_last_frame_reference: tailReference,
+      previous_scene_last_frame_prompt_instruction: continuityPrefix,
+    },
+  }
+  let storedShot2 = structuredClone(shot2)
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({
+    data: { chapter, scenes: [structuredClone(scene), storedShot2], assets: [], videos: { 109: [shot1Video], 110: [] } },
+  } as never)
+  vi.mocked(api.updateScene).mockImplementation(async (_id, update) => {
+    storedShot2 = JSON.parse(JSON.stringify({ ...storedShot2, ...update }))
+    return { data: storedShot2 } as never
+  })
+
+  const { wrapper } = await render()
+  const shot2El = () => wrapper.get('#scene-110')
+  const clickMode = async (label: string) => {
+    const btn = shot2El().findAll('.shot-editor-heading nav button').find(item => item.text().includes(label))!
+    await btn.trigger('click')
+    await flushPromises()
+  }
+
+  // Initially in 全能参考: tail frame is in top reference bar, prompt has 【首帧衔接】
+  expect(shot2El().find('.keyframe-inputs').exists()).toBe(false)
+  expect(shot2El().find('img[src="/media/videos/last-frames/last-frame-37.png"]').exists()).toBe(true)
+  expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toContain('【首帧衔接】')
+
+  // 1) Switch 全能参考 -> 首尾帧: tail frame jumps into 首帧, leaves top reference bar, strips 【首帧衔接】
+  await clickMode('首尾帧生视频')
+  expect(shot2El().find('.keyframe-inputs img[src="/media/videos/last-frames/last-frame-37.png"]').exists()).toBe(true)
+  expect(shot2El().find('.keyframe-inputs').text()).toContain('首帧 · 上镜尾帧')
+  expect(storedShot2.metadata?.video_generation_mode).toBe('keyframes')
+  expect(storedShot2.metadata?.first_frame_url).toBe('/media/videos/last-frames/last-frame-37.png')
+  expect(storedShot2.metadata?.first_frame_source).toBe('previous_scene_last_frame')
+  expect(storedShot2.metadata?.video_reference_media).toEqual([userPropReference])
+  expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toBe('人物拔剑转身')
+
+  // 2) Switch 首尾帧 -> 全能参考: tail frame returns to top reference bar, clears 首帧, restores 【首帧衔接】
+  await clickMode('全能参考生视频')
+  expect(shot2El().find('.keyframe-inputs').exists()).toBe(false)
+  expect(shot2El().find('img[src="/media/videos/last-frames/last-frame-37.png"]').exists()).toBe(true)
+  expect(storedShot2.metadata?.video_generation_mode).toBe('reference')
+  expect(storedShot2.metadata?.first_frame_url).toBeUndefined()
+  expect((storedShot2.metadata?.video_reference_media as Array<{ url: string }>).map(item => item.url)).toEqual([
+    '/media/videos/last-frames/last-frame-37.png',
+    '/media/prop-sword.png',
+  ])
+  expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toBe(`${continuityPrefix}\n\n人物拔剑转身`)
+
+  // 3) Switch 全能参考 -> 首尾帧 a second time: still seamless without duplicates
+  await clickMode('首尾帧生视频')
+  expect(storedShot2.metadata?.first_frame_url).toBe('/media/videos/last-frames/last-frame-37.png')
+  expect(storedShot2.metadata?.video_reference_media).toEqual([userPropReference])
+  expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toBe('人物拔剑转身')
+})
+
+it('injects an extracted tail frame directly into next shot firstFrameUrl when next shot is already in keyframes mode', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)
+  const nextKeyframesScene: Scene = {
+    ...scene,
+    id: 110,
+    sequence: 2,
+    prompt: '下一镜已经在首尾帧模式',
+    metadata: { video_generation_mode: 'keyframes', last_frame_url: '/media/end-2.png' },
+  }
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({
+    data: { chapter, scenes: [structuredClone(scene), nextKeyframesScene], assets: [], videos: { 109: [completed], 110: [] } },
+  } as never)
+  vi.mocked(api.extractVideoLastFrame).mockResolvedValue({
+    data: {
+      ...completed,
+      metadata: {
+        last_frame_url: '/media/tail-direct.png',
+        last_frame_source: 'ffmpeg',
+        last_frame_injected_scene_id: 110,
+        last_frame_reference: {
+          type: 'image',
+          url: '/media/tail-direct.png',
+          name: '分镜1生成尾帧.png',
+          source: 'previous_scene_last_frame',
+          source_scene_id: 109,
+          source_video_id: 37,
+        },
+        last_frame_prompt_instruction: '【首帧衔接】\n首帧参考：@{参考图片:%2Fmedia%2Ftail-direct.png}',
+      },
+    },
+  } as never)
+
+  const { wrapper } = await render()
+  const extractBtn = wrapper.findAll('button').find(button => button.text().includes('提取尾帧'))!
+  await extractBtn.trigger('click')
+  await flushPromises()
+
+  const shot2El = wrapper.get('#scene-110')
+  expect(shot2El.find('.keyframe-inputs img[src="/media/tail-direct.png"]').exists()).toBe(true)
+  expect(shot2El.find('.keyframe-inputs').text()).toContain('首帧 · 上镜尾帧')
+  expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toBe('下一镜已经在首尾帧模式')
 })

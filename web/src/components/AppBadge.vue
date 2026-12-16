@@ -1,5 +1,5 @@
 <script setup lang="ts">
-export type AppBadgeTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+export type AppBadgeTone = 'neutral' | 'muted' | 'accent' | 'info' | 'success' | 'warning' | 'danger'
 export type AppBadgeSize = 'sm' | 'md'
 
 withDefaults(defineProps<{
@@ -30,11 +30,33 @@ withDefaults(defineProps<{
   line-height: 1;
   white-space: nowrap;
 }
-.app-badge--sm { min-height: 20px; padding: 0 7px; font-size: 9px; }
-.app-badge--md { min-height: 24px; padding: 0 9px; font-size: 10px; }
-.app-badge--neutral { border-color: #e2e4ea; color: #717789; background: #f3f4f7; }
-.app-badge--accent { border-color: #dedfff; color: #5c5ee8; background: #f0f0ff; }
-.app-badge--success { border-color: #d8eee4; color: #278363; background: #eaf7f1; }
-.app-badge--warning { border-color: #f2e2d1; color: #b7733d; background: #fff3e9; }
-.app-badge--danger { border-color: #f1d9dd; color: #bb5b68; background: #fff0f2; }
+.app-badge--sm { min-height: 20px; padding: 0 7px; font-size: 10px; }
+.app-badge--md { min-height: 24px; padding: 0 9px; font-size: 11px; }
+.app-badge--neutral,
+.app-badge--muted {
+  border-color: var(--app-border);
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
+}
+.app-badge--accent,
+.app-badge--info {
+  border-color: color-mix(in srgb, var(--app-accent) 26%, var(--app-border));
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+.app-badge--success {
+  border-color: color-mix(in srgb, var(--creation-success) 28%, var(--app-border));
+  color: var(--creation-success);
+  background: color-mix(in srgb, var(--creation-success) 12%, var(--app-surface));
+}
+.app-badge--warning {
+  border-color: color-mix(in srgb, var(--creation-warning) 28%, var(--app-border));
+  color: var(--creation-warning);
+  background: color-mix(in srgb, var(--creation-warning) 12%, var(--app-surface));
+}
+.app-badge--danger {
+  border-color: color-mix(in srgb, var(--creation-danger) 28%, var(--app-border));
+  color: var(--creation-danger);
+  background: color-mix(in srgb, var(--creation-danger) 12%, var(--app-surface));
+}
 </style>

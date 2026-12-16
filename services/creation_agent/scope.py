@@ -15,6 +15,7 @@ class CreationWriteScope:
         self.novel_id = novel_id
         self.request = request.model_copy(deep=True)
         self.selected = frozenset((t.kind, t.id) for t in request.targets)
+        self.focused = frozenset((t.kind, t.id) for t in getattr(request, 'focus_targets', ()))
 
     def writable(self):
         if self.request.write_scope == 'read_only':
@@ -50,15 +51,20 @@ class CreationWriteScope:
             if target.chapter_id != chapter.id:
                 raise ValueError(localized_message('目标分镜不在本轮章节范围内'))
         elif isinstance(target, Asset):
+            is_focused = ('asset', target.id) in self.focused
             belongs = chapter.number in (target.source_chapters or []) or await Scene.filter(
                 chapter_id=chapter.id, assets__id=target.id).exists()
-            if not belongs:
+            if not belongs and not (is_focused and (target.is_global or not target.source_chapters)):
                 raise ValueError(localized_message('目标设定不在本轮章节范围内'))
-            other_uses = await Scene.filter(assets__id=target.id).exclude(chapter_id=chapter.id).exists()
-            if target.is_global or other_uses or set(target.source_chapters or []) - {chapter.number}:
-                raise ValueError(localized_message('这是跨章共享设定；本章外观变化请创建或编辑本章形态。修改基础设定请明确指定该设定。'))
+            if not is_focused:
+                other_uses = await Scene.filter(assets__id=target.id).exclude(chapter_id=chapter.id).exists()
+                if target.is_global or other_uses or set(target.source_chapters or []) - {chapter.number}:
+                    raise ValueError(localized_message('这是跨章共享设定；本章外观变化请创建或编辑本章形态。修改基础设定请明确指定该设定。'))
         elif isinstance(target, AssetVariant):
-            if chapter.number not in (target.chapter_numbers or []) or set(target.chapter_numbers or []) - {chapter.number}:
+            if ('variant', target.id) in self.focused:
+                if target.chapter_numbers and chapter.number not in target.chapter_numbers:
+                    raise ValueError(localized_message('该形态适用范围超出本章；请指定该形态或使用本章形态'))
+            elif chapter.number not in (target.chapter_numbers or []) or set(target.chapter_numbers or []) - {chapter.number}:
                 raise ValueError(localized_message('该形态适用范围超出本章；请指定该形态或使用本章形态'))
 
     async def creation(self, *, kind: str, chapter_ids: list[int], parent_id: int | None = None, anchor_id: int | None = None):

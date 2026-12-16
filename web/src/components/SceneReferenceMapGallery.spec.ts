@@ -27,13 +27,14 @@ it.each(['light', 'dark'])('shows only the sheet, map, upload and library select
   expect(list.findAll('img').map(img => img.attributes('src'))).toEqual([
     '/media/sheet.png', '/media/upload.png', '/media/library.png', '/media/work-packages/plan.svg',
   ])
-  await list.get('[data-reference-kind="blocking"] button').trigger('click')
+  const mapButton = 'button[aria-label="放大查看 空间定位图"]'
+  await list.get(mapButton).trigger('click')
   expect(wrapper.getComponent(ImageLightbox).props('src')).toBe('/media/work-packages/plan.svg')
   expect(wrapper.get('[role=status]').text()).toContain('图片 4/')
   await list.get('button[aria-label="移除 线稿故事版"]').trigger('click')
   expect(wrapper.emitted('remove')).toEqual([[0]])
   await wrapper.setProps({scene})
-  expect(wrapper.find('[data-reference-kind="blocking"]').exists()).toBe(false)
+  expect(wrapper.find(mapButton).exists()).toBe(false)
   wrapper.unmount()
   delete document.documentElement.dataset.appTheme
 })

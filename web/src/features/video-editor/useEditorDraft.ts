@@ -125,7 +125,12 @@ export function useEditorDraft(identity: () => string) {
     inFlight = pending
     return pending
   }
-  function addMedia(item: EditorMedia) { media.value = [...media.value.filter(old => old.key !== item.key), item] }
+  function addMedia(item: EditorMedia) {
+    const index = media.value.findIndex(old => old.key === item.key)
+    media.value = index >= 0
+      ? media.value.map((old, i) => i === index ? item : old)
+      : [...media.value, item]
+  }
   function recoverLocal() { if (recovery.value) { commit(recovery.value); recovery.value = null } }
   function ignoreRecovery() { recovery.value = null; try { sessionStorage.removeItem(storageKey()) } catch { /* Optional recovery storage. */ } }
   function unload(event: BeforeUnloadEvent) { if (dirty.value) { backup(); event.preventDefault(); event.returnValue = '' } }

@@ -3,10 +3,12 @@ import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { API_BASE, request } from '@/api'
 import { locale, tr } from '@/i18n'
 import { useAuthStore } from '@/features/auth/authStore'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import { appConfirm } from '@/shared/confirmDialog'
+import { isNewerReleaseVersion } from '@/shared/releaseVersion'
 
 interface Latest { online: boolean; version: string; required: string[]; summary: string; summary_en: string }
-interface Status { installed: string; latest: Latest | null; updater: {phase: string; version?: string} | null }
+interface Status { installed: string; latest: Latest | null; updater: {phase: string; version?: string} | null; has_update?: boolean }
 const auth = useAuthStore()
 const status = ref<Status>()
 const stale = ref(false)
@@ -17,13 +19,13 @@ const pending = computed(() => ['preparing','draining','installing','rolling_bac
 const latest = computed(() => status.value?.latest)
 const newer = computed(() => {
   if (!latest.value || !status.value) return false
-  const current = status.value.installed.split('.').map(Number)
-  const deltas = latest.value.version.split('.').map((v,i) => Number(v) - current[i]!)
-  return (deltas.find(delta => delta !== 0) ?? 0) > 0
+  if (status.value.has_update === false) return false
+  return isNewerReleaseVersion(latest.value.version, status.value.installed)
 })
 const required = computed(() => Boolean(latest.value?.required.length))
 const failure = computed(() => ['rolled_back','failed','recovery_needed'].includes(status.value?.updater?.phase ?? ''))
-const visible = computed(() => pending.value || stale.value || newer.value)
+const bannerEnabled = computed(() => siteSettings.data?.release_banner_enabled !== false)
+const visible = computed(() => pending.value || stale.value || (newer.value && (required.value || bannerEnabled.value)))
 const collapsible = computed(() => newer.value && !pending.value && !stale.value && !required.value)
 const collapsed = computed(() => collapsible.value && dismissed.value === latest.value?.version)
 let timer: ReturnType<typeof setTimeout>

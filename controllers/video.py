@@ -48,6 +48,7 @@ from services.video.poster import video_poster_reference, video_poster_service
 from prompts.video import (
     inject_last_frame_continuity_prompt,
     render_last_frame_continuity_instruction,
+    strip_last_frame_continuity_prompt,
 )
 from services.video.voice_references import resolve_voice_references
 from prompts.styles import video_project_style_suffix
@@ -294,16 +295,34 @@ async def _inject_last_frame_reference(video: Video, last_frame_url: str) -> dic
     mention = reference_mention_syntax("image", last_frame_url)
     language = (target_scene.prompt_params or {}).get("prompt_language", (video.metadata or {}).get("prompt_language", "zh"))
     prompt_instruction = render_last_frame_continuity_instruction(mention, language)
-    target_scene.prompt = inject_last_frame_continuity_prompt(
-        target_scene.prompt or "",
-        mention,
-        language,
+
+    workbench_meta = target_metadata.get("workbench")
+    is_keyframes_mode = target_metadata.get("video_generation_mode") == "keyframes" or (
+        isinstance(workbench_meta, dict) and workbench_meta.get("useLastFrame") is True
     )
-    target_scene.metadata = {
+    next_metadata: dict = {
         **target_metadata,
-        "video_reference_media": [reference, *media],
+        "previous_scene_last_frame_reference": reference,
         "previous_scene_last_frame_prompt_instruction": prompt_instruction,
     }
+    if is_keyframes_mode:
+        target_scene.prompt = strip_last_frame_continuity_prompt(target_scene.prompt or "")
+        next_metadata["video_reference_media"] = media
+        existing_first = str(target_metadata.get("first_frame_url") or "").strip()
+        if not existing_first or target_metadata.get("first_frame_source") == "previous_scene_last_frame":
+            next_metadata["first_frame_url"] = last_frame_url
+            next_metadata["first_frame_source"] = "previous_scene_last_frame"
+            if isinstance(workbench_meta, dict):
+                next_metadata["workbench"] = {**workbench_meta, "firstFrameUrl": last_frame_url}
+    else:
+        target_scene.prompt = inject_last_frame_continuity_prompt(
+            target_scene.prompt or "",
+            mention,
+            language,
+        )
+        next_metadata["video_reference_media"] = [reference, *media]
+
+    target_scene.metadata = next_metadata
     await target_scene.save(update_fields=["prompt", "metadata", "updated_at"])
     return {
         "scene_id": target_scene.id,
@@ -550,7 +569,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             if not duration_value:
                 raise HTTPException(400, detail=localized_message('无法校验参考视频时长，请重新上传该视频'))
             reference_video_duration += float(duration_value)
-            reference_video_names.append(reference.name or f"参考视频 {reference_index}")
+            raw_video_name = str(reference.mention_name or reference.name or f"参考视频 {reference_index}")
+            reference_video_names.append(raw_video_name.replace("【", "(").replace("】", ")"))
             if reference.url.startswith("/media/"):
                 if cat_media or capabilities.supports_temporary_file_upload:
                     reference_videos.append(reference.url)
@@ -590,8 +610,20 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 ),
             )
         image_indices = {mention: ordered_images.index(url) + 1 for mention, url in image_mentions.items()}
-        provider_prompt = _compose_video_prompt(prompt, referenced_media, novel.style_key if novel else None,
-            novel.custom_style_prompt if novel else None, language=prompt_language, image_indices=image_indices, image_format=image_format)
+        effective_custom_style = novel.custom_style_prompt if novel else None
+        effective_style_key = novel.style_key if novel else None
+        if novel and not effective_custom_style:
+            from services.visual_styles import parse_custom_style_id, visual_style_service
+            if parse_custom_style_id(effective_style_key) is not None:
+                effective_custom_style = await visual_style_service.resolve_project_prompt(
+                    novel,
+                    kind="video",
+                    language=prompt_language,
+                    with_label=True,
+                )
+                effective_style_key = None
+        provider_prompt = _compose_video_prompt(prompt, referenced_media, effective_style_key,
+            effective_custom_style, language=prompt_language, image_indices=image_indices, image_format=image_format)
         if current_execution.get() or prompt_model:
             from prompts.video import normalize_last_frame_continuity_prompt
             provider_prompt = render_reference_mentions(normalize_last_frame_continuity_prompt(prompt, prompt_language), referenced_media, image_indices=image_indices, image_format=image_format)
@@ -621,6 +653,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             provider_prompt += "\n\n" + voice_instruction
         video_metadata = {
             "prompt_language": prompt_language,
+            "source_prompt": (general or prompt).strip(),
+            "generation_prompt": prompt.strip(),
             "generation_mode": req.generation_mode,
             "first_frame_url": req.first_frame_url,
             "last_frame_url": req.last_frame_url,
@@ -936,7 +970,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     persisted_last_frame_url = await _download_last_frame(
                         provider_last_frame_url,
                         video.id,
-                        **({"keep_local":True} if config.api_protocol=="novelvids" else {}),
+                        **({"keep_local": True} if is_cat_media_model(config) else {}),
                     )
                     last_frame_source = "provider"
             except Exception as error:
@@ -955,7 +989,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                         video_source,
                         video.id,
                         team_id=metadata.get("team_id"),
-                        **({"keep_local":True} if config.api_protocol=="novelvids" else {}),
+                        **({"keep_local": True} if is_cat_media_model(config) else {}),
                     )
                     last_frame_source = "ffmpeg"
                 except Exception as error:

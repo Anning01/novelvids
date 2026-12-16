@@ -1,6 +1,10 @@
+import re
+
 from services.image_generation import generate_images
 from services.image_generation.gateway import ImageGenerationError
 from prompts.image_references import render_image_reference_mentions, render_identity_references
+
+_EXPLICIT_REFERENCE_MENTION_RE = re.compile(r"@\{?(?:参考图\s*|图片\s*)\d+\}?(?![0-9])")
 
 
 def build_sora_compatible_prompt(data: dict, prompt_language: str = "en") -> str:
@@ -27,16 +31,26 @@ async def generate_for_sora_consistency(
     style_prompt="",
     frame_count=9,
     frame_duration_ms=200,
+    group_id=None,
+    config_id=None,
 ):
     """Execute a reference-image generation task with optional image references."""
     final_prompt = build_sora_compatible_prompt(
         {**data, "aspect_ratio": aspect_ratio},
         prompt_language,
     )
+    had_explicit_mentions = bool(_EXPLICIT_REFERENCE_MENTION_RE.search(final_prompt))
     final_prompt = render_image_reference_mentions(final_prompt, len(reference_images or []), prompt_language)
-    identity = render_identity_references(data.get('image_reference_bindings', []), prompt_language)
-    if identity:
-        final_prompt = f'{final_prompt}\n\n{identity}'
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    if not had_explicit_mentions and not metadata.get("identity_reference_omitted"):
+        identity = render_identity_references(
+            data.get('image_reference_bindings', []),
+            prompt_language,
+            asset_type=str(data.get("type") or "person"),
+            change_reason=metadata.get("change_reason"),
+        )
+        if identity:
+            final_prompt = f'{identity}\n\n{final_prompt}'.strip()
     if style_prompt:
         final_prompt = f"{final_prompt}\n\n{style_prompt}".strip()
     if output_format == "gif":
@@ -69,6 +83,8 @@ async def generate_for_sora_consistency(
                 output_format=output_format,
                 quality=quality,
                 extra_body=extra_body,
+                group_id=group_id,
+                config_id=config_id,
                 **({'timeout': None} if execution else {}),
             ))
         except ImageGenerationError as error:

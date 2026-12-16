@@ -278,3 +278,72 @@ async def test_failed_enhancement_persists_original_reason_for_the_workbench(mon
     await export.refresh_from_db()
     assert reason in task.error_message and "cat-diagnostic" in task.error_message
     assert export.provider_result["error_message"] == task.error_message and not export.submission_slot
+
+
+@pytest.mark.asyncio
+async def test_catapi_enhancement_poll_accepts_queued_in_progress_succeeded_and_result_url(monkeypatch):
+    task, export, config = await platform_export()
+    export.provider_task_id = "cat-task-1"
+    export.submission_slot = True
+    await export.save()
+
+    polls = iter([
+        {"success": True, "task_id": "cat-task-1", "status": "queued", "error": None},
+        {"success": True, "task_id": "cat-task-1", "status": "in_progress", "error": None},
+        {
+            "success": True,
+            "task_id": "cat-task-1",
+            "status": "succeeded",
+            "result": {"url": "https://media.example/cat-out.mp4", "duration": 5, "fps": 24, "resolution": "1080p"},
+            "expires_at": 4102444800,
+        },
+    ])
+
+    def respond(request):
+        if request.url.path == "/v1/api/v1/tasks/cat-task-1":
+            return httpx.Response(200, json=next(polls))
+        assert request.url.path == "/v1/requests"
+        return httpx.Response(
+            200,
+            json={
+                "id": str(uuid4()),
+                "model": config.model,
+                "status": "completed",
+                "usage": {"seconds": 5, "fps": 24, "short_side": 1080},
+                "settlement": {"status": "settled", "amount": "0.250000", "currency": "CNY"},
+                "pricing": {},
+            },
+        )
+
+    route_http(monkeypatch, respond)
+    from models.studio_call import StudioCall
+    from services.billing.platform import begin_platform_call
+
+    await begin_platform_call(config, billing_type="media_processing", task_id=task.id, request_key=request_key(task.id))
+    assert await StudioCall.filter(request_key=request_key(task.id)).exists()
+
+    save = AsyncMock(
+        return_value={
+            "ref": "/media/exports/enhanced-cat.mp4",
+            "sha256": "4" * 64,
+            "probe": {"duration": "5", "width": 1920, "height": 1080, "fps": "24"},
+        }
+    )
+    monkeypatch.setattr("services.video_enhancement.recovery.export_media.save_enhanced", save)
+    monkeypatch.setattr("services.creation_agent.production.finish_production_message", AsyncMock())
+
+    # First two polls ("queued", "in_progress") stay running without error
+    await collect_export(export)
+    await export.refresh_from_db()
+    assert not export.collection_complete and export.submission_slot
+
+    await collect_export(export)
+    await export.refresh_from_db()
+    assert not export.collection_complete and export.submission_slot
+
+    # Third poll ("succeeded" + result.url) normalizes to completed + video_url and settles cleanly
+    await collect_export(export)
+    await task.refresh_from_db()
+    await export.refresh_from_db()
+    assert task.status == 3 and export.collection_complete
+    assert export.provider_result["result"]["video_url"] == "https://media.example/cat-out.mp4"

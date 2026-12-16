@@ -425,8 +425,22 @@ class SkillExecution:
                 styles = json.loads(self.snapshot.read("styles"))
                 selected_style = styles.get(project.style_key, {})
                 style_kind = 'image' if skill in {'image', 'remake'} else 'video'
+                custom_kind_prompt = ""
+                if not (project.custom_style_prompt or "").strip():
+                    from services.visual_styles import parse_custom_style_id, visual_style_service
+                    if parse_custom_style_id(project.style_key) is not None:
+                        resolved_custom = await visual_style_service.resolve_style(
+                            project.style_key,
+                            team_id=project.team_id,
+                            language=self.language,
+                        )
+                        if resolved_custom is not None:
+                            custom_kind_prompt = (
+                                resolved_custom.image_prompt if style_kind == 'image' else resolved_custom.video_prompt
+                            )
                 project_facts[style_kind + '_style'] = (
                     (project.custom_style_prompt or "").strip()
+                    or custom_kind_prompt
                     or selected_style.get(style_kind, "")
                 )
             if skill in {'storyboard', 'video'}:

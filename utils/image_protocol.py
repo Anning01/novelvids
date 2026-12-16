@@ -19,6 +19,7 @@ class ImageApiProtocol(StrEnum):
     volcengine_openspeech = "volcengine_openspeech"
     mimo_voice_design = "mimo_voice_design"
     wenew_erasure = "wenew_erasure"
+    volcengine_seed_audio = "volcengine_seed_audio"
 
 
 def cat_api_root(base_url: str) -> str:
@@ -36,7 +37,7 @@ def is_cat_media_api(api_protocol: str | None, api_key: str | None, base_url: st
     """A native protocol uses CAT media only at the configured CAT API root."""
     if api_protocol == ImageApiProtocol.novelvids:
         return True
-    if not (api_key or "").startswith("nv_"):
+    if not (api_key or "").startswith(("nv_", "sk-")):
         return False
     from config import settings
     return bool(base_url and settings.STUDIO_PLATFORM_BASE_URL and

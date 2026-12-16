@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v2.0-6864e8" alt="Release v2.0"></a>
+  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v3.0-6864e8" alt="Release v3.0"></a>
   <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/在线体验-猫影商业站-5b57e6" alt="猫影商业站"></a>
   <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20视频教程-fb7299" alt="B 站 2.0 视频教程"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
@@ -29,11 +29,18 @@
   <a href="#赞赏支持">赞赏支持</a>
 </p>
 
+## 3.0 更新亮点
+
+- **统一画面风格**。从视觉风格库选择项目风格，按需批量重绘角色、场景、道具及其衍生形态。在生成记录里可以查到每次使用的参考图。
+- **看清走位和机位**。为单个分镜生成俯视定位图，也可以一键补齐整集缺图。点击提示词中的「空间定位图」就能放大检查人物站位和拍摄方向。
+- **逐镜调整剧本和画面**。在创作助手中选定当前分镜，调整镜头内容或生成参数，实时查看任务进度。
+- **制作多语言版本**。在短剧出海译制中选择目标语言，生成配音和双语字幕，也可以导入已有的 SRT 译文配音。
+
 ## 加入微信交流群
 
 <p align="center">
   <strong>扫码加入「猫影短剧 · NovelVids 微信交流群」</strong><br>
-  第一时间获取 2.0 教程与更新动态，交流 AI 漫剧制作与爆款复刻玩法，使用遇到问题群内直接解答 👇
+  第一时间获取使用教程与 3.0 更新动态，交流 AI 漫剧制作与爆款复刻玩法，使用遇到问题群内直接解答 👇
 </p>
 
 <p align="center">
@@ -46,10 +53,10 @@
 
 ## 视频教程与示例
 
-### 🎬 2.0 新版完整教程
+### 🎬 2.0 完整教程
 
 - **[在 B 站观看《猫影短剧 2.0 完整使用教程》 →](https://www.bilibili.com/video/BV1GWyczQEFn/)**<br>
-  手把手演示 2.0 新版界面、小说转短剧全流程、重制工坊换角复刻、无限画布以及剪辑导出成片。
+  手把手演示 2.0 界面、小说转短剧全流程、重制工坊换角复刻、无限画布以及剪辑导出成片。
 
 ### 🎞️ 成片示例
 

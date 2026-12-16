@@ -267,7 +267,7 @@ class ProjectAnalysisTaskHandler(BaseTaskHandler):
             )
             cover_ratio = novel.aspect_ratio or "2:3"
             cover_selection = validate_selection(
-                image_config.image_model_type, clarity=None, aspect_ratio=cover_ratio,
+                image_config, clarity=None, aspect_ratio=cover_ratio,
                 output_format="png", generation_count=1,
             )
             if execution:
@@ -290,6 +290,7 @@ class ProjectAnalysisTaskHandler(BaseTaskHandler):
                     api_protocol=image_config.api_protocol, resolution=cover_selection.provider_size,
                     aspect_ratio=cover_selection.aspect_ratio, output_format=cover_selection.output_format,
                     quality=cover_selection.provider_quality, count=1,
+                    group_id=image_config.group_id, config_id=image_config.id,
                     **({'timeout': None} if execution else {}),
                 )
                 # Preserve actual provider usage even if saving a returned image subsequently fails.

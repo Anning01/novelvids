@@ -530,3 +530,38 @@ it.each(['light', 'dark'])('exports partial chapters with ready shots while auto
     delete document.documentElement.dataset.appTheme
   }
 })
+
+it.each(['light', 'dark'] as const)('keeps chapter shots and imported media in their original order when clicking a card to select it (%s)', async (theme) => {
+  document.documentElement.dataset.appTheme = theme
+  const fixture = editorFixture()
+  fixture.media.push(
+    { key: 'asset:201', source: { kind: 'asset', id: 201 }, kind: 'video', name: '导入片头', url: '/media/intro.mp4', duration: 3 },
+    { key: 'asset:202', source: { kind: 'asset', id: 202 }, kind: 'video', name: '导入转场', url: '/media/trans.mp4', duration: 2 },
+  )
+  vi.mocked(editorApi.get).mockResolvedValue({ data: fixture } as never)
+  const wrapper = render()
+  try {
+    await flushPromises()
+    const cardLabels = () => wrapper.findAll('.editor-media-item .editor-media-label > span').map(node => node.text())
+    expect(cardLabels()).toEqual(['分镜 1', '分镜 2', '分镜 3'])
+
+    // 先切到分镜 3，再点击左侧「分镜 1」，分镜 1 绝不能跳到列表末尾
+    wrapper.findComponent(EditorTimeline).vm.$emit('select', 'v3')
+    await flushPromises()
+    await wrapper.get('button[aria-label="选择素材 分镜 1"]').trigger('click')
+    await flushPromises()
+
+    expect(cardLabels()).toEqual(['分镜 1', '分镜 2', '分镜 3'])
+    expect(wrapper.findComponent(EditorTimeline).props('selectedId')).toBe('v1')
+
+    // 切换到「导入素材」标签后点击第一个导入素材，也保持原顺序不跳到末尾
+    await wrapper.findAll('.editor-source-tabs button')[1]!.trigger('click')
+    expect(cardLabels()).toEqual(['导入片头', '导入转场'])
+    await wrapper.get('button[aria-label="选择素材 导入片头"]').trigger('click')
+    await flushPromises()
+    expect(cardLabels()).toEqual(['导入片头', '导入转场'])
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})

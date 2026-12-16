@@ -31,6 +31,10 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         from services.video_enhancement.sources import require_generation_scope
         await require_generation_scope(scene.chapter.novel_id, team_id)
         auto_snapshot = await enhancement_snapshot(req.auto_enhancement, team_id)
+    auto_audio_snapshot = None
+    if getattr(req, "auto_audio_enhancement", None) and req.auto_audio_enhancement.enabled:
+        from services.seed_audio.audio_enhancement import audio_enhancement_snapshot
+        auto_audio_snapshot = await audio_enhancement_snapshot(req.auto_audio_enhancement, team_id)
     config = await ai_model_config_controller.get_active(
         AiTaskTypeEnum.video.value, req.model_config_id, team_id=team_id
     )
@@ -73,6 +77,12 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         if is_platform_model(config)
         else None
     )
+    if auto_audio_snapshot and selection.duration > 0:
+        from services.seed_audio.audio_enhancement import resolve_audio_enhancement_config
+        audio_cfg = await resolve_audio_enhancement_config(req.auto_audio_enhancement.model_config_id, team_id)
+        if is_platform_model(audio_cfg):
+            audio_est = estimate_platform_cost(audio_cfg, "audio_enhancement", {"duration_seconds": selection.duration})
+            reserve = (reserve or 0) + audio_est
     await ensure_solvent(team_id, user_id, reserve=reserve)
     params = await prepare_media_task(
         {
@@ -86,6 +96,7 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
             "media_base_url": media_base_url,
             "prompt_language": await configured_language(),
             **({'auto_enhancement_snapshot': auto_snapshot} if auto_snapshot else {}),
+            **({'auto_audio_enhancement_snapshot': auto_audio_snapshot} if auto_audio_snapshot else {}),
         }
     )
     async with creation_write(scene.chapter.novel_id) as connection:
@@ -143,6 +154,12 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
             )
             task.request_params = {**params, "video_id": video.id}
             await task.save(using_db=connection, update_fields=["request_params"])
+            if auto_audio_snapshot:
+                from models.agent_operation import AgentOperation
+                from services.seed_audio.audio_enhancement import KEY as AUDIO_KEY
+                await AgentOperation.create(task=task, key=AUDIO_KEY, result={'stage': 'waiting_video'}, using_db=connection)
+                video.metadata = {**video.metadata, 'auto_audio_enhancement': {'stage': 'waiting_video'}}
+                await video.save(using_db=connection, update_fields=['metadata'])
             if req.auto_enhancement:
                 from models.agent_operation import AgentOperation
                 from services.video_enhancement.automatic import KEY

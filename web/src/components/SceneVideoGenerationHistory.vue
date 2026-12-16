@@ -72,6 +72,15 @@ function selectVersion(record: Video) {
   if (isSelectable(record) && record.id !== props.currentId) emit('select', record)
 }
 
+function enhancementTag(record: Video): string {
+  if (record.metadata?.audio_enhanced === true) return tr('音频增强')
+  if (record.metadata?.enhancement_source_video_id) {
+    const res = String(record.metadata.resolution || 'HD').toUpperCase()
+    return tr('{p0} 高清', { p0: res })
+  }
+  return ''
+}
+
 function versionLabel(record: Video, index: number) {
   if (record.metadata?.recovery_expired) return tr('同步已停止')
   if (record.metadata?.cloud_generation_status === 'completed' && isRunning(record)) return tr('同步中')
@@ -79,6 +88,8 @@ function versionLabel(record: Video, index: number) {
   if (isFailed(record)) return tr('生成失败')
   if (record.id === props.currentId) return tr('当前分镜')
   if (isRunning(record)) return tr('生成中')
+  const tag = enhancementTag(record)
+  if (tag) return tag
   return tr('版本 {p0}', { p0: sortedRecords.value.length - index })
 }
 
@@ -137,6 +148,7 @@ async function remove(record: Video, position: number) {
           <LoaderCircle v-else-if="isRunning(record)" :size="18" class="is-spinning" />
           <TriangleAlert v-else-if="isFailed(record)" :size="18" />
           <VideoIcon v-else :size="18" />
+          <i v-if="enhancementTag(record)" class="video-history__tag">{{ record.metadata?.audio_enhanced === true ? tr('音强') : String(record.metadata?.resolution || 'HD').toUpperCase() }}</i>
         </span>
         <span class="video-history__label">
           <Sparkles v-if="record.id === currentId" :size="10" />
@@ -188,7 +200,8 @@ async function remove(record: Video, position: number) {
 .video-history__version { display: grid; flex: 0 0 72px; width: 72px; min-width: 0; justify-items: center; padding: 0; border: 0; color: var(--app-text-secondary,#5f6574); background: transparent; cursor: pointer; }
 .video-history__version:disabled { cursor: default; opacity: 1; }
 .video-history__version:focus-visible { outline: 2px solid var(--app-accent,#5b5cf6); outline-offset: 3px; border-radius: 8px; }
-.video-history__thumb { display: grid; width: 54px; height: 48px; overflow: hidden; place-items: center; border: 1px solid var(--app-border,#dfe3eb); border-radius: 6px; color: #9298a8; background: var(--app-fill-subtle,#eef0f5); transition: border-color .16s ease,box-shadow .16s ease; }
+.video-history__thumb { position: relative; display: grid; width: 54px; height: 48px; overflow: hidden; place-items: center; border: 1px solid var(--app-border,#dfe3eb); border-radius: 6px; color: #9298a8; background: var(--app-fill-subtle,#eef0f5); transition: border-color .16s ease,box-shadow .16s ease; }
+.video-history__tag { position: absolute; top: 2px; right: 2px; padding: 1px 4px; border-radius: 4px; background: rgb(17 20 28 / 72%); color: #fff; font-size: 7px; font-style: normal; font-weight: 700; line-height: 1.2; pointer-events: none; }
 .video-history__version:not(:disabled):hover .video-history__thumb { border-color: color-mix(in srgb,var(--app-accent,#5b5cf6) 55%,var(--app-border,#dfe3eb)); box-shadow: 0 2px 8px rgb(24 29 44 / 10%); }
 .video-history__version.is-current .video-history__thumb { border-color: var(--app-accent,#5b5cf6); box-shadow: 0 0 0 2px color-mix(in srgb,var(--app-accent,#5b5cf6) 14%,transparent); }
 .video-history__version.is-failed .video-history__thumb { color: #df6074; border-color: rgb(226 91 111 / 22%); background: rgb(226 91 111 / 7%); }

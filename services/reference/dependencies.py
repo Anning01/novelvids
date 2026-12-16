@@ -77,11 +77,12 @@ class ReferenceGraph:
         self.ordered([key])
         return all(self.image(ref) for ref in self.references(key))
 
-    def missing_ordered(self, targets):
+    def missing_ordered(self, targets, *, regenerate=None):
         ordered = self.ordered(targets)
+        forced = set(regenerate or ())
         required = set()
         def require(key):
-            if self.image(key) or key in required:
+            if (self.image(key) and key not in forced) or key in required:
                 return
             required.add(key)
             for ref in self.references(key):
@@ -91,11 +92,25 @@ class ReferenceGraph:
         return [key for key in ordered if key in required]
 
 
+async def _active_dependency_keys(novel_id: int) -> set[tuple[int, int | None]]:
+    tasks = await AiTask.filter(task_type=2, status__in=[1, 2, 6])
+    keys: set[tuple[int, int | None]] = set()
+    for task in tasks:
+        params = task.request_params or {}
+        if params.get('novel_id') == novel_id and params.get('asset_id') is not None:
+            keys.add((int(params['asset_id']), params.get('variant_id')))
+    return keys
+
+
 async def image_dependencies_ready(params):
     if not params.get('asset_id'):
         return True
     graph = await ReferenceGraph.load(params['novel_id'])
-    return graph.ready((params['asset_id'], params.get('variant_id')))
+    key = (params['asset_id'], params.get('variant_id'))
+    if not graph.ready(key):
+        return False
+    active = await _active_dependency_keys(params['novel_id'])
+    return not any(ref in active for ref in graph.references(key))
 
 
 async def bind_image_dependencies(params):
@@ -103,7 +118,8 @@ async def bind_image_dependencies(params):
         return
     graph = await ReferenceGraph.load(params['novel_id'])
     key = (params['asset_id'], params.get('variant_id'))
-    if not graph.ready(key):
+    active = await _active_dependency_keys(params['novel_id'])
+    if not graph.ready(key) or any(ref in active for ref in graph.references(key)):
         raise WaitingForDependencies()
     images = list(params.get('reference_images') or [])
     bindings = []

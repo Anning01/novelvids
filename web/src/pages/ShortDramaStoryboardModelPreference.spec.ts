@@ -1,10 +1,11 @@
 import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DOMWrapper, flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import ShortDramaStoryboardPage from './ShortDramaStoryboardPage.vue'
 import AppButton from '@/components/AppButton.vue'
 import ShortDramaBatchVideoDialog from '@/components/ShortDramaBatchVideoDialog.vue'
+import { skillsApi } from '@/features/creation-agent/skillsApi'
 import { api } from '@/api'
 
 vi.mock('@/api', async (importOriginal) => {
@@ -65,6 +66,21 @@ describe('分镜页面视频模型偏好', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     sessionStorage.clear()
+    vi.spyOn(skillsApi, 'list').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        items: [
+          { id: 0, task: 'storyboard', name: '分镜解析 1.0', description: '官方标准版本', version_label: '1.0', instructions: '', references: [], is_active: true, builtin: true },
+        ],
+        default_skill_id: 0,
+      },
+    })
+    vi.spyOn(skillsApi, 'models').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: [{ id: 33, name: 'Storyboard text', model: 'gpt-5.4', is_default: true }],
+    })
     vi.mocked(api.novelMeta).mockResolvedValue({
       code: 0,
       message: 'ok',
@@ -126,7 +142,7 @@ describe('分镜页面视频模型偏好', () => {
     } finally { wrapper.unmount() }
   })
 
-  it.each([false, true])('分镜技能紧邻生成模型，顶部不再单独占行（已有分镜：%s）', async hasScenes => {
+  it.each([false, true])('空态直接在页面内联展示分镜解析配置面板，已有分镜时可切换进入重生成面板（已有分镜：%s）', async hasScenes => {
     vi.mocked(api.videoGenerationModels).mockResolvedValue({ code: 0, message: '', data: [] })
     vi.mocked(api.workbenchBootstrap).mockResolvedValue({ code: 0, message: '', data: {
       chapter, assets: [], videos: {}, scenes: hasScenes ? [{ id: 4, sequence: 1, duration: 5, prompt: '雨夜渡口' }] : [],
@@ -134,11 +150,16 @@ describe('分镜页面视频模型偏好', () => {
     const wrapper = await mountPage()
     try {
       await flushPromises()
-      const actions = wrapper.get(hasScenes ? '.chapter-actions' : '.storyboard-state .stage-actions')
-      const picker = actions.get('.storyboard-skill-picker')
       expect(wrapper.find('.chapter-toolbar > .task-skill-picker').exists()).toBe(false)
-      expect(new DOMWrapper(picker.element.nextElementSibling!).find('button[aria-label="选择分镜模型"]').exists()).toBe(true)
-      expect(wrapper.findAll('.storyboard-skill-picker')).toHaveLength(1)
+      if (!hasScenes) {
+        expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(true)
+        expect(wrapper.find('[data-test="sb-skill-trigger"]').exists()).toBe(true)
+      } else {
+        expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(false)
+        await wrapper.get('.chapter-actions').findAll('button').find(btn => btn.text() === '重新生成分镜')!.trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(true)
+      }
     } finally { wrapper.unmount() }
   })
 

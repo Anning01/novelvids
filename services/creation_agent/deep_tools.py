@@ -1,8 +1,8 @@
 """Expose the existing validated business tools to Deep Agents without duplicating writers."""
 
 import asyncio
-import inspect
-from typing import Annotated
+from copy import deepcopy
+from typing import Annotated, Literal
 
 from langchain_core.tools import StructuredTool, ToolException
 from langchain_core.callbacks.manager import adispatch_custom_event
@@ -11,6 +11,7 @@ from langchain.tools import ToolRuntime
 from pydantic import Field, ValidationError
 from pydantic_ai import ModelRetry, RunContext, Tool
 from pydantic_ai.usage import RunUsage
+from prompts.deep_agent import LIST_AVAILABLE_SKILLS_DESCRIPTION
 from schemas.creation_agent import CreationConstraintProposal
 from schemas.creation_objects import CreationChangeSet
 from services.creation_agent.memory import creation_memory
@@ -77,18 +78,169 @@ async def revise_episode_script(ctx: RunContext, chapter_id: Annotated[int, Fiel
     return runtime.change_receipt(await ctx.deps.changes.revise_episode_script(chapter_id, content, name, ctx.tool_call_id))
 
 
+def _skill_entry_path(task: str, entry: dict) -> str:
+    if entry.get('builtin'):
+        if task == 'storyboard' and entry.get('id') == -1:
+            return '/skills/novelvids-storyboard-v15/SKILL.md'
+        return f'/skills/novelvids-{task}/SKILL.md'
+    return f"/user_skills/skill-{entry['id']}/SKILL.md"
+
+
+async def list_available_skills(
+    ctx: RunContext,
+    task: Literal['storyboard', 'screenplay', 'assets', 'story'] | None = None,
+    skill_id: int | None = None,
+) -> dict:
+    from config import settings
+    from controllers.config import ai_model_config_controller
+    from fastapi import HTTPException
+    from models.novel import Novel
+    from services import user_skills
+    from services.creation_agent.skill_execution import current_execution
+    from services.creation_agent.video_optimizer import optimizer_skill_for_config
+    from utils.enums import AiTaskTypeEnum
+
+    service = ctx.deps.changes or ctx.deps.service
+    if service and getattr(service, 'authorization_check', None):
+        await service.authorization_check()
+    execution = current_execution.get()
+    params = execution.params if execution else {}
+    user_id = params.get('user_id') or 0
+    team_id = params.get('team_id') if settings.AUTH_ENABLED else None
+    novel_id = getattr(service, 'novel_id', None) or params.get('novel_id')
+
+    current_video_model = None
+    if novel_id:
+        novel = await Novel.get_or_none(id=novel_id)
+        video_cfg = None
+        if novel and novel.video_model_config_id:
+            try:
+                video_cfg = await ai_model_config_controller.get_active(
+                    AiTaskTypeEnum.video.value, novel.video_model_config_id, team_id=team_id
+                )
+            except HTTPException:
+                video_cfg = None
+        if video_cfg is None:
+            video_cfg = await ai_model_config_controller.find_active_default(AiTaskTypeEnum.video.value, team_id=team_id)
+        if video_cfg is not None:
+            current_video_model = {
+                'id': video_cfg.id,
+                'name': video_cfg.name,
+                'model': video_cfg.model,
+                'video_model_type': video_cfg.video_model_type,
+                'optimizer_skill': optimizer_skill_for_config(video_cfg),
+            }
+
+    if skill_id is not None:
+        target_task = task or 'storyboard'
+        try:
+            detail = await user_skills.detail_skill(user_id, target_task, skill_id)
+        except HTTPException as error:
+            raise ValueError(str(error.detail)) from None
+        return {
+            'skill': {
+                **{
+                    key: detail[key]
+                    for key in ('id', 'task', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile', 'instructions', 'references')
+                    if key in detail
+                },
+                'entry_path': _skill_entry_path(target_task, detail),
+            },
+            'current_video_model': current_video_model,
+        }
+
+    tasks = (task,) if task else ('storyboard', 'screenplay', 'assets', 'story')
+    summaries = {}
+    for item_task in tasks:
+        listing = await user_skills.list_skills(user_id, item_task)
+        summaries[item_task] = {
+            'default_skill_id': listing['default_skill_id'],
+            'items': [
+                {
+                    **{
+                        key: entry[key]
+                        for key in ('id', 'name', 'description', 'builtin', 'is_active', 'version_label', 'rendering_profile')
+                        if key in entry
+                    },
+                    'entry_path': _skill_entry_path(item_task, entry),
+                }
+                for entry in listing['items']
+                if entry.get('is_active', True)
+            ],
+        }
+    return {'skills': summaries, 'current_video_model': current_video_model}
+
+
+list_available_skills.__doc__ = LIST_AVAILABLE_SKILLS_DESCRIPTION
+
+
+def _compact_tool_schema(schema: dict, *, is_batch: bool = False) -> dict:
+    """Trim redundant JSON Schema metadata and unused 2D map definitions from wire tool schemas."""
+    compacted = deepcopy(schema)
+    if is_batch:
+        drop_defs = {'BlockingMap', 'SceneLayout', 'PlanAsset', 'PlanCamera', 'PlanFeature', 'PlanPoint'}
+        for name in list(compacted.get('$defs', {})):
+            if name in drop_defs:
+                compacted['$defs'].pop(name, None)
+                continue
+            defn = compacted['$defs'][name]
+            props = defn.get('properties', {})
+            for unused in ('blocking_map', 'duration_split_part', 'source_scene_number', 'visible_asset_names'):
+                props.pop(unused, None)
+            if name == 'SoraScenePromptConfig':
+                for header_dup in ('prompt', 'sequence', 'description', 'duration'):
+                    props.pop(header_dup, None)
+                if 'required' in defn:
+                    defn['required'] = [req for req in defn['required'] if req in props]
+    noisy_keys = {'title', 'minLength', 'maxLength', 'minItems', 'maxItems', 'exclusiveMinimum', 'discriminator', 'pattern'}
+    if is_batch:
+        noisy_keys = noisy_keys | {'description'}
+
+    def simplify(node):
+        if isinstance(node, dict):
+            for key in noisy_keys:
+                node.pop(key, None)
+            if node.get('default') is None or node.get('default') == []:
+                node.pop('default', None)
+            any_of = node.get('anyOf')
+            if isinstance(any_of, list):
+                non_null = [item for item in any_of if item != {'type': 'null'}]
+                if len(non_null) == 1 and isinstance(non_null[0], dict):
+                    node.pop('anyOf')
+                    node.update(non_null[0])
+                elif len(non_null) < len(any_of):
+                    node['anyOf'] = non_null
+            for child in list(node.values()):
+                simplify(child)
+        elif isinstance(node, list):
+            for item in node:
+                simplify(item)
+
+    simplify(compacted)
+    return compacted
+
+
 async def business_tools(deps, model, before_request):
     names = (
         'get_creation_context', 'query_creation_objects', 'get_creation_prompt_rules',
-        'read_creation_objects', 'read_creation_history', 'patch_creation_prompts',
+        'read_creation_objects', 'read_creation_history', 'list_available_skills',
+        'apply_creation_changes', 'patch_creation_prompts',
         'create_creation_setting', 'undo_creation_change', 'link_scene_references', 'read_episode_script', 'revise_episode_script',
         'read_storyboard_sheet', 'edit_storyboard_sheet', 'read_story_memory',
         'revise_creation_object', 'get_production_context', 'submit_production', 'remember_creation_constraints',
-    ) if deps.changes else ('get_creation_context', 'read_story_memory', 'update_image_prompt', 'update_storyboard_prompt')
+    ) if deps.changes else ('get_creation_context', 'read_story_memory', 'list_available_skills', 'update_image_prompt', 'update_storyboard_prompt')
     if deps.changes and deps.changes.request.write_scope == 'read_only':
         names = tuple(name for name in names if name in {'get_creation_context', 'query_creation_objects',
-            'get_creation_prompt_rules', 'read_creation_objects', 'read_creation_history', 'get_production_context', 'read_episode_script', 'read_storyboard_sheet', 'read_story_memory'})
-    local = {'remember_creation_constraints': remember_creation_constraints, 'link_scene_references': link_scene_references, 'read_episode_script': read_episode_script, 'revise_episode_script': revise_episode_script, 'read_story_memory': read_story_memory}
+            'get_creation_prompt_rules', 'read_creation_objects', 'read_creation_history', 'list_available_skills',
+            'get_production_context', 'read_episode_script', 'read_storyboard_sheet', 'read_story_memory'})
+    local = {
+        'remember_creation_constraints': remember_creation_constraints,
+        'link_scene_references': link_scene_references,
+        'read_episode_script': read_episode_script,
+        'revise_episode_script': revise_episode_script,
+        'read_story_memory': read_story_memory,
+        'list_available_skills': list_available_skills,
+    }
     native = {name: Tool(local[name] if name in local else getattr(runtime, name)) for name in names}
     context = RunContext(deps=deps, model=model, usage=RunUsage())
     definitions = await runtime.prepare_creation_tools(context, [tool.tool_def for tool in native.values()])
@@ -111,8 +263,7 @@ async def business_tools(deps, model, before_request):
                 token = skill_event_sink.set(forward)
                 try:
                     parsed = original.function_schema.validator.validate_python(arguments)
-                    result = original.function(context, **parsed)
-                    return await result if inspect.isawaitable(result) else result
+                    return await original.function_schema.call(parsed, context)
                 except ValidationError as error:
                     raise ToolException(str(error.errors(include_input=False))) from None
                 except (ModelRetry, ValueError) as error:
@@ -121,7 +272,13 @@ async def business_tools(deps, model, before_request):
                     active = False
                     skill_event_sink.reset(token)
 
+        raw_schema = (
+            original.tool_def.parameters_json_schema
+            if definition.name == 'apply_creation_changes'
+            else definition.parameters_json_schema
+        )
+        args_schema = _compact_tool_schema(raw_schema, is_batch=definition.name == 'apply_creation_changes')
         return StructuredTool(name=definition.name, description=definition.description or definition.name,
-            coroutine=invoke, args_schema=definition.parameters_json_schema, handle_tool_error=True)
+            coroutine=invoke, args_schema=args_schema, handle_tool_error=True)
 
     return [expose(definition) for definition in definitions]

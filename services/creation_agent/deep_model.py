@@ -19,6 +19,7 @@ from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.tools import ToolDefinition
 
 from services.creation_agent.model_boundary import RecordedAgentModel
+from services.creation_agent.reliability import NON_REPAIR_TOOLS
 
 
 _internal_call = ContextVar('deep_agent_internal_call', default=False)
@@ -40,8 +41,9 @@ def native_messages(messages):
             if parts:
                 result.append(ModelResponse(parts=parts))
         elif isinstance(message, ToolMessage):
+            is_write_retry = message.status == 'error' and (message.name or '') not in NON_REPAIR_TOOLS
             part = (RetryPromptPart(content=message.content, tool_name=message.name, tool_call_id=message.tool_call_id)
-                    if message.status == 'error' else ToolReturnPart(tool_name=message.name or '', content=message.content, tool_call_id=message.tool_call_id))
+                    if is_write_retry else ToolReturnPart(tool_name=message.name or '', content=message.content, tool_call_id=message.tool_call_id))
             result.append(ModelRequest(parts=[part]))
     return result
 

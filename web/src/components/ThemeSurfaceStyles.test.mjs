@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { compileStyle, parse } from '@vue/compiler-sfc'
 import { expect, it } from 'vitest'
 
 const searchFilterStyles = readFileSync('src/components/SearchFilterBar.vue', 'utf8')
@@ -72,4 +74,46 @@ it('shares a layered neutral dark palette across the shell, home and system fall
   expect(theme).toMatch(/\.app-sidebar\s*\{[^}]*background:\s*var\(--app-canvas\)/s)
   expect(home).not.toMatch(/--app-(?:canvas|surface|text)[\w-]*:\s*#[0-9a-f]/)
   expect(home).toContain(".clip-home .home-atmosphere) { background: none; }")
+})
+
+function collectVueFiles(dir, files = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name)
+    if (entry.isDirectory()) collectVueFiles(fullPath, files)
+    else if (entry.name.endsWith('.vue')) files.push(fullPath)
+  }
+  return files
+}
+
+it('never compiles scoped dark-theme selectors into bare [data-app-theme="dark"] root rules', () => {
+  const offenders = []
+  for (const file of collectVueFiles('src')) {
+    const source = readFileSync(file, 'utf8')
+    const { descriptor } = parse(source)
+    for (const style of descriptor.styles) {
+      if (!style.scoped) continue
+      const compiled = compileStyle({
+        source: style.content,
+        filename: file,
+        id: 'data-v-theme-check',
+        scoped: true,
+      })
+      if (/(?:^|\}|\n)\s*(?::root)?\[data-app-theme=['"]dark['"]\]\s*(?:,|\{)/.test(compiled.code)) {
+        offenders.push(file)
+      }
+    }
+  }
+  expect(offenders).toEqual([])
+})
+
+it('uses AppSelect across all Vue templates and never renders native <select> elements', () => {
+  const nativeSelectFiles = []
+  for (const file of collectVueFiles('src')) {
+    const source = readFileSync(file, 'utf8')
+    const { descriptor } = parse(source)
+    if (descriptor.template && /<select\b/i.test(descriptor.template.content)) {
+      nativeSelectFiles.push(file)
+    }
+  }
+  expect(nativeSelectFiles).toEqual([])
 })

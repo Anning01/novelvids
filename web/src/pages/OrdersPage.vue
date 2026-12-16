@@ -1,28 +1,42 @@
 <script setup lang="ts">
-import { tr } from '@/i18n'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api } from '@/api'
-import AppButton from '@/components/AppButton.vue'
-import AppPagination from '@/components/AppPagination.vue'
-import { useAuthStore } from '@/features/auth/authStore'
-import { notice } from '@/shared/notice'
-import type { RechargeOrderItem } from '@/types'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
+  Coins,
   Copy,
   CreditCard,
+  Download,
+  ExternalLink,
+  Eye,
   LoaderCircle,
+  Plus,
   QrCode,
   Receipt,
   RefreshCw,
   RotateCcw,
-  Search,
-  X,
   XCircle,
 } from 'lucide-vue-next'
+import { tr } from '@/i18n'
+import { api } from '@/api'
+import AppBadge from '@/components/AppBadge.vue'
+import AppButton from '@/components/AppButton.vue'
+import AppDataTableCard from '@/components/AppDataTableCard.vue'
+import AppDateRangeFilter from '@/components/AppDateRangeFilter.vue'
+import AppModalDialog from '@/components/AppModalDialog.vue'
+import AppPageHeader from '@/components/AppPageHeader.vue'
+import AppSearchInput from '@/components/AppSearchInput.vue'
+import AppSelect from '@/components/AppSelect.vue'
+import AppStatRibbon, { type AppStatRibbonItem } from '@/components/AppStatRibbon.vue'
+import AppTableSortHeader, { type TableSortOrder } from '@/components/AppTableSortHeader.vue'
+import { useAuthStore } from '@/features/auth/authStore'
+import { refreshPublicSiteSettings, siteSettings } from '@/features/system/siteSettingsStore'
+import { downloadCsv } from '@/shared/csvExport'
+import type { DateRangeValue } from '@/shared/dateRange'
+import { notice } from '@/shared/notice'
+import type { RechargeOrderItem } from '@/types'
 
 const auth = useAuthStore()
 
@@ -31,10 +45,78 @@ const loading = ref(false)
 const page = ref(1)
 const pageSize = ref(20)
 const totalOrders = ref(0)
-const selectedStatus = ref('')
+const selectedStatus = ref('all')
 const searchKeyword = ref('')
+const dateRange = ref<DateRangeValue>({ startDate: '', endDate: '' })
+const sortBy = ref<string | null>(null)
+const sortOrder = ref<TableSortOrder>(null)
 const syncingOrderNo = ref<string | null>(null)
-const copiedOrderNo = ref<string | null>(null)
+const copiedKey = ref<string | null>(null)
+
+const summaryData = ref<{
+  paid_amount: string | number
+  paid_count: number
+  pending_count: number
+  refunded_count: number
+  refunded_amount: string | number
+} | null>(null)
+
+// 订单详情抽屉/弹窗
+const detailOrder = ref<RechargeOrderItem | null>(null)
+
+// 发起新充值弹窗（供有归属团队的成员/管理员快速充值）
+const showRechargeModal = ref(false)
+const rechargeAmount = ref('100')
+const rechargeChannel = ref<'wxpay' | 'alipay'>('wxpay')
+const rechargeNote = ref('')
+const creatingRecharge = ref(false)
+
+const onlinePaymentEnabled = computed(() =>
+  siteSettings.loaded ? siteSettings.data?.payment_enabled !== false : true,
+)
+const enabledPaymentChannels = computed<Array<'wxpay' | 'alipay'>>(() => {
+  if (!siteSettings.loaded) return ['wxpay']
+  const list = (siteSettings.data?.payment_methods || []).filter(
+    (m): m is 'wxpay' | 'alipay' => m === 'wxpay' || m === 'alipay',
+  )
+  return list.length ? list : ['wxpay']
+})
+const quickAmountPills = computed<string[]>(() => {
+  const configured = siteSettings.data?.payment_quick_amounts
+  if (Array.isArray(configured) && configured.length > 0) {
+    return configured.map(n => String(n))
+  }
+  return ['20', '50', '100', '300', '500', '1000']
+})
+const minRechargeAmount = computed(() => Number(siteSettings.data?.payment_min_amount ?? 1) || 1)
+const maxRechargeAmount = computed(() => Number(siteSettings.data?.payment_max_amount ?? 50000) || 50000)
+
+function isAlipayMethod(method?: string | null) {
+  return String(method || '').startsWith('alipay')
+}
+
+function isAlipayPageRedirect(order?: Pick<RechargeOrderItem, 'payment_method' | 'code_url'> | null) {
+  if (!order) return false
+  return order.payment_method === 'alipay_page' && Boolean(order.code_url && !order.code_url.includes('mock_'))
+}
+
+function formatPaymentMethodLabel(method?: string | null, detailed = false) {
+  const m = String(method || 'wechat_native')
+  if (m === 'alipay_page') return detailed ? tr('支付宝网页收银台') : tr('支付宝')
+  if (m.startsWith('alipay')) return detailed ? tr('支付宝当面付扫码') : tr('支付宝')
+  return detailed ? tr('微信支付 Native 扫码') : tr('微信支付')
+}
+
+function openNewRechargeModal() {
+  if (!onlinePaymentEnabled.value) {
+    notice.info(tr('在线充值暂未开放，请联系管理员'))
+    return
+  }
+  if (!enabledPaymentChannels.value.includes(rechargeChannel.value)) {
+    rechargeChannel.value = enabledPaymentChannels.value[0] || 'wxpay'
+  }
+  showRechargeModal.value = true
+}
 
 // 待支付订单弹出扫码支付弹窗
 const payingOrder = ref<RechargeOrderItem | null>(null)
@@ -43,14 +125,16 @@ const qrCodeLoading = ref(false)
 const remainingSeconds = ref(0)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+let lastLoadedQuery = ''
 
 // 超级管理员退款弹窗状态
 const refundingOrder = ref<RechargeOrderItem | null>(null)
 const refundReason = ref('')
 const refundSubmitting = ref(false)
 
-const statusFilters = [
-  { value: '', label: tr('全部') },
+const statusFilterOptions = computed(() => [
+  { value: 'all', label: tr('全部订单状态') },
   { value: 'pending', label: tr('待支付') },
   { value: 'paid', label: tr('已支付') },
   { value: 'refunding', label: tr('退款处理中') },
@@ -58,33 +142,45 @@ const statusFilters = [
   { value: 'refund_closed', label: tr('退款已关闭') },
   { value: 'expired', label: tr('已过期') },
   { value: 'closed', label: tr('已关闭') },
-]
+])
 
-function statusMeta(status: string) {
+const activeTeamForRecharge = computed(() => {
+  if (auth.activeTeamId) {
+    const matched = auth.memberships.find(m => m.team_id === auth.activeTeamId)
+    if (matched) return matched
+  }
+  return auth.memberships[0] ?? null
+})
+
+function statusMeta(status: string): {
+  label: string
+  tone: 'success' | 'warning' | 'danger' | 'info' | 'muted' | 'neutral'
+  icon: typeof CheckCircle2
+} {
   switch (status) {
     case 'paid':
-      return { label: tr('已支付'), className: 'is-paid', icon: CheckCircle2 }
+      return { label: tr('已支付'), tone: 'success', icon: CheckCircle2 }
     case 'refunding':
-      return { label: tr('退款处理中'), className: 'is-pending', icon: Clock }
+      return { label: tr('退款处理中'), tone: 'warning', icon: Clock }
     case 'refund_closed':
-      return { label: tr('退款已关闭'), className: 'is-closed', icon: XCircle }
+      return { label: tr('退款已关闭'), tone: 'muted', icon: XCircle }
     case 'refunded':
-      return { label: tr('已退款'), className: 'is-refunded', icon: RotateCcw }
+      return { label: tr('已退款'), tone: 'info', icon: RotateCcw }
     case 'pending':
-      return { label: tr('待支付'), className: 'is-pending', icon: Clock }
+      return { label: tr('待支付'), tone: 'warning', icon: Clock }
     case 'expired':
-      return { label: tr('已过期'), className: 'is-expired', icon: XCircle }
+      return { label: tr('已过期'), tone: 'muted', icon: XCircle }
     case 'closed':
-      return { label: tr('已关闭'), className: 'is-closed', icon: XCircle }
+      return { label: tr('已关闭'), tone: 'muted', icon: XCircle }
     case 'failed':
-      return { label: tr('支付失败'), className: 'is-failed', icon: XCircle }
+      return { label: tr('支付失败'), tone: 'danger', icon: XCircle }
     default:
-      return { label: status, className: 'is-default', icon: Clock }
+      return { label: status, tone: 'neutral', icon: Clock }
   }
 }
 
-function formatMoney(amount: number | string) {
-  const val = Number(amount)
+function formatMoney(amount: number | string | null | undefined) {
+  const val = Number(amount ?? 0)
   return Number.isFinite(val) ? val.toFixed(2) : '0.00'
 }
 
@@ -114,17 +210,139 @@ function formatDate(isoStr?: string | null) {
   }
 }
 
+const headerSubtitle = computed(() => {
+  if (auth.deploymentRole === 'studio') {
+    return tr('管理当前工作台团队充值订单，支持微信扫码支付、实时状态查单与凭证导出。')
+  }
+  if (auth.isSuperAdmin) {
+    return tr('全平台充值订单总览 · 支持主动微信查单、原路退款扣回与对账 CSV 导出。')
+  }
+  return tr('查看个人发起的充值订单记录、继续待支付扫码与核对到账时间。')
+})
+
+const summaryStats = computed<AppStatRibbonItem[]>(() => {
+  const paidOrders = orders.value.filter(o => o.status === 'paid')
+  const pendingOrders = orders.value.filter(o => o.status === 'pending')
+  const refundedOrders = orders.value.filter(o => o.status === 'refunded' || o.status === 'refunding')
+
+  const paidAmt = summaryData.value?.paid_amount
+    ?? paidOrders.reduce((acc, item) => acc + Number(item.amount || 0), 0)
+  const paidCnt = summaryData.value?.paid_count ?? paidOrders.length
+  const pendingCnt = summaryData.value?.pending_count ?? pendingOrders.length
+  const refundedCnt = summaryData.value?.refunded_count ?? refundedOrders.length
+  const refundedAmt = summaryData.value?.refunded_amount
+    ?? refundedOrders.reduce((acc, item) => acc + Number(item.amount || 0), 0)
+
+  return [
+    {
+      key: 'paid_amount',
+      label: tr('累计到账金额'),
+      value: `¥ ${formatMoney(paidAmt)}`,
+      icon: Coins,
+      tone: 'success',
+    },
+    {
+      key: 'paid_count',
+      label: tr('已支付订单'),
+      value: paidCnt,
+      unit: tr('笔'),
+      icon: CheckCircle2,
+      tone: 'accent',
+    },
+    {
+      key: 'pending_count',
+      label: tr('待支付订单'),
+      value: pendingCnt,
+      unit: tr('笔'),
+      hint: pendingCnt > 0 ? tr('15 分钟有效') : undefined,
+      icon: Clock,
+      tone: pendingCnt > 0 ? 'warning' : 'neutral',
+    },
+    {
+      key: 'refunded',
+      label: tr('退款订单'),
+      value: refundedCnt,
+      unit: tr('笔'),
+      hint: Number(refundedAmt) > 0 ? `¥${formatMoney(refundedAmt)}` : undefined,
+      icon: RotateCcw,
+      tone: 'info',
+    },
+  ]
+})
+
+const hasActiveFilters = computed(
+  () =>
+    selectedStatus.value !== 'all'
+    || Boolean(searchKeyword.value.trim())
+    || Boolean(dateRange.value.startDate || dateRange.value.endDate)
+    || Boolean(sortBy.value && sortOrder.value),
+)
+
+const displayOrders = computed(() => {
+  if (!sortBy.value || !sortOrder.value) return orders.value
+  const dir = sortOrder.value === 'asc' ? 1 : -1
+  return [...orders.value].sort((a, b) => {
+    switch (sortBy.value) {
+      case 'out_trade_no':
+        return a.out_trade_no.localeCompare(b.out_trade_no) * dir
+      case 'team_name':
+        return (a.team_name || '').localeCompare(b.team_name || '', 'zh-CN') * dir
+      case 'username':
+        return formatUserDisplay(a.nickname, a.username).localeCompare(formatUserDisplay(b.nickname, b.username), 'zh-CN') * dir
+      case 'amount':
+        return (Number(a.amount || 0) - Number(b.amount || 0)) * dir
+      case 'status':
+        return a.status.localeCompare(b.status) * dir
+      case 'created_at':
+        return (a.created_at || '').localeCompare(b.created_at || '') * dir
+      case 'paid_at':
+        return (a.paid_at || '').localeCompare(b.paid_at || '') * dir
+      default:
+        return 0
+    }
+  })
+})
+
 async function loadOrders() {
+  const trimmedSearch = searchKeyword.value.trim()
+  const activeStatus = selectedStatus.value !== 'all' && selectedStatus.value !== '' ? selectedStatus.value : undefined
+  const hasDates = Boolean(dateRange.value.startDate || dateRange.value.endDate)
+  const hasSort = Boolean(sortBy.value && sortOrder.value)
+  lastLoadedQuery = `${page.value}|${pageSize.value}|${activeStatus || ''}|${trimmedSearch}|${dateRange.value.startDate}|${dateRange.value.endDate}|${sortBy.value || ''}|${sortOrder.value || ''}`
   loading.value = true
   try {
-    const res = await api.rechargeOrders({
+    const queryPayload: {
+      page: number
+      page_size: number
+      status: string | undefined
+      search: string | undefined
+      start_date?: string
+      end_date?: string
+      sort_by?: string
+      sort_order?: string
+    } = {
       page: page.value,
       page_size: pageSize.value,
-      status: selectedStatus.value || undefined,
-      search: searchKeyword.value.trim() || undefined,
-    })
+      status: activeStatus,
+      search: trimmedSearch || undefined,
+    }
+    if (hasDates) {
+      if (dateRange.value.startDate) queryPayload.start_date = dateRange.value.startDate
+      if (dateRange.value.endDate) queryPayload.end_date = dateRange.value.endDate
+    }
+    if (hasSort && sortBy.value && sortOrder.value) {
+      queryPayload.sort_by = sortBy.value
+      queryPayload.sort_order = sortOrder.value
+    }
+    const res = await api.rechargeOrders(queryPayload)
     orders.value = res.data?.items ?? []
-    totalOrders.value = res.data?.pagination?.total ?? (res.data as unknown as { total?: number })?.total ?? orders.value.length
+    totalOrders.value =
+      res.data?.pagination?.total
+      ?? (res.data as unknown as { total?: number })?.total
+      ?? orders.value.length
+    if (res.data?.summary) {
+      summaryData.value = res.data.summary as typeof summaryData.value
+    }
     if (!orders.value.length && page.value > 1) {
       page.value -= 1
       await loadOrders()
@@ -136,7 +354,36 @@ async function loadOrders() {
   }
 }
 
+watch(searchKeyword, value => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  searchDebounceTimer = setTimeout(() => {
+    const activeStatus = selectedStatus.value !== 'all' && selectedStatus.value !== '' ? selectedStatus.value : ''
+    const nextSig = `1|${pageSize.value}|${activeStatus}|${value.trim()}|${dateRange.value.startDate}|${dateRange.value.endDate}|${sortBy.value || ''}|${sortOrder.value || ''}`
+    if (nextSig === lastLoadedQuery) return
+    page.value = 1
+    void loadOrders()
+  }, 320)
+})
+
+watch([sortBy, sortOrder], () => {
+  page.value = 1
+  void loadOrders()
+})
+
+watch(
+  dateRange,
+  () => {
+    page.value = 1
+    void loadOrders()
+  },
+  { deep: true },
+)
+
 function handleSearch() {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
   page.value = 1
   void loadOrders()
 }
@@ -144,6 +391,17 @@ function handleSearch() {
 function handleStatusFilter(val: string) {
   if (selectedStatus.value === val) return
   selectedStatus.value = val
+  page.value = 1
+  void loadOrders()
+}
+
+function resetFilters() {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
+  selectedStatus.value = 'all'
+  searchKeyword.value = ''
+  dateRange.value = { startDate: '', endDate: '' }
+  sortBy.value = null
+  sortOrder.value = null
   page.value = 1
   void loadOrders()
 }
@@ -160,18 +418,60 @@ function changePageSize(size: number) {
 }
 
 async function handleCopy(text: string) {
+  if (!text) return
   try {
     await navigator.clipboard.writeText(text)
-    copiedOrderNo.value = text
+    copiedKey.value = text
     setTimeout(() => {
-      if (copiedOrderNo.value === text) copiedOrderNo.value = null
-    }, 2000)
+      if (copiedKey.value === text) copiedKey.value = null
+    }, 1800)
   } catch {
     notice.info(text)
   }
 }
 
-// 主动向微信平台查询订单最新状态并同步到本地
+async function submitNewRecharge() {
+  const target = activeTeamForRecharge.value
+  if (!target) return
+  const amt = Number(rechargeAmount.value)
+  if (!Number.isFinite(amt) || amt <= 0) {
+    notice.error(tr('请输入有效的充值金额'))
+    return
+  }
+  if (amt < minRechargeAmount.value || amt > maxRechargeAmount.value) {
+    notice.error(tr('单笔充值金额须在 ¥{p0} ~ ¥{p1} 之间', { p0: minRechargeAmount.value, p1: maxRechargeAmount.value }))
+    return
+  }
+  creatingRecharge.value = true
+  try {
+    const res = await api.createRechargeOrder({
+      team_id: target.team_id,
+      amount: amt,
+      ...(rechargeChannel.value === 'alipay' ? { payment_method: 'alipay' as const } : {}),
+      note: rechargeNote.value.trim() || undefined,
+    })
+    showRechargeModal.value = false
+    rechargeNote.value = ''
+    await loadOrders()
+    const createdItem: RechargeOrderItem = {
+      ...res.data,
+      team_name: target.team_name,
+      user_id: auth.user?.id ?? 0,
+      username: auth.user?.username ?? '',
+      nickname: auth.user?.nickname ?? '',
+      note: '',
+    }
+    if (isAlipayPageRedirect(createdItem) && createdItem.code_url) {
+      window.open(createdItem.code_url, '_blank', 'noopener,noreferrer')
+    }
+    await openPayModal(createdItem)
+  } catch (err) {
+    notice.error(err instanceof Error ? err.message : tr('创建充值订单失败'))
+  } finally {
+    creatingRecharge.value = false
+  }
+}
+
 async function handleSync(order: RechargeOrderItem) {
   syncingOrderNo.value = order.out_trade_no
   try {
@@ -198,21 +498,18 @@ async function handleSync(order: RechargeOrderItem) {
   }
 }
 
-// 打开扫码支付弹窗继续支付
 async function openPayModal(order: RechargeOrderItem) {
   payingOrder.value = order
   qrCodeDataUrl.value = ''
   qrCodeLoading.value = true
 
-  // 计算剩余秒数
   if (order.expires_at) {
     const expTime = new Date(order.expires_at).getTime()
     remainingSeconds.value = Math.max(0, Math.floor((expTime - Date.now()) / 1000))
   } else {
-    remainingSeconds.value = 900 // 默认 15 分钟
+    remainingSeconds.value = 900
   }
 
-  // 生成二维码
   if (order.code_url) {
     try {
       const QRCode = (await import('qrcode')).default
@@ -322,8 +619,11 @@ async function submitRefund() {
     const res = await api.refundRechargeOrder(refundingOrder.value.out_trade_no, {
       reason: refundReason.value.trim() || undefined,
     })
-    if (res.data.status === 'refunded') notice.success(tr('退款成功，微信款项已原路退回并扣回团队余额'))
-    else notice.info(tr('退款处理中，请同步订单确认结果'))
+    if (res.data.status === 'refunded') {
+      notice.success(tr('退款成功，微信款项已原路退回并扣回团队余额'))
+    } else {
+      notice.info(tr('退款处理中，请同步订单确认结果'))
+    }
     refundingOrder.value.status = res.data.status
     refundingOrder.value.refund_id = res.data.refund_id
     refundingOrder.value.refund_reason = res.data.refund_reason
@@ -339,8 +639,43 @@ async function submitRefund() {
   }
 }
 
+function exportOrdersCsv() {
+  if (!orders.value.length) return
+  const headers = [
+    tr('商户订单号'),
+    tr('微信支付流水号'),
+    tr('充值目标团队'),
+    ...(auth.isSuperAdmin ? [tr('充值用户')] : []),
+    tr('充值金额(元)'),
+    tr('支付方式'),
+    tr('订单状态'),
+    tr('创建时间'),
+    tr('支付时间'),
+    tr('备注'),
+  ]
+  const rows = orders.value.map(order => [
+    order.out_trade_no,
+    order.transaction_id || '',
+    order.team_name || '',
+    ...(auth.isSuperAdmin ? [formatUserDisplay(order.nickname, order.username)] : []),
+    formatMoney(order.amount),
+    formatPaymentMethodLabel(order.payment_method),
+    statusMeta(order.status).label,
+    formatDate(order.created_at),
+    formatDate(order.paid_at),
+    order.note || '',
+  ])
+  downloadCsv('recharge-orders.csv', headers, rows)
+  notice.success(tr('已导出当前页订单 CSV'))
+}
+
 onMounted(() => {
+  void refreshPublicSiteSettings()
   void loadOrders()
+})
+
+onBeforeUnmount(() => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer)
 })
 
 onUnmounted(() => {
@@ -351,782 +686,866 @@ onUnmounted(() => {
 
 <template>
   <main class="orders-page" role="main">
-    <header class="orders-header">
-      <div class="orders-header-title">
-        <div class="orders-title-row">
-          <Receipt :size="24" class="orders-title-icon" aria-hidden="true" />
-          <h1>{{ tr('订单管理') }}</h1>
-        </div>
-        <p class="orders-header-desc">
-          <span v-if="auth.deploymentRole === 'studio'">{{ tr('本部署的团队充值订单，款项按本部署支付配置收取。') }}</span>
-          <span v-else-if="auth.isSuperAdmin">{{ tr('全平台充值订单总览 · 主动查单与自动维护') }}</span>
-          <span v-else>{{ tr('我的充值订单与支付状态记录') }}</span>
-        </p>
-      </div>
-      <div class="orders-header-actions">
-        <AppButton variant="secondary" size="sm" :loading="loading" @click="loadOrders">
+    <AppPageHeader :title="tr('订单管理')" :subtitle="headerSubtitle">
+      <template #actions>
+        <AppButton
+          v-if="activeTeamForRecharge && onlinePaymentEnabled"
+          type="button"
+          variant="primary"
+          size="sm"
+          @click="openNewRechargeModal"
+        >
+          <Plus :size="15" aria-hidden="true" />
+          <span>{{ tr('发起充值') }}</span>
+        </AppButton>
+
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="!orders.length || loading"
+          @click="exportOrdersCsv"
+        >
+          <Download :size="14" aria-hidden="true" />
+          <span>{{ tr('导出 CSV') }}</span>
+        </AppButton>
+
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :loading="loading"
+          @click="loadOrders"
+        >
           <RefreshCw :size="14" aria-hidden="true" />
           <span>{{ tr('刷新列表') }}</span>
         </AppButton>
-      </div>
-    </header>
+      </template>
+    </AppPageHeader>
 
-    <!-- 筛选工具栏 -->
-    <section class="orders-toolbar" :aria-label="tr('订单筛选与搜索')">
-      <div class="orders-filter-tabs" role="tablist">
+    <AppStatRibbon
+      :items="summaryStats"
+      :aria-label="tr('充值订单统计概览')"
+      :busy="loading"
+      has-cost
+    />
+
+    <AppDataTableCard
+      :loading="loading && !orders.length"
+      :refreshing="loading && orders.length > 0"
+      :loading-text="tr('正在加载订单数据…')"
+      :empty="!orders.length"
+      :empty-icon="Receipt"
+      :empty-title="tr('暂无符合条件的充值订单')"
+      :empty-description="tr('充值订单支持待支付15分钟自动超时维护')"
+      :table-aria-label="tr('充值订单列表')"
+      :page="page"
+      :page-size="pageSize"
+      :total="totalOrders"
+      @page-change="changePage"
+      @size-change="changePageSize"
+    >
+      <template #toolbar>
+        <div class="toolbar-left">
+          <form class="orders-search-form" @submit.prevent="handleSearch">
+            <AppSearchInput
+              v-model="searchKeyword"
+              density="compact"
+              class="orders-search-box"
+              input-class="orders-search-input"
+              :aria-label="tr('搜索订单')"
+              :placeholder="auth.isSuperAdmin ? tr('搜索订单号 / 流水号 / 团队 / 用户…') : tr('搜索订单号 / 备注…')"
+            />
+          </form>
+
+          <AppSelect
+            :model-value="selectedStatus"
+            density="compact"
+            :options="statusFilterOptions"
+            :ariaLabel="tr('订单状态筛选')"
+            @update:model-value="handleStatusFilter"
+          />
+          <AppDateRangeFilter
+            v-model="dateRange"
+            density="compact"
+            :label="tr('创建')"
+            :aria-label="tr('按创建时间筛选')"
+          />
+          <AppButton
+            v-if="hasActiveFilters"
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="toolbar-reset-btn"
+            @click="resetFilters"
+          >
+            <RotateCcw :size="13" aria-hidden="true" />
+            {{ tr('重置') }}
+          </AppButton>
+        </div>
+      </template>
+
+      <template v-if="hasActiveFilters" #emptyActions>
+        <AppButton type="button" variant="secondary" size="sm" @click="resetFilters">
+          {{ tr('清空筛选条件') }}
+        </AppButton>
+      </template>
+
+      <table class="app-data-table orders-table">
+        <thead>
+          <tr>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="out_trade_no" :label="tr('商户订单号')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="team_name" :label="tr('充值目标团队')" />
+            </th>
+            <th v-if="auth.isSuperAdmin" scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="username" :label="tr('充值用户')" />
+            </th>
+            <th scope="col" class="is-numeric">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="amount" :label="tr('充值金额')" />
+            </th>
+            <th scope="col">{{ tr('支付方式') }}</th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="status" :label="tr('订单状态')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="created_at" :label="tr('创建时间')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="paid_at" :label="tr('支付时间')" />
+            </th>
+            <th scope="col" class="col-actions">{{ tr('操作') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="order in displayOrders" :key="order.id" class="orders-table-row">
+            <td class="col-orderno">
+              <div class="order-no-cell">
+                <span class="order-no-text" :title="order.out_trade_no">{{ order.out_trade_no }}</span>
+                <button
+                  type="button"
+                  class="copy-btn"
+                  :aria-label="tr('复制订单号')"
+                  :title="tr('复制订单号')"
+                  @click="handleCopy(order.out_trade_no)"
+                >
+                  <Check v-if="copiedKey === order.out_trade_no" :size="12" class="is-copied" />
+                  <Copy v-else :size="12" />
+                </button>
+              </div>
+              <div v-if="order.transaction_id" class="order-txn-sub">
+                {{ tr('流水：') }}{{ order.transaction_id }}
+              </div>
+              <div v-if="order.note" class="order-note-text" :title="order.note">{{ order.note }}</div>
+            </td>
+
+            <td>
+              <span class="team-name">{{ order.team_name || '-' }}</span>
+            </td>
+
+            <td v-if="auth.isSuperAdmin">
+              <span class="user-nickname">{{ formatUserDisplay(order.nickname, order.username) }}</span>
+            </td>
+
+            <td class="is-numeric">
+              <span class="amount-val">¥ {{ formatMoney(order.amount) }}</span>
+            </td>
+
+            <td>
+              <AppBadge :tone="isAlipayMethod(order.payment_method) ? 'info' : 'neutral'">
+                {{ formatPaymentMethodLabel(order.payment_method) }}
+              </AppBadge>
+            </td>
+
+            <td>
+              <AppBadge class="status-badge" :tone="statusMeta(order.status).tone">{{ statusMeta(order.status).label }}</AppBadge>
+            </td>
+
+            <td class="col-time">{{ formatDate(order.created_at) }}</td>
+            <td class="col-time">{{ formatDate(order.paid_at) }}</td>
+
+            <td class="col-actions">
+              <div class="app-table-actions">
+                <AppButton
+                  v-if="order.status === 'pending' && order.code_url"
+                  variant="primary"
+                  size="sm"
+                  class="pay-btn"
+                  @click="openPayModal(order)"
+                >
+                  <QrCode :size="13" aria-hidden="true" />
+                  <span>{{ tr('去支付') }}</span>
+                </AppButton>
+
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  class="detail-btn"
+                  @click="detailOrder = order"
+                >
+                  <Eye :size="13" aria-hidden="true" />
+                  <span>{{ tr('详情') }}</span>
+                </AppButton>
+
+                <AppButton
+                  variant="ghost"
+                  size="sm"
+                  class="sync-btn"
+                  :loading="syncingOrderNo === order.out_trade_no"
+                  :title="tr('主动向微信商户平台查询支付状态')"
+                  @click="handleSync(order)"
+                >
+                  <RefreshCw :size="13" aria-hidden="true" />
+                  <span>{{ tr('同步') }}</span>
+                </AppButton>
+
+                <AppButton
+                  v-if="auth.isSuperAdmin && ['paid', 'refunding'].includes(order.status)"
+                  variant="ghost"
+                  size="sm"
+                  class="refund-btn"
+                  :title="tr('微信原路退回并扣回团队余额')"
+                  @click="openRefundModal(order)"
+                >
+                  <RotateCcw :size="13" aria-hidden="true" />
+                  <span>{{ tr('退款') }}</span>
+                </AppButton>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </AppDataTableCard>
+
+    <!-- 1. 发起充值弹窗 -->
+    <AppModalDialog
+      :open="showRechargeModal"
+      :title="tr('团队账户充值')"
+      :subtitle="activeTeamForRecharge ? tr('充值目标团队：{p0}', { p0: activeTeamForRecharge.team_name }) : ''"
+      :icon="CreditCard"
+      width="sm"
+      as-form
+      :busy="creatingRecharge"
+      @close="showRechargeModal = false"
+      @submit="submitNewRecharge"
+    >
+      <div v-if="enabledPaymentChannels.length > 1" class="payment-channel-pills" role="radiogroup" :aria-label="tr('选择支付方式')">
         <button
-          v-for="item in statusFilters"
-          :key="item.value"
+          v-if="enabledPaymentChannels.includes('wxpay')"
           type="button"
-          class="orders-tab-btn"
-          :class="{ 'is-active': selectedStatus === item.value }"
-          role="tab"
-          :aria-selected="selectedStatus === item.value"
-          @click="handleStatusFilter(item.value)"
+          class="channel-pill"
+          :class="{ 'is-active': rechargeChannel === 'wxpay' }"
+          @click="rechargeChannel = 'wxpay'"
         >
-          {{ item.label }}
+          {{ tr('微信支付') }}
+        </button>
+        <button
+          v-if="enabledPaymentChannels.includes('alipay')"
+          type="button"
+          class="channel-pill is-alipay"
+          :class="{ 'is-active': rechargeChannel === 'alipay' }"
+          @click="rechargeChannel = 'alipay'"
+        >
+          {{ tr('支付宝') }}
         </button>
       </div>
 
-      <form class="orders-search-form" @submit.prevent="handleSearch">
-        <div class="orders-search-input-wrap">
-          <Search :size="16" class="orders-search-icon" aria-hidden="true" />
-          <input
-            v-model="searchKeyword"
-            type="search"
-            class="orders-search-input"
-            :placeholder="auth.isSuperAdmin ? tr('搜索订单号 / 流水号 / 团队 / 用户 / 备注') : tr('搜索订单号 / 备注')"
-          />
-        </div>
-        <AppButton variant="secondary" size="sm" type="submit">
-          {{ tr('搜索') }}
+      <div class="preset-pills">
+        <button
+          v-for="preset in quickAmountPills"
+          :key="preset"
+          type="button"
+          class="preset-pill"
+          :class="{ 'is-active': rechargeAmount === preset }"
+          @click="rechargeAmount = preset"
+        >
+          ¥{{ preset }}
+        </button>
+      </div>
+
+      <label class="app-modal-field">
+        <span>{{ tr('充值金额（元）') }}</span>
+        <input
+          v-model="rechargeAmount"
+          type="number"
+          :min="minRechargeAmount"
+          :max="maxRechargeAmount"
+          step="0.01"
+          required
+          :placeholder="tr('请输入充值金额')"
+        />
+      </label>
+
+      <label class="app-modal-field">
+        <span>{{ tr('订单备注（可选）') }}</span>
+        <input
+          v-model="rechargeNote"
+          type="text"
+          maxlength="120"
+          :placeholder="tr('如：短剧项目预算充值')"
+        />
+      </label>
+
+      <template #footer>
+        <AppButton type="button" variant="secondary" size="sm" :disabled="creatingRecharge" @click="showRechargeModal = false">
+          {{ tr('取消') }}
         </AppButton>
-      </form>
-    </section>
+        <AppButton type="submit" variant="primary" size="sm" :loading="creatingRecharge">
+          <QrCode :size="14" aria-hidden="true" />
+          {{ rechargeChannel === 'alipay' ? tr('发起支付宝充值') : tr('生成微信支付二维码') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
 
-    <!-- 订单列表主体表格 -->
-    <section class="orders-panel" aria-labelledby="orders-list-heading">
-      <h2 id="orders-list-heading" class="sr-only">{{ tr('充值订单列表') }}</h2>
-
-      <div v-if="loading && !orders.length" class="orders-loading-state">
-        <LoaderCircle class="is-spinning" :size="32" aria-hidden="true" />
-        <span>{{ tr('正在加载订单数据…') }}</span>
-      </div>
-
-      <div v-else-if="!orders.length" class="orders-empty-state">
-        <Receipt :size="48" class="orders-empty-icon" aria-hidden="true" />
-        <p class="orders-empty-text">{{ tr('暂无符合条件的充值订单') }}</p>
-        <span class="orders-empty-subtext">{{ tr('充值订单支持待支付15分钟自动超时维护') }}</span>
-      </div>
-
-      <div v-else class="orders-table-wrapper">
-        <table class="orders-table">
-          <thead>
-            <tr>
-              <th>{{ tr('商户订单号') }}</th>
-              <th>{{ tr('充值目标团队') }}</th>
-              <th v-if="auth.isSuperAdmin">{{ tr('充值用户') }}</th>
-              <th>{{ tr('充值金额') }}</th>
-              <th>{{ tr('支付方式') }}</th>
-              <th>{{ tr('订单状态') }}</th>
-              <th>{{ tr('创建时间') }}</th>
-              <th>{{ tr('支付时间') }}</th>
-              <th class="actions-header">{{ tr('操作') }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="order in orders" :key="order.id" class="orders-table-row">
-              <td class="col-orderno">
-                <div class="order-no-cell">
-                  <span class="order-no-text" :title="order.out_trade_no">{{ order.out_trade_no }}</span>
-                  <button
-                    type="button"
-                    class="copy-btn"
-                    :aria-label="tr('复制订单号')"
-                    :title="tr('复制订单号')"
-                    @click="handleCopy(order.out_trade_no)"
-                  >
-                    <Check v-if="copiedOrderNo === order.out_trade_no" :size="13" class="is-copied" />
-                    <Copy v-else :size="13" />
-                  </button>
-                </div>
-                <div v-if="order.note" class="order-note-text" :title="order.note">{{ order.note }}</div>
-              </td>
-
-              <td class="col-team">
-                <span class="team-name">{{ order.team_name || '-' }}</span>
-              </td>
-
-              <td v-if="auth.isSuperAdmin" class="col-user">
-                <div class="user-info-cell">
-                  <span class="user-nickname">{{ formatUserDisplay(order.nickname, order.username) }}</span>
-                </div>
-              </td>
-
-              <td class="col-amount">
-                <span class="amount-val">¥ {{ formatMoney(order.amount) }}</span>
-              </td>
-
-              <td class="col-method">
-                <span class="method-tag">{{ tr('微信支付') }}</span>
-              </td>
-
-              <td class="col-status">
-                <span class="status-badge" :class="statusMeta(order.status).className">
-                  <component :is="statusMeta(order.status).icon" :size="12" class="status-icon" aria-hidden="true" />
-                  <span>{{ statusMeta(order.status).label }}</span>
-                </span>
-              </td>
-
-              <td class="col-time">{{ formatDate(order.created_at) }}</td>
-              <td class="col-time">{{ formatDate(order.paid_at) }}</td>
-
-              <td class="col-actions">
-                <div class="actions-group">
-                  <!-- 待支付订单且有二维码URL：支持继续扫码支付 -->
-                  <AppButton
-                    v-if="order.status === 'pending' && order.code_url"
-                    variant="primary"
-                    size="sm"
-                    class="pay-btn"
-                    @click="openPayModal(order)"
-                  >
-                    <QrCode :size="13" aria-hidden="true" />
-                    <span>{{ tr('去支付') }}</span>
-                  </AppButton>
-
-                  <!-- 主动同步微信最新支付状态 -->
-                  <AppButton
-                    variant="ghost"
-                    size="sm"
-                    class="sync-btn"
-                    :loading="syncingOrderNo === order.out_trade_no"
-                    :title="tr('主动向微信商户平台查询支付状态')"
-                    @click="handleSync(order)"
-                  >
-                    <RefreshCw :size="13" aria-hidden="true" />
-                    <span>{{ tr('同步') }}</span>
-                  </AppButton>
-
-                  <!-- 超管退款 -->
-                  <AppButton
-                    v-if="auth.isSuperAdmin && ['paid', 'refunding'].includes(order.status)"
-                    variant="ghost"
-                    size="sm"
-                    class="refund-btn"
-                    :title="tr('微信原路退回并扣回团队余额')"
-                    @click="openRefundModal(order)"
-                  >
-                    <RotateCcw :size="13" aria-hidden="true" />
-                    <span>{{ tr('退款') }}</span>
-                  </AppButton>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        <div class="orders-pagination-wrap">
-          <AppPagination
-            :page="page"
-            :page-size="pageSize"
-            :total="totalOrders"
-            @page-change="changePage"
-            @size-change="changePageSize"
-          />
-        </div>
-      </div>
-    </section>
-
-    <!-- 继续扫码付款弹窗 -->
-    <div v-if="payingOrder" class="modal-backdrop" @click.self="closePayModal">
-      <div class="pay-modal-card" role="dialog" aria-modal="true" :aria-label="tr('微信扫码支付')">
-        <div class="pay-modal-header">
-          <h3 class="pay-modal-title">
-            <CreditCard :size="18" aria-hidden="true" />
-            <span>{{ tr('微信扫码支付') }}</span>
-          </h3>
-          <button type="button" class="modal-close-btn" :aria-label="tr('关闭')" @click="closePayModal">
-            <X :size="18" aria-hidden="true" />
-          </button>
+    <!-- 2. 订单详情弹窗 -->
+    <AppModalDialog
+      :open="Boolean(detailOrder)"
+      :title="tr('充值订单详情')"
+      :subtitle="detailOrder ? detailOrder.out_trade_no : ''"
+      :icon="Receipt"
+      width="md"
+      @close="detailOrder = null"
+    >
+      <template v-if="detailOrder">
+        <div class="detail-amount-hero">
+          <div>
+            <span class="detail-hero-label">{{ tr('订单金额') }}</span>
+            <strong class="detail-hero-value">¥ {{ formatMoney(detailOrder.amount) }}</strong>
+          </div>
+          <AppBadge :tone="statusMeta(detailOrder.status).tone">
+            {{ statusMeta(detailOrder.status).label }}
+          </AppBadge>
         </div>
 
-        <div class="pay-modal-body">
-          <div class="pay-info-summary">
-            <span class="pay-amount-display">¥ {{ formatMoney(payingOrder.amount) }}</span>
-            <span class="pay-orderno-text">{{ tr('订单号：{p0}', { p0: payingOrder.out_trade_no }) }}</span>
-            <span class="pay-team-text">{{ tr('充值目标：{p0}', { p0: payingOrder.team_name }) }}</span>
+        <dl class="detail-grid">
+          <div class="detail-row">
+            <dt>{{ tr('商户订单号') }}</dt>
+            <dd class="font-mono">
+              <span>{{ detailOrder.out_trade_no }}</span>
+              <button type="button" class="copy-btn" @click="handleCopy(detailOrder.out_trade_no)">
+                <Check v-if="copiedKey === detailOrder.out_trade_no" :size="12" class="is-copied" />
+                <Copy v-else :size="12" />
+              </button>
+            </dd>
           </div>
 
-          <div v-if="payingOrder.status === 'paid'" class="pay-state-success">
-            <CheckCircle2 :size="54" class="success-icon" />
-            <h4>{{ tr('支付成功！') }}</h4>
-            <p>{{ tr('团队余额已更新，正在关闭窗口…') }}</p>
+          <div class="detail-row">
+            <dt>{{ tr('微信支付单号') }}</dt>
+            <dd class="font-mono">
+              <span>{{ detailOrder.transaction_id || '—' }}</span>
+              <button
+                v-if="detailOrder.transaction_id"
+                type="button"
+                class="copy-btn"
+                @click="handleCopy(detailOrder.transaction_id!)"
+              >
+                <Check v-if="copiedKey === detailOrder.transaction_id" :size="12" class="is-copied" />
+                <Copy v-else :size="12" />
+              </button>
+            </dd>
           </div>
 
-          <div v-else-if="payingOrder.status === 'expired' || remainingSeconds === 0" class="pay-state-expired">
-            <XCircle :size="54" class="expired-icon" />
-            <h4>{{ tr('订单已超时过期') }}</h4>
-            <p>{{ tr('待支付订单有效时间为 15 分钟，请重新发起充值。') }}</p>
+          <div class="detail-row">
+            <dt>{{ tr('充值目标团队') }}</dt>
+            <dd>{{ detailOrder.team_name || `ID #${detailOrder.team_id}` }}</dd>
           </div>
 
-          <div v-else class="qrcode-wrapper">
+          <div v-if="auth.isSuperAdmin || detailOrder.nickname || detailOrder.username" class="detail-row">
+            <dt>{{ tr('发起用户') }}</dt>
+            <dd>{{ formatUserDisplay(detailOrder.nickname, detailOrder.username) }}</dd>
+          </div>
+
+          <div class="detail-row">
+            <dt>{{ tr('支付渠道') }}</dt>
+            <dd>{{ formatPaymentMethodLabel(detailOrder.payment_method, true) }}</dd>
+          </div>
+
+          <div class="detail-row">
+            <dt>{{ tr('创建时间') }}</dt>
+            <dd>{{ formatDate(detailOrder.created_at) }}</dd>
+          </div>
+
+          <div class="detail-row">
+            <dt>{{ tr('支付完成时间') }}</dt>
+            <dd>{{ formatDate(detailOrder.paid_at) }}</dd>
+          </div>
+
+          <div v-if="detailOrder.expires_at" class="detail-row">
+            <dt>{{ tr('超时截止时间') }}</dt>
+            <dd>{{ formatDate(detailOrder.expires_at) }}</dd>
+          </div>
+
+          <div v-if="detailOrder.note" class="detail-row">
+            <dt>{{ tr('订单备注') }}</dt>
+            <dd>{{ detailOrder.note }}</dd>
+          </div>
+
+          <template v-if="detailOrder.refund_id || detailOrder.refunded_at || detailOrder.refund_reason">
+            <div class="detail-row">
+              <dt>{{ tr('退款单号') }}</dt>
+              <dd class="font-mono">{{ detailOrder.refund_id || '—' }}</dd>
+            </div>
+            <div class="detail-row">
+              <dt>{{ tr('退款时间') }}</dt>
+              <dd>{{ formatDate(detailOrder.refunded_at) }}</dd>
+            </div>
+            <div class="detail-row">
+              <dt>{{ tr('退款原因') }}</dt>
+              <dd>{{ detailOrder.refund_reason || '—' }}</dd>
+            </div>
+          </template>
+        </dl>
+      </template>
+
+      <template #footer>
+        <AppButton
+          v-if="detailOrder"
+          type="button"
+          variant="ghost"
+          size="sm"
+          :loading="syncingOrderNo === detailOrder.out_trade_no"
+          @click="handleSync(detailOrder)"
+        >
+          <RefreshCw :size="13" aria-hidden="true" />
+          {{ tr('同步微信状态') }}
+        </AppButton>
+        <AppButton type="button" variant="secondary" size="sm" @click="detailOrder = null">
+          {{ tr('关闭') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
+
+    <!-- 3. 继续扫码付款弹窗 -->
+    <AppModalDialog
+      :open="Boolean(payingOrder)"
+      :title="isAlipayMethod(payingOrder?.payment_method) ? tr('支付宝支付') : tr('微信扫码支付')"
+      :icon="CreditCard"
+      width="sm"
+      @close="closePayModal"
+    >
+      <template v-if="payingOrder">
+        <div class="pay-info-summary">
+          <span class="pay-amount-display">¥ {{ formatMoney(payingOrder.amount) }}</span>
+          <span class="pay-meta-text">{{ tr('订单号：{p0}', { p0: payingOrder.out_trade_no }) }}</span>
+          <span v-if="payingOrder.team_name" class="pay-meta-text">
+            {{ tr('充值目标：{p0}', { p0: payingOrder.team_name }) }}
+          </span>
+        </div>
+
+        <div v-if="payingOrder.status === 'paid'" class="pay-state-box is-success">
+          <CheckCircle2 :size="48" class="state-icon" />
+          <h4>{{ tr('支付成功！') }}</h4>
+          <p>{{ tr('团队余额已更新，正在关闭窗口…') }}</p>
+        </div>
+
+        <div v-else-if="payingOrder.status === 'expired' || remainingSeconds === 0" class="pay-state-box is-expired">
+          <XCircle :size="48" class="state-icon" />
+          <h4>{{ tr('订单已超时过期') }}</h4>
+          <p>{{ tr('待支付订单有效时间为 15 分钟，请重新发起充值。') }}</p>
+        </div>
+
+        <div v-else class="qrcode-wrapper">
+          <template v-if="isAlipayPageRedirect(payingOrder)">
+            <div class="alipay-redirect-box">
+              <p>{{ tr('已为您生成支付宝收银台支付链接，请在新标签页完成付款：') }}</p>
+              <a
+                v-if="payingOrder?.code_url"
+                :href="payingOrder.code_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="alipay-open-link"
+              >
+                <ExternalLink :size="14" aria-hidden="true" />
+                {{ tr('前往支付宝收银台支付') }}
+              </a>
+            </div>
+          </template>
+          <template v-else>
             <div v-if="qrCodeLoading" class="qrcode-loading">
-              <LoaderCircle class="is-spinning" :size="32" aria-hidden="true" />
+              <LoaderCircle class="is-spinning" :size="28" aria-hidden="true" />
               <span>{{ tr('正在加载二维码…') }}</span>
             </div>
             <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('微信支付二维码')" class="qrcode-img" />
             <div v-else class="qrcode-fail">
               <p>{{ tr('未获取到二维码，请点击同步或重新下单') }}</p>
             </div>
+          </template>
 
-            <div class="qrcode-instructions">
-              <p class="qrcode-tip">
-                <QrCode :size="16" aria-hidden="true" />
-                {{ tr('请使用手机微信扫一扫完成支付') }}
-              </p>
-              <p class="qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭页面') }}</p>
-              <div class="countdown-badge" :class="{ 'is-expiring': remainingSeconds < 180 }">
-                <Clock :size="13" aria-hidden="true" />
-                <span>{{ tr('订单有效期剩余：{p0}', { p0: formattedCountdown }) }}</span>
-              </div>
+          <div class="qrcode-instructions">
+            <p class="qrcode-tip">
+              <QrCode :size="15" aria-hidden="true" />
+              {{ isAlipayMethod(payingOrder?.payment_method) ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
+            </p>
+            <p class="qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭页面') }}</p>
+            <div class="countdown-badge" :class="{ 'is-expiring': remainingSeconds < 180 }">
+              <Clock :size="13" aria-hidden="true" />
+              <span>{{ tr('订单有效期剩余：{p0}', { p0: formattedCountdown }) }}</span>
             </div>
           </div>
         </div>
+      </template>
 
-        <div class="pay-modal-footer">
-          <AppButton variant="secondary" size="sm" @click="closePayModal">
-            {{ tr('关闭') }}
-          </AppButton>
-          <AppButton
-            v-if="payingOrder.status === 'pending' && remainingSeconds > 0"
-            variant="ghost"
-            size="sm"
-            :loading="syncingOrderNo === payingOrder.out_trade_no"
-            @click="handleSync(payingOrder)"
-          >
-            {{ tr('主动查询支付结果') }}
-          </AppButton>
-        </div>
-      </div>
-    </div>
+      <template #footer>
+        <AppButton variant="secondary" size="sm" @click="closePayModal">
+          {{ tr('关闭') }}
+        </AppButton>
+        <AppButton
+          v-if="payingOrder && payingOrder.status === 'pending' && remainingSeconds > 0"
+          variant="ghost"
+          size="sm"
+          :loading="syncingOrderNo === payingOrder.out_trade_no"
+          @click="handleSync(payingOrder)"
+        >
+          {{ tr('主动查询支付结果') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
 
-    <!-- 超管退款确认弹窗 -->
-    <div
-      v-if="refundingOrder"
-      class="pay-modal-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="refund-modal-title"
-      @click.self="closeRefundModal"
+    <!-- 4. 超管退款确认弹窗 -->
+    <AppModalDialog
+      :open="Boolean(refundingOrder)"
+      :title="tr('充值订单退款')"
+      :icon="RotateCcw"
+      tone="danger"
+      width="md"
+      :busy="refundSubmitting"
+      class="refund-modal-card"
+      @close="closeRefundModal"
     >
-      <div class="refund-modal-card">
-        <div class="pay-modal-header">
-          <div class="pay-modal-title-row">
-            <RotateCcw :size="18" class="refund-title-icon" aria-hidden="true" />
-            <h3 id="refund-modal-title">{{ tr('充值订单退款') }}</h3>
-          </div>
-          <button
-            type="button"
-            class="pay-modal-close"
-            :aria-label="tr('关闭')"
-            @click="closeRefundModal"
-          >
-            <X :size="18" />
-          </button>
-        </div>
-
-        <div class="refund-modal-body">
-          <div class="refund-warning-box">
-            <AlertTriangle :size="20" class="refund-warning-icon" aria-hidden="true" />
-            <div class="refund-warning-content">
-              <strong>{{ tr('退款扣回说明') }}</strong>
-              <p>
-                {{
-                  tr(
-                    '确认后将向微信发起原路退款，并自动从「{p0}」扣回充值金额 ¥{p1}。若该团队当前可用余额不足以扣回，系统将拒绝退款。',
-                    { p0: refundingOrder.team_name, p1: formatMoney(refundingOrder.amount) }
-                  )
-                }}
-              </p>
-            </div>
-          </div>
-
-          <div class="refund-order-details">
-            <div class="refund-detail-row">
-              <span class="detail-label">{{ tr('商户订单号') }}</span>
-              <span class="detail-value font-mono">{{ refundingOrder.out_trade_no }}</span>
-            </div>
-            <div class="refund-detail-row">
-              <span class="detail-label">{{ tr('充值目标团队') }}</span>
-              <span class="detail-value">{{ refundingOrder.team_name }}</span>
-            </div>
-            <div class="refund-detail-row">
-              <span class="detail-label">{{ tr('充值金额') }}</span>
-              <span class="detail-value text-amount">¥ {{ formatMoney(refundingOrder.amount) }}</span>
-            </div>
-            <div v-if="refundingOrder.nickname || refundingOrder.username" class="refund-detail-row">
-              <span class="detail-label">{{ tr('充值用户') }}</span>
-              <span class="detail-value">{{ formatUserDisplay(refundingOrder.nickname, refundingOrder.username) }}</span>
-            </div>
-          </div>
-
-          <div class="refund-reason-field">
-            <label for="refund-reason-input" class="refund-reason-label">
-              {{ tr('退款原因（可选）') }}
-            </label>
-            <input
-              id="refund-reason-input"
-              v-model="refundReason"
-              type="text"
-              class="refund-reason-input"
-              maxlength="200"
-              :placeholder="tr('如：用户协商退款 / 误操作充值')"
-            />
+      <template v-if="refundingOrder">
+        <div class="refund-warning-box">
+          <AlertTriangle :size="18" class="refund-warning-icon" aria-hidden="true" />
+          <div class="refund-warning-content">
+            <strong>{{ tr('退款扣回说明') }}</strong>
+            <p>
+              {{
+                tr(
+                  '确认后将向微信发起原路退款，并自动从「{p0}」扣回充值金额 ¥{p1}。若该团队当前可用余额不足以扣回，系统将拒绝退款。',
+                  { p0: refundingOrder.team_name, p1: formatMoney(refundingOrder.amount) },
+                )
+              }}
+            </p>
           </div>
         </div>
 
-        <div class="pay-modal-footer">
-          <AppButton variant="secondary" size="sm" :disabled="refundSubmitting" @click="closeRefundModal">
-            {{ tr('取消') }}
-          </AppButton>
-          <AppButton
-            variant="danger"
-            size="sm"
-            :loading="refundSubmitting"
-            @click="submitRefund"
-          >
-            {{ tr('确认退款并扣款') }}
-          </AppButton>
-        </div>
-      </div>
-    </div>
+        <dl class="detail-grid">
+          <div class="detail-row">
+            <dt>{{ tr('商户订单号') }}</dt>
+            <dd class="font-mono">{{ refundingOrder.out_trade_no }}</dd>
+          </div>
+          <div class="detail-row">
+            <dt>{{ tr('充值目标团队') }}</dt>
+            <dd>{{ refundingOrder.team_name }}</dd>
+          </div>
+          <div class="detail-row">
+            <dt>{{ tr('充值金额') }}</dt>
+            <dd class="amount-val">¥ {{ formatMoney(refundingOrder.amount) }}</dd>
+          </div>
+          <div v-if="refundingOrder.nickname || refundingOrder.username" class="detail-row">
+            <dt>{{ tr('充值用户') }}</dt>
+            <dd>{{ formatUserDisplay(refundingOrder.nickname, refundingOrder.username) }}</dd>
+          </div>
+        </dl>
+
+        <label class="app-modal-field">
+          <span>{{ tr('退款原因（可选）') }}</span>
+          <input
+            id="refund-reason-input"
+            v-model="refundReason"
+            type="text"
+            class="refund-reason-input"
+            maxlength="200"
+            :placeholder="tr('如：用户协商退款 / 误操作充值')"
+          />
+        </label>
+      </template>
+
+      <template #footer>
+        <AppButton variant="secondary" size="sm" :disabled="refundSubmitting" @click="closeRefundModal">
+          {{ tr('取消') }}
+        </AppButton>
+        <AppButton variant="danger" size="sm" :loading="refundSubmitting" @click="submitRefund">
+          {{ tr('确认退款并扣款') }}
+        </AppButton>
+      </template>
+    </AppModalDialog>
   </main>
 </template>
 
 <style scoped>
 .orders-page {
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 28px 24px 48px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
-}
-
-.orders-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 16px;
-  flex-wrap: wrap;
+  min-height: 100%;
+  padding: 26px 30px 56px;
+  color: var(--app-text);
+  background: var(--app-canvas);
 }
 
-.orders-header-title {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.orders-page :deep(.app-page-header) {
+  margin-bottom: 0;
 }
 
-.orders-title-row {
+.toolbar-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
-.orders-title-icon {
-  color: var(--app-accent, #5b5cf6);
-}
-
-.orders-header-title h1 {
-  margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--app-text, #1e293b);
-  letter-spacing: -0.02em;
-}
-
-.orders-header-desc {
-  margin: 0;
-  font-size: 13px;
-  color: var(--app-text-muted, #64748b);
-}
-
-.orders-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.orders-filter-tabs {
-  display: inline-flex;
-  background: var(--app-surface-muted, #f1f5f9);
-  padding: 3px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border, #e2e8f0);
-}
-
-.orders-tab-btn {
-  border: none;
-  background: transparent;
-  padding: 6px 14px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--app-text-muted, #64748b);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.orders-tab-btn:hover {
-  color: var(--app-text, #1e293b);
-}
-
-.orders-tab-btn.is-active {
-  background: var(--app-surface, #ffffff);
-  color: var(--app-accent, #5b5cf6);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+.toolbar-reset-btn {
+  height: 34px;
+  padding: 0 10px;
 }
 
 .orders-search-form {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-grow: 1;
-  max-width: 420px;
+  flex: 0 1 280px;
+  min-width: 220px;
+  max-width: 300px;
 }
 
-.orders-search-input-wrap {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: 100%;
-}
-
-.orders-search-icon {
-  position: absolute;
-  left: 10px;
-  color: var(--app-text-muted, #94a3b8);
-  pointer-events: none;
-}
-
-.orders-search-input {
-  width: 100%;
-  height: 36px;
-  padding: 0 12px 0 34px;
-  border: 1px solid var(--app-border, #e2e8f0);
-  border-radius: 8px;
-  background: var(--app-surface, #ffffff);
-  color: var(--app-text, #1e293b);
-  font-size: 13px;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.orders-search-input:focus {
-  border-color: var(--app-accent, #5b5cf6);
-  box-shadow: 0 0 0 3px rgba(91, 92, 246, 0.15);
-}
-
-.orders-panel {
-  background: var(--app-surface, #ffffff);
-  border: 1px solid var(--app-border, #e2e8f0);
-  border-radius: 14px;
-  overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
-}
-
-.orders-loading-state,
-.orders-empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 64px 24px;
-  color: var(--app-text-muted, #64748b);
-  font-size: 14px;
-}
-
-.orders-empty-icon {
-  color: var(--app-border, #cbd5e1);
-}
-
-.orders-empty-text {
-  margin: 0;
-  font-weight: 600;
-  color: var(--app-text, #1e293b);
-}
-
-.orders-empty-subtext {
-  font-size: 12px;
-  color: var(--app-text-muted, #94a3b8);
-}
-
-.orders-table-wrapper {
-  overflow-x: auto;
-}
-
-.orders-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-  color: var(--app-text, #1e293b);
-  white-space: nowrap;
-}
-
-.orders-table th {
-  text-align: left;
-  padding: 12px 14px;
-  background: var(--app-surface-muted, #f8fafc);
-  border-bottom: 1px solid var(--app-border, #e2e8f0);
-  font-weight: 600;
-  font-size: 12px;
-  color: var(--app-text-muted, #64748b);
-}
-
-.orders-table td {
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--app-border, #e2e8f0);
-  vertical-align: middle;
-}
-
-.orders-table-row:hover {
-  background: var(--app-surface-hover, #f8fafc);
+.orders-search-box {
+  flex: 1 1 auto;
 }
 
 .order-no-cell {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-}
-
-.order-no-text {
-  font-weight: 600;
-  color: var(--app-text, #1e293b);
-}
-
-.copy-btn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-muted, #94a3b8);
-  border-radius: 4px;
-  cursor: pointer;
-  transition: all 0.15s ease;
+  gap: 6px;
 }
 
-.copy-btn:hover {
-  background: var(--app-surface-muted, #f1f5f9);
-  color: var(--app-accent, #5b5cf6);
+.order-no-text,
+.font-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
 }
 
-.is-copied {
-  color: var(--app-success, #10b981);
+.order-txn-sub {
+  margin-top: 2px;
+  color: var(--app-text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
 }
 
 .order-note-text {
-  font-size: 11px;
-  color: var(--app-text-muted, #94a3b8);
   margin-top: 2px;
-  max-width: 220px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+}
+
+.copy-btn {
+  display: inline-grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--app-text-muted);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.copy-btn:hover {
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.copy-btn .is-copied {
+  color: var(--creation-success, #059669);
 }
 
 .team-name {
-  font-weight: 500;
-}
-
-.user-info-cell {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.user-nickname {
-  font-weight: 500;
-}
-
-.user-username {
-  color: var(--app-text-muted, #94a3b8);
-  font-size: 11px;
+  font-weight: 580;
 }
 
 .amount-val {
-  font-weight: 700;
-  color: var(--app-text, #0f172a);
-}
-
-.method-tag {
-  display: inline-block;
-  padding: 2px 6px;
-  background: rgba(16, 185, 129, 0.08);
-  color: #059669;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.status-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.status-badge.is-paid {
-  background: rgba(16, 185, 129, 0.12);
-  color: #059669;
-}
-
-.status-badge.is-refunded {
-  background: rgba(139, 92, 246, 0.12);
-  color: #7c3aed;
-}
-
-.status-badge.is-pending {
-  background: rgba(245, 158, 11, 0.12);
-  color: #d97706;
-}
-
-.status-badge.is-expired {
-  background: rgba(100, 116, 139, 0.12);
-  color: #64748b;
-}
-
-.status-badge.is-closed {
-  background: rgba(100, 116, 139, 0.1);
-  color: #64748b;
-}
-
-.status-badge.is-failed {
-  background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
-}
-
-.status-icon {
-  flex-shrink: 0;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
 }
 
 .col-time {
+  color: var(--app-text-secondary);
   font-size: 12px;
-  color: var(--app-text-muted, #64748b);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.actions-header {
-  text-align: right;
+.refund-btn {
+  color: #dc2626;
 }
 
-.col-actions {
-  text-align: right;
+.refund-btn:hover:not(:disabled) {
+  color: #b91c1c;
+  background: color-mix(in srgb, #ef4444 12%, var(--app-surface));
 }
 
-.actions-group {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
+.preset-pills {
+  display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
-.orders-pagination-wrap {
-  padding: 12px 18px;
-  border-top: 1px solid var(--app-border, #e2e8f0);
+.preset-pill {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 620;
+  cursor: pointer;
+  transition: all 140ms ease;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border-width: 0;
+.preset-pill:hover {
+  color: var(--app-text);
+  border-color: var(--app-border-strong);
 }
 
-/* 支付扫码弹窗 */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.5);
-  backdrop-filter: blur(2px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-  padding: 16px;
+.preset-pill.is-active {
+  color: var(--app-accent);
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
 }
 
-.pay-modal-card {
-  width: 100%;
-  max-width: 400px;
-  background: var(--app-surface, #ffffff);
-  border-radius: 16px;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-  border: 1px solid var(--app-border, #e2e8f0);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.pay-modal-header {
+.detail-amount-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--app-border, #e2e8f0);
+  padding: 13px 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--app-surface-muted) 65%, var(--app-surface));
 }
 
-.pay-modal-title {
+.detail-hero-label {
+  display: block;
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+}
+
+.detail-hero-value {
+  display: block;
+  margin-top: 2px;
+  color: var(--app-text);
+  font-size: 22px;
+  font-weight: 740;
+  font-variant-numeric: tabular-nums;
+}
+
+.detail-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 11px;
+  background: var(--app-surface);
+}
+
+.detail-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--app-text, #1e293b);
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
 }
 
-.modal-close-btn {
+.detail-row dt {
+  color: var(--app-text-secondary);
+  flex-shrink: 0;
+}
+
+.detail-row dd {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  border: none;
-  background: transparent;
-  color: var(--app-text-muted, #64748b);
-  border-radius: 6px;
+  gap: 6px;
+  margin: 0;
+  color: var(--app-text);
+  text-align: right;
+  word-break: break-all;
+}
+
+.payment-channel-pills {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.channel-pill {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 9px;
+  background: var(--app-surface);
+  color: var(--app-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 620;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.modal-close-btn:hover {
-  background: var(--app-surface-muted, #f1f5f9);
-  color: var(--app-text, #1e293b);
+.channel-pill.is-active {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
 }
 
-.pay-modal-body {
-  padding: 20px;
+.channel-pill.is-alipay.is-active {
+  border-color: #1677ff;
+  background: color-mix(in srgb, #1677ff 12%, var(--app-surface));
+  color: #1677ff;
+}
+
+.alipay-redirect-box {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
+  padding: 18px 14px;
+  border: 1px dashed var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface);
   text-align: center;
+}
+
+.alipay-redirect-box p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--app-text-secondary);
+}
+
+.alipay-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 9px;
+  background: #1677ff;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.alipay-open-link:hover {
+  background: #0958d9;
 }
 
 .pay-info-summary {
@@ -1134,50 +1553,49 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  padding: 12px;
+  border-radius: 11px;
+  background: var(--app-surface-muted);
 }
 
 .pay-amount-display {
-  font-size: 28px;
-  font-weight: 800;
-  color: var(--app-accent, #5b5cf6);
-  letter-spacing: -0.02em;
+  color: var(--app-text);
+  font-size: 24px;
+  font-weight: 760;
+  font-variant-numeric: tabular-nums;
 }
 
-.pay-orderno-text,
-.pay-team-text {
+.pay-meta-text {
+  color: var(--app-text-secondary);
   font-size: 12px;
-  color: var(--app-text-muted, #64748b);
 }
 
-.pay-state-success,
-.pay-state-expired {
+.pay-state-box {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  padding: 24px 0;
+  padding: 24px 12px;
+  text-align: center;
 }
 
-.pay-state-success h4,
-.pay-state-expired h4 {
+.pay-state-box.is-success .state-icon {
+  color: var(--creation-success, #059669);
+}
+
+.pay-state-box.is-expired .state-icon {
+  color: var(--app-text-muted);
+}
+
+.pay-state-box h4 {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 16px;
 }
 
-.pay-state-success p,
-.pay-state-expired p {
+.pay-state-box p {
   margin: 0;
-  font-size: 13px;
-  color: var(--app-text-muted, #64748b);
-}
-
-.success-icon {
-  color: var(--app-success, #10b981);
-}
-
-.expired-icon {
-  color: var(--app-danger, #ef4444);
+  color: var(--app-text-secondary);
+  font-size: 12.5px;
 }
 
 .qrcode-wrapper {
@@ -1187,217 +1605,121 @@ onUnmounted(() => {
   gap: 14px;
 }
 
+.qrcode-img {
+  width: 210px;
+  height: 210px;
+  padding: 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: #fff;
+}
+
 .qrcode-loading,
 .qrcode-fail {
-  width: 220px;
-  height: 220px;
-  border-radius: 12px;
-  background: var(--app-surface-muted, #f8fafc);
-  border: 1px dashed var(--app-border, #cbd5e1);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: var(--app-text-muted, #64748b);
-  font-size: 13px;
-}
-
-.qrcode-img {
-  width: 220px;
-  height: 220px;
+  width: 210px;
+  height: 210px;
+  border: 1px dashed var(--app-border);
   border-radius: 12px;
-  border: 1px solid var(--app-border, #e2e8f0);
-  background: #ffffff;
-  padding: 8px;
+  color: var(--app-text-secondary);
+  font-size: 12.5px;
+  text-align: center;
 }
 
 .qrcode-instructions {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .qrcode-tip {
-  margin: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  margin: 0;
+  color: var(--app-text);
   font-size: 13px;
-  font-weight: 600;
-  color: var(--app-text, #1e293b);
+  font-weight: 620;
 }
 
 .qrcode-subtip {
   margin: 0;
+  color: var(--app-text-muted);
   font-size: 12px;
-  color: var(--app-text-muted, #64748b);
 }
 
 .countdown-badge {
-  margin-top: 6px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  background: var(--app-surface-muted, #f1f5f9);
-  color: var(--app-text-muted, #64748b);
   border-radius: 999px;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
 }
 
 .countdown-badge.is-expiring {
-  background: rgba(239, 68, 68, 0.1);
   color: #dc2626;
-}
-
-.pay-modal-footer {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  padding: 14px 20px;
-  border-top: 1px solid var(--app-border, #e2e8f0);
-  background: var(--app-surface-muted, #f8fafc);
-}
-
-.refund-btn {
-  color: var(--app-text-muted, #64748b);
-}
-
-.refund-btn:hover {
-  color: var(--app-danger, #ef4444);
-  background: rgba(239, 68, 68, 0.08);
-}
-
-.refund-modal-card {
-  width: 100%;
-  max-width: 460px;
-  background: var(--app-surface, #ffffff);
-  border-radius: 16px;
-  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 8px 10px -6px rgba(0, 0, 0, 0.1);
-  border: 1px solid var(--app-border, #e2e8f0);
-  overflow: hidden;
-  animation: modal-enter 0.2s ease-out;
-}
-
-.refund-title-icon {
-  color: var(--app-danger, #ef4444);
-}
-
-.refund-modal-body {
-  padding: 20px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  background: color-mix(in srgb, #ef4444 14%, var(--app-surface));
 }
 
 .refund-warning-box {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 12px 14px;
-  background: rgba(239, 68, 68, 0.08);
-  border: 1px solid rgba(239, 68, 68, 0.2);
-  border-radius: 8px;
-  color: #b91c1c;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, #ef4444 32%, var(--app-border));
+  border-radius: 11px;
+  color: var(--app-text);
+  background: color-mix(in srgb, #ef4444 9%, var(--app-surface));
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 
 .refund-warning-icon {
   flex-shrink: 0;
-  margin-top: 1px;
+  margin-top: 2px;
+  color: #dc2626;
 }
 
 .refund-warning-content strong {
   display: block;
-  font-size: 13px;
   margin-bottom: 2px;
+  color: #dc2626;
 }
 
 .refund-warning-content p {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--app-text, #1e293b);
-}
-
-.refund-order-details {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  background: var(--app-surface-muted, #f8fafc);
-  border: 1px solid var(--app-border, #e2e8f0);
-  border-radius: 8px;
-  font-size: 13px;
-}
-
-.refund-detail-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.detail-label {
-  color: var(--app-text-muted, #64748b);
-}
-
-.detail-value {
-  font-weight: 500;
-  color: var(--app-text, #1e293b);
-}
-
-.detail-value.font-mono {
-  font-family: monospace;
-  font-size: 12px;
-}
-
-.detail-value.text-amount {
-  font-weight: 700;
-  color: var(--app-danger, #ef4444);
-}
-
-.refund-reason-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.refund-reason-label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--app-text, #1e293b);
-}
-
-.refund-reason-input {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--app-border, #e2e8f0);
-  border-radius: 6px;
-  font-size: 13px;
-  background: var(--app-surface, #ffffff);
-  color: var(--app-text, #0f172a);
-  outline: none;
-  box-sizing: border-box;
-}
-
-.refund-reason-input:focus {
-  border-color: var(--app-accent, #5b5cf6);
-  box-shadow: 0 0 0 2px rgba(91, 92, 246, 0.15);
+  color: var(--app-text-secondary);
 }
 
 .is-spinning {
-  animation: spin 1s linear infinite;
+  animation: orders-spin 900ms linear infinite;
 }
 
-@keyframes spin {
-  from {
-    transform: rotate(0deg);
-  }
+@keyframes orders-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 760px) {
+  .orders-page {
+    padding: 18px 16px 40px;
+  }
+
+  .orders-search-form {
+    width: 100%;
+    max-width: none;
+    margin-left: 0;
   }
 }
 </style>

@@ -29,6 +29,7 @@ from services.creation_agent.handler import configured_model
 from services.oss import make_upload_key, oss
 from services.voice_design_protocol import VOICE_PROTOCOLS, synthesize_voice
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
+from utils.image_protocol import is_cat_media_model
 from services.platform.call_errors import platform_error_text
 from utils.messages import localized_message as msg
 
@@ -146,9 +147,16 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
         validate_voice_design_pricing(voice_config.pricing)
     except ValueError:
         raise HTTPException(409, msg("请先配置音色设计模型、密钥和价格")) from None
-    text_config = await ai_model_config_controller.get_active_with_legacy_fallback(
-        AiTaskTypeEnum.project_analysis.value, AiTaskTypeEnum.extraction.value, team_id=project.team_id,
-    )
+    try:
+        text_config = await ai_model_config_controller.get_active_with_legacy_fallback(
+            AiTaskTypeEnum.project_analysis.value, AiTaskTypeEnum.extraction.value, team_id=project.team_id,
+        )
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        text_config = await ai_model_config_controller.get_active(
+            AiTaskTypeEnum.creation_agent.value, team_id=project.team_id,
+        )
     language = await general_config_controller.get_prompt_language()
     user_id = ctx.user.id if ctx.user else None
     facts = target.facts(project)
@@ -168,11 +176,19 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
         path = Path(directory) / "sample.wav"
         path.write_bytes(sample.data)
         duration = await _validate_audio_file(path)
-        return await _bind_sample(payload, ctx, project, path, duration, draft)
+        return await _bind_sample(
+            payload,
+            ctx,
+            project,
+            path,
+            duration,
+            draft,
+            keep_local=is_cat_media_model(voice_config),
+        )
 
 
-async def _bind_sample(payload, ctx, project, path, duration, draft):
-    remote = oss.enabled
+async def _bind_sample(payload, ctx, project, path, duration, draft, *, keep_local: bool = False):
+    remote = oss.enabled and not keep_local
     destination = Path(settings.MEDIA_PATH) / "audio-references" / f"{uuid4().hex}.wav"
     key = make_upload_key(project.team_id, "voice-design.wav") if remote else f"/media/audio-references/{destination.name}"
     try:

@@ -205,3 +205,146 @@ async def test_variant_admission_failure_rolls_back_base_queue_and_form_settings
     assert variant.metadata == {'aspect_ratio': '9:16'}
     await assets[0].refresh_from_db()
     assert not assets[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_batch_applies_scene_reference_layout_only_to_scene_assets_and_variants(
+    client,
+    configured_creation_agent,
+    editor_headers,
+):
+    from models.config import GeneralConfig
+
+    await GeneralConfig.update_or_create(defaults={'prompt_language': 'zh'}, id=1)
+    novel = await Novel.create(name='Batch scene layout switch')
+    person = await Asset.create(
+        novel=novel,
+        canonical_name='林玄',
+        asset_type=1,
+        base_traits='任务：完成角色的上半身正面平视特写\n\n角色描述：\n黑衣少年剑客',
+    )
+    scene_four_prompt = (
+        '生成四宫格画面，展示同一个空场景的四个环境机位，画幅 16:9。左上平视正面，右上高位俯瞰整体布局，'
+        '左下移到空间另一端朝相反方向回看，右下从侧面呈现纵深。四格均使用透视，保持建筑、固定陈设、材料和尺度一致。'
+        '只绘制静态环境，四格均无人物、动物、群像或临时道具。禁止生成任何文字、标签、Logo 或水印。\n\n'
+        '场景描述:\n\n'
+        '天衍宗寝殿内部，深色硬木雕花床榻与青铜烛台，冷暖交织月光。\n\n'
+        '四格都是空场景：只保留环境与固定陈设。包括远景、门窗及反射在内，画面中没有人物、动物、剪影或角色倒影。'
+    )
+    scene_asset = await Asset.create(
+        novel=novel,
+        canonical_name='天衍宗宫殿',
+        asset_type=2,
+        base_traits=scene_four_prompt,
+        metadata={'reference_layout': 'scene_four_view'},
+    )
+    scene_variant = await AssetVariant.create(
+        asset=scene_asset,
+        name='夜战损毁态',
+        base_traits=scene_four_prompt.replace('冷暖交织月光', '殿门破碎与烛台倾倒'),
+        metadata={'editor_form': {'reference_layout': 'scene_four_view', 'base_traits': scene_four_prompt}},
+    )
+    prop = await Asset.create(
+        novel=novel,
+        canonical_name='吞天鼎',
+        asset_type=3,
+        base_traits='任务：生成道具单体参考图\n\n【道具描述】\n青铜三足古鼎',
+    )
+    config = await AiModelConfig.create(
+        task_type=2,
+        name='batch-scene-model',
+        model='test',
+        api_key='test-key',
+        base_url='https://example.invalid',
+        image_model_type='gpt_image_2',
+        is_active=True,
+    )
+
+    response = await client.post(
+        '/api/asset/reference-batch',
+        json={
+            'novel_id': novel.id,
+            'asset_ids': [person.id, scene_asset.id, prop.id],
+            'variant_ids': [scene_variant.id],
+            'model_config_id': config.id,
+            'clarity': 'medium',
+            'aspect_ratio': '1:1',
+            'output_format': 'png',
+            'scene_reference_layout': 'scene_single_view',
+        },
+        headers={**editor_headers, 'X-Creation-Request-Id': str(uuid4())},
+    )
+    assert response.json()['code'] == 0, response.text
+    assert len(response.json()['data']['tasks']) == 4
+
+    await person.refresh_from_db()
+    await scene_asset.refresh_from_db()
+    await scene_variant.refresh_from_db()
+    await prop.refresh_from_db()
+
+    assert person.base_traits.startswith('任务：完成角色的上半身正面平视特写')
+    assert 'reference_layout' not in (person.metadata or {})
+    assert prop.base_traits.startswith('任务：生成道具单体参考图')
+    assert 'reference_layout' not in (prop.metadata or {})
+
+    assert scene_asset.metadata['reference_layout'] == 'scene_single_view'
+    assert scene_asset.base_traits.startswith('生成单幅空场景画面，画幅 1:1。')
+    assert '四宫格' not in scene_asset.base_traits
+    assert '四格' not in scene_asset.base_traits
+    assert '天衍宗寝殿内部，深色硬木雕花床榻与青铜烛台，冷暖交织月光。' in scene_asset.base_traits
+
+    assert scene_variant.metadata['reference_layout'] == 'scene_single_view'
+    assert scene_variant.metadata['editor_form']['reference_layout'] == 'scene_single_view'
+    assert scene_variant.base_traits.startswith('生成单幅空场景画面，画幅 1:1。')
+    assert '四宫格' not in scene_variant.base_traits
+    assert '殿门破碎与烛台倾倒' in scene_variant.base_traits
+    assert scene_variant.metadata['editor_form']['base_traits'] == scene_variant.base_traits
+
+
+@pytest.mark.asyncio
+async def test_batch_regenerates_existing_assets_and_variants_when_requested(client, configured_creation_agent):
+    assets, payload = await batch_fixture()
+    base = assets[0]
+    other_done = assets[1]
+    base.main_image = '/media/old-base.png'
+    other_done.main_image = '/media/other-done.png'
+    await base.save()
+    await other_done.save()
+    form = await AssetVariant.create(asset=base, name='战损态', images=['/media/old-form.png'])
+    active_done = assets[2]
+    active_done.main_image = '/media/active-done.png'
+    await active_done.save()
+    await AiTask.create(
+        task_type=2,
+        status=2,
+        request_params={'novel_id': payload['novel_id'], 'asset_id': active_done.id, 'variant_id': None},
+    )
+
+    # Selecting only the completed variant with an existing base does not regenerate the unrequested base.
+    only_form = await client.post('/api/asset/reference-batch', json={
+        **payload,
+        'asset_ids': [],
+        'variant_ids': [form.id],
+        'regenerate_existing': True,
+    }, headers={'X-Creation-Request-Id': str(uuid4())})
+    assert only_form.json()['code'] == 0, only_form.text
+    assert len(only_form.json()['data']['tasks']) == 1
+    assert only_form.json()['data']['tasks'][0]['request_params']['variant_id'] == form.id
+
+    await AiTask.filter(task_type=2, status=1).delete()
+
+    # Selecting completed base + variant + active asset orders base before variant and still skips active targets.
+    response = await client.post('/api/asset/reference-batch', json={
+        **payload,
+        'asset_ids': [base.id, active_done.id],
+        'variant_ids': [form.id],
+        'regenerate_existing': True,
+    }, headers={'X-Creation-Request-Id': str(uuid4())})
+    assert response.json()['code'] == 0, response.text
+    data = response.json()['data']
+    assert [(t['request_params']['asset_id'], t['request_params'].get('variant_id')) for t in data['tasks']] == [
+        (base.id, None),
+        (base.id, form.id),
+    ]
+    assert data['skipped_asset_ids'] == [active_done.id]
+    assert data['skipped_variant_ids'] == []

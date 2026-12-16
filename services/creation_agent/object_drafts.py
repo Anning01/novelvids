@@ -15,38 +15,43 @@ class AssetDesignDraft(BaseModel):
     design: str = Field(default='', max_length=32000, description='完整视觉设计正文')
 
 
-async def revise_object(service, execution, target, instructions, tool_call_id):
+async def revise_object(service, execution, target, instructions, tool_call_id, *, skill_id: int | None = None):
     from models.creation_agent import PromptChange
     from services.creation_agent.operation_receipts import execute_step
     await service.authorize()
     obj = await service.creative_target(target.kind, target.id)
     await service.scope.target(target.kind, obj)
     key = 'draft-request:' + fingerprint(tool_call_id)
-    input_hash = fingerprint([target.model_dump(), instructions])
+    hash_input = [target.model_dump(), instructions, *([skill_id] if skill_id is not None else [])]
+    input_hash = fingerprint(hash_input)
     receipt, _ = await AgentOperation.get_or_create(task_id=service.task_id, key=key,
         defaults={'result': {'input_hash': input_hash}})
     if receipt.result.get('input_hash') != input_hash:
         raise ValueError('同一工具调用不能对应不同的修改要求')
 
     async def generate_and_save():
-        change = await _revise_object(service, execution, target, instructions, tool_call_id)
+        change = await _revise_object(service, execution, target, instructions, tool_call_id, skill_id=skill_id)
         return {'input_hash': input_hash, 'change_id': change.id}
 
     result = await execute_step(service.task_id, key, generate_and_save)
     return await PromptChange.get(id=result['change_id'], task_id=service.task_id)
 
 
-async def _revise_object(service, execution, target, instructions, tool_call_id):
+async def _revise_object(service, execution, target, instructions, tool_call_id, *, skill_id: int | None = None):
     await service.authorize()
     obj = await service.creative_target(target.kind, target.id)
     await service.scope.target(target.kind, obj)
     if target.kind == 'scene':
         from dataclasses import replace
+        from fastapi import HTTPException
         from prompts.text_tasks import scene_prompt_edit_method
         from schemas.text_task_contracts import scene_prompt_edit_contract
         from services.user_skills import snapshot_method
         current = (await service.read([target], full_prompt=True))[0]
-        method = await snapshot_method(execution.params.get('user_id') or 0, 'storyboard')
+        try:
+            method = await snapshot_method(execution.params.get('user_id') or 0, 'storyboard', skill_id)
+        except HTTPException as error:
+            raise ValueError(str(error.detail)) from None
         method = scene_prompt_edit_method(method)
         contract = scene_prompt_edit_contract()
         # Distinct revisions in one chat must not share the same model receipt.

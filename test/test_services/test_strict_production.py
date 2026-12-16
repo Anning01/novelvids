@@ -140,7 +140,7 @@ async def test_production_uses_one_strict_request_without_candidate_checks(proje
         'services.creation_agent.prompt_edits.validate_prompt_dependencies'):
         monkeypatch.setattr(target, Mock(side_effect=AssertionError('no repeated format validation')))
     task = (await chapter_controller.extract(chapter.id) if task_kind == 'assets'
-            else await scene_controller.generate(chapter.id))
+            else await scene_controller.generate(chapter.id, skill_id=0))
     assert task.request_params['output_contract']['name'] == task_kind
     assert 'skill_snapshot' not in task.request_params
     await ai_task_executor.run(task)
@@ -319,7 +319,7 @@ async def test_source_conflict_keeps_saved_results(project, monkeypatch, operati
         await Chapter.filter(id=chapter.id).update(screenplay='用户刚修改的导演稿')
         return result
     monkeypatch.setattr(SkillExecution, 'generate_strict', edit_source)
-    task = await chapter_controller.extract(chapter.id) if operation == 'assets' else await scene_controller.generate(chapter.id, replace_existing=True)
+    task = await chapter_controller.extract(chapter.id) if operation == 'assets' else await scene_controller.generate(chapter.id, replace_existing=True, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 4
@@ -363,7 +363,7 @@ async def test_storyboard_includes_blocking_and_segments_without_extra_model_cal
                      'framing': '中景', 'beat': '停下'}]}
     requests = mock_model(monkeypatch, payload)
     monkeypatch.setattr('services.storyboard.blocking_plans.place_shot', AsyncMock(side_effect=AssertionError('no second model request')))
-    task = await scene_controller.generate(chapter.id, generate_blocking_maps=True)
+    task = await scene_controller.generate(chapter.id, generate_blocking_maps=True, skill_id=0)
     assert 'references/blocking.md' in {ref['name'] for ref in task.request_params['creative_method']['references']}
     await ai_task_executor.run(task)
     await task.refresh_from_db()
@@ -423,7 +423,7 @@ async def test_new_manual_shot_during_generation_is_not_overwritten(project, mon
         await Scene.create(chapter=chapter, sequence=1, prompt='刚添加的手工分镜')
         return result
     monkeypatch.setattr(SkillExecution, 'generate_strict', manual_edit)
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 4 and await Scene.filter(chapter=chapter).count() == 1
@@ -440,7 +440,7 @@ async def test_optional_storyboard_sheets_remain_separate_media_tasks(project, m
     model = await AiModelConfig.create(name='sheet-images', model='gpt-image', task_type=2, image_model_type='gpt_image_2',
         base_url='https://image.invalid/v1', api_key='test', is_active=True)
     requests = mock_model(monkeypatch, shot_payload())
-    task = await scene_controller.generate(chapter.id, sheet_model_config_id=model.id)
+    task = await scene_controller.generate(chapter.id, sheet_model_config_id=model.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -459,7 +459,7 @@ async def test_speaking_character_uses_normal_asset_binding_without_another_mode
     payload = shot_payload()
     payload['shots'][0]['dialogue'][0].update(speaker='王叔', delivery='画外呼喊', text='阿岚！')
     requests = mock_model(monkeypatch, payload)
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -535,7 +535,7 @@ async def test_storyboard_input_and_enum_share_only_current_chapter_candidates(p
     await AssetVariant.create(asset=hero, name='第二章形态', chapter_numbers=[2])
     await AssetVariant.create(asset=hero, name='未关联形态', chapter_numbers=[])
     requests = mock_model(monkeypatch, shot_payload())
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -580,7 +580,7 @@ async def test_complete_episode_preserves_all_source_scene_numbers_in_one_call(p
     for number, shot in zip(numbers, shots):
         shot['source_scene_number'] = number
     requests = mock_model(monkeypatch, {'shots': shots})
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -600,7 +600,7 @@ async def test_storyboard_saves_all_shots_with_an_identifiable_scene_reference(p
     abbreviated = {**correct, 'visible_asset_names': [short_name, location.canonical_name],
                    'visual_prose': f'晨雾笼罩@{{{short_name}}}。'}
     requests = mock_model(monkeypatch, {'shots': [correct, abbreviated]})
-    task = await scene_controller.generate(chapter.id)
+    task = await scene_controller.generate(chapter.id, skill_id=0)
     await ai_task_executor.run(task)
     await task.refresh_from_db()
     assert task.status == 3, task.error_message
@@ -629,3 +629,17 @@ def test_storyboard_keeps_ambiguous_or_unsupported_names_unbound(unknown, enviro
     payload['shots'][0].update(environment=environment, visible_asset_names=[unknown])
     with pytest.raises(ValueError, match='未登记'):
         storyboard_result(payload, 'zh', entities, storyboard_strategy_factory.resolve('cinematic'))
+
+
+@pytest.mark.asyncio
+async def test_storyboard_sanitizes_upstream_http2_stream_drop_error(project, monkeypatch):
+    _, chapter, _ = project
+    async def drop_stream(self, facts):
+        raise RuntimeError('Upstream HTTP/2 stream failed')
+    monkeypatch.setattr(SkillExecution, 'generate_strict', drop_stream)
+    task = await scene_controller.generate(chapter.id)
+    await ai_task_executor.run(task)
+    await task.refresh_from_db()
+    assert task.status == 4
+    assert 'Upstream HTTP/2' not in (task.error_message or '')
+    assert '模型流式连接中断，本次未扣费' in (task.error_message or '')

@@ -41,6 +41,13 @@ async def list_exports(chapter_id: int, page: int=1, ctx: AuthContext=Depends(ge
 async def export_models(ctx: AuthContext=Depends(get_auth_context)):
     from services.video_enhancement.automatic import configuration_version
     return ResponseSchema(data=[{'id':row.id,'name':row.name,
+        'model': row.model,
+        'group_id': row.group_id,
+        'group_key': row.group_key,
+        'group_name': row.group_name,
+        'group_multiplier': row.group_multiplier,
+        'group_description': row.group_description,
+        'is_default': bool(row.is_default),
         'input_short_side_max': EnhancementOptions.model_validate(row.processing_options or {}).input_short_side_max,
         'pricing': row.pricing,
         'config_version': configuration_version(row),

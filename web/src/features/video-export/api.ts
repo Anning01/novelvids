@@ -17,7 +17,8 @@ export interface ExportTask { export_id: number; task_id: string; status: number
 export interface EnhancementModel {
   config_version?: string
   pricing?: ModelPricing | null
-  id: number; name: string; input_short_side_max?: number
+  id: number; name: string; model?: string; input_short_side_max?: number
+  group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean
   resolutions: Array<{ value: string; short_side: number }>
   supported_resolutions?: Array<{ value: string; short_side: number }>
 }

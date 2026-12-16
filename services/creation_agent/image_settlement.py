@@ -18,10 +18,17 @@ async def settle_image(task, arguments, evidence):
             .first()
         )
         if ledger is not None and ledger.settlement_status != "legacy":
-            await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="image").exclude(
-                settlement_status="legacy").update(status=arguments["status"])
+            if arguments["status"] in {4, 5} and task.stage not in {"needs_review", "review_closed"}:
+                from services.billing.platform import waive_failed_usage_record
+                await waive_failed_usage_record(ledger.id, status=arguments["status"])
+            else:
+                await ModelUsageRecord.filter(ai_task_id=task.id, billing_type="image").exclude(
+                    settlement_status="legacy").update(status=arguments["status"])
         if ledger is None:
-            ledger = await billing_recorder.record_image(**arguments)
+            ledger = await billing_recorder.record_image(
+                **arguments,
+                allow_reviewed_completion=(task.stage == "review_closed"),
+            )
             if ledger is None:
                 raise RuntimeError("Media usage record could not be saved")
             if evidence:

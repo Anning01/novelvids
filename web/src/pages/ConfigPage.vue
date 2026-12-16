@@ -2,44 +2,57 @@
 import { tr } from '@/i18n'
 
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElDialog } from 'element-plus'
 import '@/features/resource-library/dialog.css'
 import {
   Bot,
   Captions,
-  CheckCircle2,
   Eraser,
   Eye,
   EyeOff,
   Image,
   KeyRound,
+  Languages,
+  Layers,
+  Mic,
   Pencil,
   Plus,
   Power,
   RefreshCw,
+  Search,
   Server,
   Settings2,
+  Star,
   Trash2,
   Video,
+  Volume2,
   X,
   Zap,
-  Mic,
 } from 'lucide-vue-next'
+import AppButton from '@/components/AppButton.vue'
 import AppMultiSelect from '@/components/AppMultiSelect.vue'
 import AppIconTile from '@/components/AppIconTile.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppSwitch from '@/components/AppSwitch.vue'
 import StudioPlatformAccount from '@/components/StudioPlatformAccount.vue'
 import { api } from '@/api'
+import { formatGroupRateBadge, formatGroupShortName, formatModelPricingSummary } from '@/shared/groupedModelOptions'
 import { defaultPricing } from '@/shared/modelPricing'
+import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 import { useAuthStore } from '@/features/auth/authStore'
 import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import type { AiModelConfig, ConfigEnumItem, EnumItem, GenerationCapabilities, ImageApiProtocol, ImageModelType, ModelPricing, VideoGenerationModelType } from '@/types'
 
-type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal'
+type ModelCategoryId = 'llm' | 'image' | 'video' | 'enhancement' | 'asr' | 'voice_design' | 'watermark_removal' | 'subtitle_removal' | 'audio_enhancement' | 'drama_dubbing'
 const ERASURE_PRICING_TYPES: Partial<Record<ModelCategoryId, 'remove_watermark' | 'remove_subtitles'>> = {
   watermark_removal: 'remove_watermark',
   subtitle_removal: 'remove_subtitles',
+}
+const SEED_AUDIO_PRICING_TYPES: Partial<Record<ModelCategoryId, 'audio_enhancement' | 'drama_dubbing'>> = {
+  audio_enhancement: 'audio_enhancement',
+  drama_dubbing: 'drama_dubbing',
 }
 
 interface ModelCategory {
@@ -49,6 +62,17 @@ interface ModelCategory {
   description: string
   taskTypes: number[]
   icon: typeof Bot
+}
+
+interface GroupSummary {
+  key: string
+  groupId: number
+  name: string
+  shortName: string
+  rateBadge: string
+  description: string
+  totalCount: number
+  activeCount: number
 }
 
 const categories: ModelCategory[] = [
@@ -88,7 +112,7 @@ categories.push({
   taskTypes: [9], icon: Mic,
 })
 categories.push({
-  id: 'voice_design', get label() { return tr('音色设计') }, eyebrow: '',
+  id: 'voice_design', get label() { return tr('音色设计') }, eyebrow: 'VOICE',
   get description() { return tr('按角色设定生成和绑定参考音色。') },
   taskTypes: [12], icon: Mic,
 })
@@ -102,6 +126,20 @@ categories.push({
   get description() { return tr('自动检测并去除视频中的硬字幕，按秒统一计费。') },
   taskTypes: [14], icon: Captions,
 })
+categories.push({
+  id: 'audio_enhancement', get label() { return tr('音频质感增强') }, eyebrow: 'SEED AUDIO',
+  get description() { return tr('调用 SeedAudio-1.5 修复瑕疵音轨、重配对白读错字并补充材质与环境音效，按分钟计费。') },
+  taskTypes: [15], icon: Volume2,
+})
+categories.push({
+  id: 'drama_dubbing', get label() { return tr('短剧出海翻译') }, eyebrow: 'OVERSEAS DUBBING',
+  get description() { return tr('调用 SeedAudio-1.5 进行 30 语种短剧翻译、声纹克隆配音与双语字幕导出，按分钟计费。') },
+  taskTypes: [16], icon: Languages,
+})
+const seedAudioProtocolOptions = [
+  { value: 'volcengine_ark', get label() { return tr('火山方舟 (Volcengine Ark)') } },
+  { value: 'novelvids', label: 'Cat API' },
+] as const
 const voiceProtocolOptions = [
   { value: 'mimo_voice_design', label: 'MiMo VoiceDesign' },
   { value: 'openai_compatible', get label() { return tr('OpenAI 兼容') } },
@@ -129,7 +167,15 @@ const imageModelTypes = ref<ConfigEnumItem[]>([])
 const videoModelTypes = ref<ConfigEnumItem[]>([])
 const loading = ref(true)
 const togglingId = ref<number | null>(null)
+const togglingGroupKey = ref<string | null>(null)
+const settingDefaultId = ref<number | null>(null)
+const selectedGroupKey = ref<string>('all')
+const searchQuery = ref('')
+const statusFilter = ref<'all' | 'active' | 'inactive'>('all')
+
 const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 const platform = computed(() => auth.deploymentRole === 'platform')
 const canConnectPlatform = computed(() => !platform.value && auth.isSuperAdmin)
 const platformConnected = ref(false)
@@ -137,10 +183,106 @@ const platformKeyManagementUrl = ref('')
 const platformKeyRevision = ref(0)
 const platformBusy = ref(false)
 const showPlatformKey = ref(false)
+const revealPlatformKey = ref(false)
 const showPlatformAccount = ref(false)
 const platformKey = ref('')
 const platformError = ref('')
+const authorizingPlatform = ref(false)
+let consumingAuthReturn = false
 let initialLoad: Promise<void> | undefined
+
+function buildCurrentSettingsReturnUrl(): string {
+  if (typeof window === 'undefined') return ''
+  try {
+    const current = new URL(window.location.href)
+    current.searchParams.delete('cat_auth_session')
+    current.searchParams.delete('cat_auth_cancelled')
+    if (current.hash.startsWith('#/')) {
+      const rawHash = current.hash.slice(1)
+      const qIdx = rawHash.indexOf('?')
+      const hashPath = qIdx >= 0 ? rawHash.slice(0, qIdx) : rawHash
+      const hashParams = new URLSearchParams(qIdx >= 0 ? rawHash.slice(qIdx + 1) : '')
+      hashParams.delete('cat_auth_session')
+      hashParams.delete('cat_auth_cancelled')
+      const qs = hashParams.toString()
+      current.hash = '#' + hashPath + (qs ? '?' + qs : '')
+    } else if (!current.hash && route.path) {
+      current.hash = '#' + route.path
+    }
+    return current.toString()
+  } catch {
+    return ''
+  }
+}
+
+async function stripPlatformAuthQueryParams() {
+  const nextQuery = { ...route.query }
+  let changed = false
+  if ('cat_auth_session' in nextQuery) {
+    delete nextQuery.cat_auth_session
+    changed = true
+  }
+  if ('cat_auth_cancelled' in nextQuery) {
+    delete nextQuery.cat_auth_cancelled
+    changed = true
+  }
+  if (changed) {
+    await router.replace({ query: nextQuery })
+  }
+}
+
+async function consumePlatformAuthReturnQuery() {
+  if (!canConnectPlatform.value || consumingAuthReturn) return
+  const cancelled = String(route.query.cat_auth_cancelled || '').trim()
+  const sid = String(route.query.cat_auth_session || '').trim()
+  if (cancelled && !sid) {
+    await stripPlatformAuthQueryParams()
+    return
+  }
+  if (!sid) return
+  consumingAuthReturn = true
+  authorizingPlatform.value = true
+  platformBusy.value = true
+  platformError.value = ''
+  try {
+    await stripPlatformAuthQueryParams()
+    const { data } = await api.pollStudioPlatformAuth(sid)
+    if (data.status === 'connected') {
+      platformConnected.value = true
+      platformKeyRevision.value += 1
+      platformKey.value = ''
+      showPlatformKey.value = false
+      await initialLoad
+      configs.value = (await api.configs()).data.items
+      notice.success(tr('已完成一键授权并同步 {p0} 个平台模型', { p0: data.synced ?? 0 }))
+      return
+    }
+    platformError.value = tr('一键授权会话已过期，请重新点击授权或手动粘贴 API Key')
+    notice.error(platformError.value)
+  } catch (error) {
+    platformError.value = error instanceof Error ? error.message : tr('一键授权状态核验失败，请重试或手动粘贴 API Key')
+    notice.error(platformError.value)
+  } finally {
+    authorizingPlatform.value = false
+    platformBusy.value = false
+    consumingAuthReturn = false
+  }
+}
+
+async function startOneClickPlatformAuth() {
+  if (!canConnectPlatform.value || platformBusy.value || authorizingPlatform.value) return
+  platformError.value = ''
+  authorizingPlatform.value = true
+  try {
+    const returnTo = buildCurrentSettingsReturnUrl()
+    const { data } = await api.startStudioPlatformAuth(returnTo || undefined)
+    platformAuthNavigation.redirectTo(data.authorize_url)
+  } catch (error) {
+    authorizingPlatform.value = false
+    platformError.value = error instanceof Error ? error.message : tr('暂时无法连接开放平台发起一键授权，请稍后重试或手动填写 API Key')
+    if (!showPlatformKey.value) notice.error(platformError.value)
+  }
+}
 
 async function synchronizePlatform(key?: string, automatic = false) {
   if (platformBusy.value) return
@@ -152,6 +294,7 @@ async function synchronizePlatform(key?: string, automatic = false) {
     if (key) platformKeyRevision.value += 1
     if (key) {
       platformKey.value = ''
+      revealPlatformKey.value = false
       showPlatformKey.value = false
     }
     await initialLoad
@@ -170,17 +313,21 @@ async function synchronizePlatform(key?: string, automatic = false) {
 
 function closePlatformDialog() {
   if (platformBusy.value) return
+  authorizingPlatform.value = false
   showPlatformKey.value = false
+  revealPlatformKey.value = false
   platformKey.value = ''
   platformError.value = ''
 }
 
 async function initializePlatform() {
   try {
-    const { data } = await api.studioPlatform()
+    const [{ data }] = await Promise.all([api.studioPlatform(), initialLoad])
     platformConnected.value = data.connected
     platformKeyManagementUrl.value = data.key_management_url || ''
-    if (platformConnected.value) await synchronizePlatform(undefined, true)
+    if (platformConnected.value && !configs.value.some(item => item.scope === 'studio_platform')) {
+      await synchronizePlatform(undefined, true)
+    }
   } catch {
     platformError.value = tr('暂时无法读取平台连接状态')
   }
@@ -220,9 +367,94 @@ function configTaskTypes(item: AiModelConfig) {
   return item.task_types?.length ? item.task_types : [item.task_type]
 }
 
+function itemGroupKey(item: AiModelConfig): string {
+  const raw = (item.group_key || (item.group_id ? `grp-${item.group_id}` : '')).trim()
+  return raw === 'default' && !(item.group_name || '').trim() ? '' : raw
+}
+
 const selectedCategory = computed(() => categories.find(item => item.id === selectedCategoryId.value) ?? categories[0])
 const isEditing = computed(() => editingConfigId.value !== null)
 const selectedConfigs = computed(() => configs.value.filter(item => configTaskTypes(item).some(value => selectedCategory.value.taskTypes.includes(value))))
+
+const categoryGroups = computed<GroupSummary[]>(() => {
+  const map = new Map<string, GroupSummary>()
+  for (const item of selectedConfigs.value) {
+    const key = itemGroupKey(item)
+    const rawName = (item.group_name || '').trim()
+    if (!key && !rawName) continue
+    const effectiveKey = key || rawName
+    const existing = map.get(effectiveKey)
+    if (existing) {
+      existing.totalCount += 1
+      if (item.is_active) existing.activeCount += 1
+      if (!existing.description && item.group_description) existing.description = item.group_description
+    } else {
+      map.set(effectiveKey, {
+        key: effectiveKey,
+        groupId: item.group_id ?? 9999,
+        name: rawName || effectiveKey,
+        shortName: formatGroupShortName(rawName) || rawName || effectiveKey,
+        rateBadge: formatGroupRateBadge(rawName, item.group_multiplier),
+        description: (item.group_description || '').trim(),
+        totalCount: 1,
+        activeCount: item.is_active ? 1 : 0,
+      })
+    }
+  }
+  return [...map.values()].sort((a, b) => a.groupId - b.groupId || a.name.localeCompare(b.name, 'zh-CN'))
+})
+
+const customCategoryConfigs = computed(() => selectedConfigs.value.filter(item => !itemGroupKey(item) && !(item.group_name || '').trim()))
+const hasGroupSidebar = computed(() => categoryGroups.value.length >= 1)
+const showMatrixToolbar = computed(() => hasGroupSidebar.value || selectedConfigs.value.length >= 6)
+
+watch(selectedCategoryId, () => {
+  if (selectedGroupKey.value === 'all') return
+  if (selectedGroupKey.value === '__custom__' && customCategoryConfigs.value.length) return
+  if (categoryGroups.value.some(grp => grp.key === selectedGroupKey.value)) return
+  selectedGroupKey.value = 'all'
+})
+
+const activeGroupSummary = computed(() => (
+  selectedGroupKey.value !== 'all' && selectedGroupKey.value !== '__custom__'
+    ? categoryGroups.value.find(grp => grp.key === selectedGroupKey.value) ?? null
+    : null
+))
+
+const filteredConfigs = computed(() => {
+  const kw = searchQuery.value.trim().toLocaleLowerCase()
+  const list = selectedConfigs.value.filter(item => {
+    if (selectedGroupKey.value === '__custom__') {
+      if (itemGroupKey(item) || (item.group_name || '').trim()) return false
+    } else if (selectedGroupKey.value !== 'all') {
+      const k = itemGroupKey(item) || (item.group_name || '').trim()
+      if (k !== selectedGroupKey.value) return false
+    }
+    if (statusFilter.value === 'active' && !item.is_active) return false
+    if (statusFilter.value === 'inactive' && item.is_active) return false
+    if (!kw) return true
+    const priceText = formatModelPricingSummary(item.pricing)
+    const haystack = [item.name, item.model, item.group_name, item.group_description, priceText]
+      .filter(Boolean)
+      .join(' ')
+      .toLocaleLowerCase()
+    return haystack.includes(kw)
+  })
+  if (!hasGroupSidebar.value) return list
+  return [...list].sort((a, b) => (
+    Number(Boolean(b.is_default)) - Number(Boolean(a.is_default))
+    || Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
+    || (a.group_id ?? 9999) - (b.group_id ?? 9999)
+    || a.name.localeCompare(b.name, 'zh-CN')
+  ))
+})
+
+function resetFilters() {
+  selectedGroupKey.value = 'all'
+  statusFilter.value = 'all'
+  searchQuery.value = ''
+}
+
 const taskOptions = computed(() => selectedCategory.value.taskTypes.map(value => ({
   value: String(value),
   label: tr(taskTypes.value.find(item => item.value === value)?.label || '') || ({ get 1() { return tr('内容理解与人物提取') }, get 2() { return tr('角色与场景参考图') }, get 3() { return tr('分镜规划与提示词') }, get 4() { return tr('视频片段生成') }, get 5() { return tr('项目分析') }, get 6() { return tr('重制') }, get 7() { return tr('创作助手') }, get 8() { return tr('视频画质增强') }, get 9() { return tr('语音识别') }, get 13() { return tr('AI去水印') }, get 14() { return tr('AI去字幕') } }[value] ?? tr('任务 {p0}', { p0: value })),
@@ -275,21 +507,44 @@ function applyTextPricingPreset() {
 const tierPrices = ref<Record<string, number>>({})
 const inputImagePricing = ref({ first_free: 1, price_per_image: 0 })
 const videoRefPrices = ref<Record<string, number>>({})
+const localRefVideoEnabled = ref(false)
+const localRefImageEnabled = ref(false)
+const resettingSyncedPrice = ref(false)
 const discountPricing = ref({ discount: '1', description: '' })
 const pixelTierLabels: Record<string, string> = {
   low: '不超过 261 万像素', high_capped: '超过 261 万至 463 万像素',
   single_low: '单图 · 不超过 261 万像素', single_high: '单图 · 超过 261 万像素',
   layer_low: '图层 · 不超过 261 万像素', layer_high: '图层 · 超过 261 万像素',
 }
+const IMAGE_STANDARD_TIERS = ['1K', '1.5K', '2K', '4K'] as const
+const VIDEO_STANDARD_TIERS = ['480p', '720p', '768p', '1080p', '2k', '4k'] as const
+
+const editingSyncedItem = computed(() =>
+  editingSyncedPricing.value
+    ? configs.value.find(item => item.id === editingConfigId.value)
+    : undefined,
+)
+
 const pricingTierOptions = computed<string[]>(() => {
-  if (selectedCategoryId.value === 'image' && editedBillingUnit.value === 'pixel_tier') return Object.keys(tierPrices.value)
-  if (selectedCategoryId.value === 'image') return generationCapabilities.value.image[form.value.image_model_type] || []
+  if (selectedCategoryId.value === 'image') {
+    if (editedBillingUnit.value === 'token') return []
+    if (editedBillingUnit.value === 'pixel_tier') return Object.keys(tierPrices.value)
+    if (editingSyncedPricing.value) {
+      const priceKeys = Object.keys(tierPrices.value)
+      if (priceKeys.length) return priceKeys
+      const capClarities = (processingOptions.value?.image_capabilities as { clarities?: string[] } | undefined)?.clarities
+      if (capClarities?.length) return capClarities
+    }
+    return generationCapabilities.value.image[form.value.image_model_type] || Object.keys(tierPrices.value)
+  }
   if (selectedCategoryId.value === 'video' && editingSyncedPricing.value) {
     const tiers = Object.keys(tierPrices.value)
     if (tiers.length) return tiers
+    const capRes = (processingOptions.value?.video_capabilities as { resolutions?: string[] } | undefined)?.resolutions
+    if (capRes?.length) return capRes
   }
   if (selectedCategoryId.value === 'video') return selectedVideoProtocol.value?.resolutions
-    || generationCapabilities.value.video[form.value.video_model_type] || []
+    || generationCapabilities.value.video[form.value.video_model_type] || Object.keys(tierPrices.value)
   return []
 })
 const selectedVideoPricingPreset = computed(() => (
@@ -297,27 +552,73 @@ const selectedVideoPricingPreset = computed(() => (
     ? generationCapabilities.value.video_pricing?.[form.value.video_model_type]
     : undefined
 ))
-const videoBillingUnit = computed(() => (editingSyncedPricing.value ? editedBillingUnit.value : selectedVideoPricingPreset.value?.billing_unit) ?? 'token')
+const videoBillingUnit = computed<'token' | 'second' | 'per_video'>(() => {
+  const chosen = editedBillingUnit.value
+  if (chosen === 'token' || chosen === 'second' || chosen === 'per_video') return chosen
+  return (selectedVideoPricingPreset.value?.billing_unit as 'token' | 'second' | 'per_video' | undefined) ?? 'token'
+})
 const isSecondBillingVideo = computed(() => videoBillingUnit.value === 'second')
 
-const syncedPricing = computed(() => editingSyncedPricing.value
-  ? configs.value.find(item => item.id === editingConfigId.value)?.pricing : undefined)
 const referenceVideoTiers = computed(() => {
   if (videoBillingUnit.value === 'per_video') return []
-  return editingSyncedPricing.value ? Object.keys(syncedPricing.value?.video_reference_prices ?? {}) : pricingTierOptions.value
+  if (!editingSyncedPricing.value) return pricingTierOptions.value
+  if (!localRefVideoEnabled.value) return []
+  const existingKeys = Object.keys(videoRefPrices.value)
+  return existingKeys.length ? existingKeys : pricingTierOptions.value
 })
-const showReferenceImagePricing = computed(() => isSecondBillingVideo.value
-  && (!editingSyncedPricing.value || !!syncedPricing.value?.input_image))
+const showReferenceImagePricing = computed(() => {
+  if (videoBillingUnit.value === 'per_video') return false
+  if (!editingSyncedPricing.value) return isSecondBillingVideo.value || localRefImageEnabled.value
+  return localRefImageEnabled.value
+})
+
+function setImageBillingMode(mode: 'token' | undefined) {
+  editedBillingUnit.value = mode
+  if (!mode && !Object.keys(tierPrices.value).length) {
+    const defaults = generationCapabilities.value.image[form.value.image_model_type] || ['1K', '2K']
+    tierPrices.value = Object.fromEntries(defaults.map(t => [t, 0]))
+  }
+}
+
+function setVideoBillingMode(mode: 'second' | 'token' | 'per_video') {
+  editedBillingUnit.value = mode
+  if (!Object.keys(tierPrices.value).length) {
+    const defaults = pricingTierOptions.value.length ? pricingTierOptions.value : ['720p', '1080p']
+    tierPrices.value = Object.fromEntries(defaults.map(t => [t, 0]))
+  }
+}
+
+function addPricingTier(tier: string) {
+  if (tier in tierPrices.value) return
+  tierPrices.value = { ...tierPrices.value, [tier]: 0 }
+  if (localRefVideoEnabled.value && selectedCategoryId.value === 'video' && !(tier in videoRefPrices.value)) {
+    videoRefPrices.value = { ...videoRefPrices.value, [tier]: 0 }
+  }
+}
+
+function enableLocalRefVideoPricing() {
+  localRefVideoEnabled.value = true
+  if (!Object.keys(videoRefPrices.value).length) {
+    videoRefPrices.value = Object.fromEntries(pricingTierOptions.value.map(t => [t, tierPrices.value[t] ?? 0]))
+  }
+}
+
+function enableLocalRefImagePricing() {
+  localRefImageEnabled.value = true
+}
 
 function applyVideoPricingPreset() {
   const pricing = selectedVideoPricingPreset.value
+  editedBillingUnit.value = pricing?.billing_unit
   tierPrices.value = pricing?.prices ? { ...pricing.prices } : {}
   videoRefPrices.value = pricing?.video_reference_prices
     ? { ...pricing.video_reference_prices }
     : { ...tierPrices.value }
+  localRefVideoEnabled.value = true
   inputImagePricing.value = pricing?.input_image
     ? { ...pricing.input_image }
     : { first_free: 0, price_per_image: 0 }
+  localRefImageEnabled.value = Boolean(pricing?.input_image) || pricing?.billing_unit === 'second'
 }
 
 function iconTone(categoryId: ModelCategoryId) {
@@ -378,8 +679,8 @@ const selectedVideoProtocolHint = computed(() => {
   return tr('提交到 /contents/generations/tasks，并通过任务 ID 异步查询结果。')
 })
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     const [configResponse, enumResponse, capabilitiesResponse] = await Promise.all([
       api.configs(),
@@ -394,7 +695,7 @@ async function load() {
   } catch (error) {
     notice.error((error as Error).message)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
 }
 
@@ -412,7 +713,14 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
     form.value.base_url = 'https://api.wenew.tv'
     form.value.model = ERASURE_PRICING_TYPES[category.id]!
   }
-  asrPrice.value = asrPreset?.pricing?.price_per_minute ?? 0
+  asrPrice.value = SEED_AUDIO_PRICING_TYPES[category.id]
+    ? (category.id === 'audio_enhancement' ? 6 : 4)
+    : (asrPreset?.pricing?.price_per_minute ?? 0)
+  if (SEED_AUDIO_PRICING_TYPES[category.id]) {
+    form.value.api_protocol = 'volcengine_ark'
+    form.value.base_url = 'https://ark.cn-beijing.volces.com/api/v3'
+    form.value.model = 'doubao-seed-audio-1-5-261128'
+  }
   if (category.id === 'asr' && asrPreset) Object.assign(form.value, { base_url: asrPreset.base_url, model: asrPreset.model, api_protocol: asrPreset.api_protocol })
   textPricing.value = { input_price_per_1m: 0, cache_input_price_per_1m: '', output_price_per_1m: 0 }
   tierPrices.value = category.id === 'image' || category.id === 'video' || category.id === 'asr'
@@ -420,6 +728,8 @@ function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
     : {}
   inputImagePricing.value = { first_free: 1, price_per_image: 0 }
   videoRefPrices.value = {}
+  localRefVideoEnabled.value = category.id === 'video'
+  localRefImageEnabled.value = false
   if (category.id === 'video') applyVideoPricingPreset()
   if (category.id === 'enhancement') {
     const preset = generationCapabilities.value.media_processing
@@ -467,7 +777,7 @@ function openEdit(item: AiModelConfig) {
     reasoning_effort: item.reasoning_effort ?? '',
     max_tokens: item.max_tokens ?? '',
   }
-  textPricing.value = item.pricing?.type === 'text'
+  textPricing.value = (item.pricing?.type === 'text' || (item.pricing?.type === 'image' && item.pricing?.billing_unit === 'token'))
     ? { input_price_per_1m: item.pricing.input_price_per_1m ?? 0, cache_input_price_per_1m: item.pricing.cache_input_price_per_1m ?? '', output_price_per_1m: item.pricing.output_price_per_1m ?? 0 }
     : { input_price_per_1m: 0, cache_input_price_per_1m: '', output_price_per_1m: 0 }
   asrPrice.value = item.pricing?.price_per_minute ?? 0
@@ -477,6 +787,10 @@ function openEdit(item: AiModelConfig) {
     ? { first_free: item.pricing.input_image.first_free, price_per_image: item.pricing.input_image.price_per_image }
     : { first_free: 1, price_per_image: 0 }
   videoRefPrices.value = item.pricing?.video_reference_prices ? { ...item.pricing.video_reference_prices } : {}
+  localRefVideoEnabled.value = !editingSyncedPricing.value
+    || Boolean(item.pricing?.video_reference_prices && Object.keys(item.pricing.video_reference_prices).length)
+  localRefImageEnabled.value = (!editingSyncedPricing.value && (item.pricing?.billing_unit ?? 'token') === 'second')
+    || Boolean(item.pricing?.input_image)
   enhancementPricing.value = (item.pricing?.tiers || []).map(tier => ({ ...tier }))
   processingOptions.value = { ...(item.processing_options || {}) }
   discountPricing.value = {
@@ -484,6 +798,22 @@ function openEdit(item: AiModelConfig) {
     description: item.pricing?.discount_description ?? '',
   }
   showCreate.value = true
+}
+
+async function resetSyncedPricingToPlatform() {
+  const id = editingConfigId.value
+  if (!id || resettingSyncedPrice.value) return
+  resettingSyncedPrice.value = true
+  try {
+    const { data } = await api.resetPlatformModelPricing(id)
+    configs.value = configs.value.map(row => (row.id === id ? { ...row, ...data } : row))
+    openEdit(data)
+    notice.success(tr('已恢复该渠道的平台同步基准价格'))
+  } catch (error) {
+    notice.error((error as Error).message)
+  } finally {
+    resettingSyncedPrice.value = false
+  }
 }
 
 async function importPlatformImageTariff() {
@@ -543,19 +873,16 @@ function selectImageProtocol(value: string) {
   form.value.api_protocol = value as ImageApiProtocol
 }
 
-
-
 async function saveConfig() {
   if (!form.value.task_types.length) {
     notice.error(tr('请至少选择一个能力用途'))
     return
   }
-  // 原生 select 的 required 校验由共享选择器接管，避免空模型类型被提交。
-  if (selectedCategoryId.value === 'image' && !form.value.image_model_type) {
+  if (selectedCategoryId.value === 'image' && !editingSyncedPricing.value && !form.value.image_model_type) {
     notice.error(tr('请选择受支持的模型'))
     return
   }
-  if (selectedCategoryId.value === 'image' && pricingTierOptions.value.some(tier =>
+  if (selectedCategoryId.value === 'image' && editedBillingUnit.value !== 'token' && pricingTierOptions.value.some(tier =>
     typeof tierPrices.value[tier] !== 'number' || !Number.isFinite(tierPrices.value[tier]) || tierPrices.value[tier]! < 0)) {
     notice.error(tr('请配置全部清晰度档位的输出图单价'))
     return
@@ -590,6 +917,8 @@ async function saveConfig() {
       pricing = { type: 'media_processing', currency: 'CNY', billing_unit: 'minute', tiers: enhancementPricing.value }
     } else if (selectedCategoryId.value === 'asr') {
       pricing = { type: 'asr', currency: 'CNY', billing_unit: 'minute', price_per_minute: asrPrice.value }
+    } else if (SEED_AUDIO_PRICING_TYPES[selectedCategoryId.value]) {
+      pricing = { type: SEED_AUDIO_PRICING_TYPES[selectedCategoryId.value]!, currency: 'CNY', billing_unit: 'minute', price_per_minute: Number(asrPrice.value) || 0 }
     } else if (selectedCategoryId.value === 'voice_design') {
       pricing = { type: 'voice_design', currency: 'CNY', billing_unit: 'second', price_per_second: Number(voiceDesignPrice.value) }
     } else if (ERASURE_PRICING_TYPES[selectedCategoryId.value]) {
@@ -605,15 +934,32 @@ async function saveConfig() {
           : {}),
       }
     } else if (selectedCategoryId.value === 'image') {
-      pricing = {
-        type: 'image',
-        ...(editedBillingUnit.value === 'pixel_tier' ? { billing_unit: 'pixel_tier' as const } : {}),
-        currency: 'CNY',
-        prices: tierPriceEntries(tierPrices.value),
-        input_image: {
-          first_free: Number(inputImagePricing.value.first_free) || 0,
-          price_per_image: Number(inputImagePricing.value.price_per_image) || 0,
-        },
+      if (editedBillingUnit.value === 'token') {
+        pricing = {
+          type: 'image',
+          billing_unit: 'token',
+          currency: 'CNY',
+          input_price_per_1m: Number(textPricing.value.input_price_per_1m) || 0,
+          output_price_per_1m: Number(textPricing.value.output_price_per_1m) || 0,
+          ...(textPricing.value.cache_input_price_per_1m !== ''
+            ? { cache_input_price_per_1m: Number(textPricing.value.cache_input_price_per_1m) }
+            : {}),
+          input_image: {
+            first_free: Number(inputImagePricing.value.first_free) || 0,
+            price_per_image: Number(inputImagePricing.value.price_per_image) || 0,
+          },
+        }
+      } else {
+        pricing = {
+          type: 'image',
+          ...(editedBillingUnit.value === 'pixel_tier' ? { billing_unit: 'pixel_tier' as const } : {}),
+          currency: 'CNY',
+          prices: tierPriceEntries(tierPrices.value),
+          input_image: {
+            first_free: Number(inputImagePricing.value.first_free) || 0,
+            price_per_image: Number(inputImagePricing.value.price_per_image) || 0,
+          },
+        }
       }
     } else {
       pricing = {
@@ -648,12 +994,21 @@ async function saveConfig() {
       pricing,
     }
     if (editingConfigId.value !== null) {
-      await api.updateConfig(editingConfigId.value, editingSyncedPricing.value ? { pricing, ...(selectedCategoryId.value === 'llm' ? { thinking: payload.thinking, reasoning_effort: payload.reasoning_effort } : {}) } : payload)
+      await api.updateConfig(
+        editingConfigId.value,
+        editingSyncedPricing.value
+          ? {
+              pricing,
+              ...(selectedCategoryId.value === 'llm' ? { thinking: payload.thinking, reasoning_effort: payload.reasoning_effort } : {}),
+              ...(selectedCategoryId.value === 'enhancement' ? { processing_options: payload.processing_options } : {}),
+            }
+          : payload,
+      )
     } else {
       await api.createConfig(payload)
     }
     showCreate.value = false
-    await load()
+    await load(true)
     notice.success(isEditing.value ? tr('模型配置已更新') : tr('模型配置已创建'))
   } catch (error) {
     notice.error((error as Error).message)
@@ -666,8 +1021,8 @@ async function activate(item: AiModelConfig) {
   if (togglingId.value !== null) return
   togglingId.value = item.id
   try {
-    await api.activateConfig(item.id)
-    await load()
+    const res = await api.activateConfig(item.id)
+    configs.value = configs.value.map(row => row.id === item.id ? { ...row, ...(res?.data || {}), is_active: true } : row)
     notice.success(tr('已启用 {p0}', { p0: item.name }))
   } catch (error) {
     notice.error((error as Error).message)
@@ -678,12 +1033,51 @@ async function deactivate(item: AiModelConfig) {
   if (togglingId.value !== null) return
   togglingId.value = item.id
   try {
-    await api.deactivateConfig(item.id)
-    await load()
+    const res = await api.deactivateConfig(item.id)
+    configs.value = configs.value.map(row => row.id === item.id ? { ...row, ...(res?.data || {}), is_active: false } : row)
     notice.success(tr('已停用 {p0}', { p0: item.name }))
   } catch (error) {
     notice.error((error as Error).message)
   } finally { togglingId.value = null }
+}
+
+async function toggleCurrentGroup(enable: boolean) {
+  const grp = activeGroupSummary.value
+  if (!grp || togglingGroupKey.value !== null) return
+  togglingGroupKey.value = grp.key
+  try {
+    await api.toggleConfigGroup(grp.key, enable)
+    configs.value = configs.value.map(row => {
+      const key = itemGroupKey(row) || (row.group_name || '').trim()
+      return key === grp.key ? { ...row, is_active: enable } : row
+    })
+    notice.success(enable ? tr('已整组启用「{p0}」', { p0: grp.shortName }) : tr('已整组停用「{p0}」', { p0: grp.shortName }))
+  } catch (error) {
+    notice.error((error as Error).message)
+  } finally {
+    togglingGroupKey.value = null
+  }
+}
+
+async function pinDefault(item: AiModelConfig) {
+  if (settingDefaultId.value !== null || item.is_default) return
+  settingDefaultId.value = item.id
+  try {
+    const res = await api.setDefaultConfig(item.id)
+    const targetTasks = new Set(configTaskTypes(item))
+    configs.value = configs.value.map(row => {
+      if (row.id === item.id) return { ...row, ...(res?.data || {}), is_active: true, is_default: true }
+      if (row.scope === item.scope && configTaskTypes(row).some(t => targetTasks.has(t))) {
+        return { ...row, is_default: false }
+      }
+      return row
+    })
+    notice.success(tr('已将「{p0}」设为默认首选模型', { p0: item.name }))
+  } catch (error) {
+    notice.error((error as Error).message)
+  } finally {
+    settingDefaultId.value = null
+  }
 }
 
 async function remove(item: AiModelConfig) {
@@ -695,7 +1089,7 @@ async function remove(item: AiModelConfig) {
   })) return
   try {
     await api.deleteConfig(item.id)
-    await load()
+    await load(true)
     notice.success(tr('模型配置已删除'))
   } catch (error) {
     notice.error((error as Error).message)
@@ -728,12 +1122,24 @@ watch(showCreate, async open => {
   dialogTrigger = null
 })
 
+watch(
+  () => [route.query.cat_auth_session, route.query.cat_auth_cancelled],
+  () => {
+    void consumePlatformAuthReturnQuery()
+  },
+)
+
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
   initialLoad = load()
-  if (canConnectPlatform.value) void initializePlatform()
+  if (canConnectPlatform.value) {
+    void initializePlatform()
+    void consumePlatformAuthReturnQuery()
+  }
 })
-onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onWindowKeydown)
+})
 </script>
 
 <template>
@@ -742,10 +1148,11 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
       <div>
         <span>MODEL CONFIGURATION</span>
         <h1>{{ tr('模型配置') }}</h1>
-        <p>{{ tr('统一管理文本、图片、视频与画质增强模型。') }}</p>
+        <p>{{ tr('按模态与渠道分组精细化管理文本、生图、异步视频、去水印/去字幕、画质增强与语音模型。') }}</p>
       </div>
       <div class="model-header-actions">
         <AppButton v-if="canConnectPlatform && platformConnected" variant="secondary" size="lg" type="button" aria-haspopup="dialog" @click="showPlatformAccount = true">{{ tr('平台账户') }}</AppButton>
+        <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" class="one-click-auth-header-btn" :loading="authorizingPlatform" :disabled="platformBusy" data-test="one-click-platform-auth" @click="startOneClickPlatformAuth()"><Zap :size="16" />{{ tr('一键授权连接') }}</AppButton>
         <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" :disabled="platformBusy" aria-haspopup="dialog" @click="showPlatformKey = true"><KeyRound :size="16" />{{ tr(platformConnected ? '更换平台 API Key' : '连接开放平台') }}</AppButton>
         <AppButton v-if="canConnectPlatform && platformConnected" variant="secondary" size="lg" type="button" :loading="platformBusy" @click="synchronizePlatform()"><RefreshCw :size="16" />{{ tr('同步模型') }}</AppButton>
         <AppButton variant="primary" size="lg" type="button" @click="openCreate()"><Plus :size="16" />{{ tr('添加模型') }}</AppButton>
@@ -758,19 +1165,74 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
         align-center append-to-body destroy-on-close :show-close="!platformBusy"
         :close-on-click-modal="!platformBusy" :close-on-press-escape="!platformBusy"
         @update:model-value="closePlatformDialog">
-        <form class="platform-connection" @submit.prevent="platformKey.trim() && synchronizePlatform(platformKey.trim())">
-          <label for="studio-platform-key">{{ tr('平台 API Key') }}</label>
-          <input id="studio-platform-key" v-model="platformKey" type="password" autocomplete="off" spellcheck="false"
-            maxlength="128" name="platform-api-key" aria-describedby="studio-platform-key-help" required :disabled="platformBusy" />
-          <p id="studio-platform-key-help" class="platform-connection-help">{{ tr('在猫影开放平台登录后，进入「API Keys」，创建用途为「猫影工作台」的密钥，再复制到这里。') }}
-            <a v-if="platformKeyManagementUrl" :href="platformKeyManagementUrl" target="_blank" rel="noopener noreferrer">{{ tr('前往获取 API Key（新窗口）') }}</a>
-          </p>
-          <p v-if="platformError" class="platform-connection-error" role="alert">{{ platformError }}</p>
-          <footer>
-            <AppButton variant="secondary" :disabled="platformBusy" @click="closePlatformDialog">{{ tr('取消') }}</AppButton>
-            <AppButton variant="primary" type="submit" :disabled="!platformKey.trim()" :loading="platformBusy">{{ tr('保存并同步') }}</AppButton>
-          </footer>
-        </form>
+        <div class="platform-connect-dialog-body">
+          <div class="platform-one-click-card">
+            <div class="platform-one-click-card__head">
+              <span class="platform-one-click-card__icon" aria-hidden="true"><Zap :size="17" /></span>
+              <div class="platform-one-click-card__copy">
+                <div class="platform-one-click-card__title-row">
+                  <strong>{{ tr('一键授权连接') }}</strong>
+                  <span class="platform-one-click-card__badge">{{ tr('推荐 · 免复制') }}</span>
+                </div>
+                <p>{{ tr('跳转至 Cat API 确认授权后自动回跳并同步全部模型；旧密钥误删也可一键恢复。') }}</p>
+              </div>
+            </div>
+            <AppButton
+              variant="primary"
+              type="button"
+              block
+              class="platform-one-click-btn"
+              :loading="authorizingPlatform"
+              :disabled="platformBusy"
+              data-test="dialog-one-click-auth"
+              @click="startOneClickPlatformAuth()"
+            >
+              <Zap :size="15" />{{ tr(authorizingPlatform ? '正在跳转 Cat API 授权页…' : '一键授权并同步模型') }}
+            </AppButton>
+          </div>
+
+          <div class="platform-connect-divider"><span>{{ tr('或手动配置通用密钥') }}</span></div>
+
+          <form class="platform-connection" @submit.prevent="platformKey.trim() && synchronizePlatform(platformKey.trim())">
+            <div class="platform-connection__field">
+              <label for="studio-platform-key">{{ tr('平台 API Key') }}</label>
+              <div class="platform-key-input-wrap">
+                <KeyRound :size="15" class="platform-key-input__icon" aria-hidden="true" />
+                <input
+                  id="studio-platform-key"
+                  v-model="platformKey"
+                  :type="revealPlatformKey ? 'text' : 'password'"
+                  placeholder="sk-..."
+                  autocomplete="off"
+                  spellcheck="false"
+                  maxlength="256"
+                  name="platform-api-key"
+                  aria-describedby="studio-platform-key-help"
+                  required
+                  :disabled="platformBusy"
+                />
+                <button
+                  type="button"
+                  class="platform-key-input__toggle"
+                  :aria-label="tr(revealPlatformKey ? '隐藏密钥' : '显示密钥')"
+                  :disabled="platformBusy"
+                  @click="revealPlatformKey = !revealPlatformKey"
+                >
+                  <EyeOff v-if="revealPlatformKey" :size="15" />
+                  <Eye v-else :size="15" />
+                </button>
+              </div>
+            </div>
+            <p id="studio-platform-key-help" class="platform-connection-help">{{ tr('在 Cat API「API Keys」创建用于「猫影工作台」的全平台通用密钥并粘贴至此处。') }}
+              <a v-if="platformKeyManagementUrl" :href="platformKeyManagementUrl" target="_blank" rel="noopener noreferrer" class="platform-connection-link">{{ tr('前往获取 API Key') }}<span aria-hidden="true">↗</span></a>
+            </p>
+            <p v-if="platformError" class="platform-connection-error" role="alert">{{ platformError }}</p>
+            <footer class="platform-connection-footer">
+              <AppButton variant="secondary" :disabled="platformBusy" @click="closePlatformDialog">{{ tr('取消') }}</AppButton>
+              <AppButton variant="primary" type="submit" :disabled="!platformKey.trim()" :loading="platformBusy">{{ tr('保存并同步') }}</AppButton>
+            </footer>
+          </form>
+        </div>
       </ElDialog>
       <ElDialog v-model="showPlatformAccount" class="resource-library-dialog" :title="tr('平台账户')"
         width="min(480px, calc(100vw - 32px))" align-center append-to-body destroy-on-close>
@@ -795,9 +1257,9 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
         :aria-pressed="selectedCategoryId === category.id"
         @click="selectedCategoryId = category.id"
       >
-        <AppIconTile :tone="iconTone(category.id)" size="lg"><component :is="category.icon" :size="22" /></AppIconTile>
+        <AppIconTile :tone="iconTone(category.id)" size="md"><component :is="category.icon" :size="19" /></AppIconTile>
         <span class="category-copy"><small v-if="category.eyebrow">{{ category.eyebrow }}</small><strong>{{ category.label }}</strong><p>{{ category.description }}</p></span>
-        <span class="category-status"><i :class="{ 'is-ready': activeCount(category) }" />{{ activeCount(category) ? tr('{p0} 个模型运行中', { p0: activeCount(category) }) : tr('尚未启用') }}</span>
+        <span class="category-status"><i :class="{ 'is-ready': activeCount(category) }" />{{ activeCount(category) ? tr('{p0} 个模型运行中', { p0: activeCount(category) }) : tr('尚未启用') }}<em v-if="configsFor(category).length">· {{ tr('共 {p0}', { p0: configsFor(category).length }) }}</em></span>
       </AppButton>
     </section>
 
@@ -812,41 +1274,170 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
       </header>
 
       <div v-if="loading" class="model-state">{{ tr('正在读取模型配置…') }}</div>
-      <div v-else-if="selectedConfigs.length" class="model-config-list">
-        <article v-for="item in selectedConfigs" :key="item.id" class="model-config-card" :class="{ 'is-active': item.is_active }">
-          <AppIconTile :tone="iconTone(selectedCategory.id)"><component :is="selectedCategory.icon" :size="19" /></AppIconTile>
-          <div class="config-main">
-            <div class="config-title">
-              <h3>{{ item.name }}</h3>
-              <span v-if="!isTeamAdmin && item.scope" class="scope-badge" :class="item.scope === 'team' ? 'is-team' : 'is-official'">{{ tr(item.scope === 'studio_platform' ? '平台同步' : item.scope === 'official' ? '平台配置' : '团队配置') }}</span>
-              <span :class="{ 'is-active': item.is_active }">{{ item.is_active ? tr('已启动') : tr('未启动') }}</span>
+      <div v-else-if="selectedConfigs.length" class="grouped-config-workspace" :class="{ 'has-sidebar': hasGroupSidebar }">
+        <aside v-if="hasGroupSidebar" class="group-sidebar" :aria-label="tr('渠道分组筛选')">
+          <div class="group-sidebar__header">
+            <Layers :size="14" />
+            <span>{{ tr('渠道分组') }} ({{ categoryGroups.length }})</span>
+          </div>
+          <button
+            type="button"
+            class="group-nav-item"
+            :class="{ 'is-selected': selectedGroupKey === 'all' }"
+            @click="selectedGroupKey = 'all'"
+          >
+            <div class="group-nav-item__main">
+              <strong>{{ tr('全部渠道分组') }}</strong>
+              <span class="group-nav-item__count">{{ activeCount(selectedCategory) }}/{{ selectedConfigs.length }}</span>
             </div>
-            <p>{{ configTaskTypes(item).filter(taskType => selectedCategory.taskTypes.includes(taskType)).map(taskLabel).join(' · ') }}</p>
-            <div class="config-metadata">
-              <span><Settings2 :size="13" />{{ item.model || tr('未设置模型名称') }}</span>
-              <span><Zap :size="13" />{{ tr('并发') }} {{ item.concurrency }}</span>
-              <span v-if="selectedCategory.id === 'image'">{{ protocolLabel(item.api_protocol) }}</span>
-              <span v-if="selectedCategory.id === 'image'">{{ imageModelTypes.find(type => type.value === item.image_model_type)?.label || tr('未选择受支持类型') }}</span>
-              <span v-if="selectedCategory.id === 'video'">{{ videoModelTypes.find(type => type.value === item.video_model_type)?.label || tr('未选择受支持类型') }}</span>
-              <span v-if="selectedCategory.id === 'llm' && item.supports_json_output">{{ tr('结构化输出') }}</span>
+          </button>
+          <button
+            v-for="grp in categoryGroups"
+            :key="grp.key"
+            type="button"
+            class="group-nav-item"
+            :class="{ 'is-selected': selectedGroupKey === grp.key, 'has-active': grp.activeCount > 0 }"
+            @click="selectedGroupKey = grp.key"
+          >
+            <div class="group-nav-item__main">
+              <strong :title="grp.name">{{ grp.shortName }}</strong>
+              <span class="group-nav-item__count" :class="{ 'is-on': grp.activeCount > 0 }">{{ grp.activeCount }}/{{ grp.totalCount }}</span>
+            </div>
+            <div v-if="grp.rateBadge" class="group-nav-item__badges">
+              <span class="group-rate-chip">{{ grp.rateBadge }}</span>
+            </div>
+          </button>
+          <button
+            v-if="customCategoryConfigs.length"
+            type="button"
+            class="group-nav-item"
+            :class="{ 'is-selected': selectedGroupKey === '__custom__' }"
+            @click="selectedGroupKey = '__custom__'"
+          >
+            <div class="group-nav-item__main">
+              <strong>{{ tr('自建 / 独立配置') }}</strong>
+              <span class="group-nav-item__count">{{ customCategoryConfigs.filter(c => c.is_active).length }}/{{ customCategoryConfigs.length }}</span>
+            </div>
+          </button>
+        </aside>
+
+        <div class="group-models-pane">
+          <div v-if="showMatrixToolbar" class="matrix-toolbar">
+            <label class="matrix-search">
+              <Search :size="14" />
+              <input
+                v-model="searchQuery"
+                type="search"
+                :placeholder="tr('搜索模型名称、模型 ID、分组或单价…')"
+                :aria-label="tr('搜索模型')"
+              />
+            </label>
+            <div class="matrix-status-pills" role="group" :aria-label="tr('状态筛选')">
+              <button type="button" class="matrix-pill" :class="{ 'is-active': statusFilter === 'all' }" @click="statusFilter = 'all'">{{ tr('全部') }} ({{ selectedConfigs.length }})</button>
+              <button type="button" class="matrix-pill" :class="{ 'is-active': statusFilter === 'active' }" @click="statusFilter = 'active'">{{ tr('已启用') }} ({{ activeCount(selectedCategory) }})</button>
+              <button type="button" class="matrix-pill" :class="{ 'is-active': statusFilter === 'inactive' }" @click="statusFilter = 'inactive'">{{ tr('未启用') }} ({{ selectedConfigs.length - activeCount(selectedCategory) }})</button>
             </div>
           </div>
-          <div class="config-actions">
-            <template v-if="canToggle(item)">
-              <AppButton v-if="!item.is_active" variant="soft" size="sm" type="button" :title="tr('启用配置')" :aria-label="tr('启用模型 {p0}', { p0: item.name })" :loading="togglingId === item.id" :disabled="togglingId !== null" @click="activate(item)"><Power :size="15" /><span>{{ tr('启用') }}</span></AppButton>
-              <template v-else>
-                <span class="active-check"><CheckCircle2 :size="16" />{{ tr('运行中') }}</span>
-                <AppButton variant="soft" size="sm" type="button" :title="tr('停用配置')" :aria-label="tr('停用模型 {p0}', { p0: item.name })" :loading="togglingId === item.id" :disabled="togglingId !== null" @click="deactivate(item)"><Power :size="15" /><span>{{ tr('停用') }}</span></AppButton>
-              </template>
-            </template>
-              <span v-if="canManage(item)" class="config-icon-actions">
-                <AppButton variant="secondary" size="sm" icon-only type="button" :aria-label="tr('编辑配置')" :title="tr('编辑配置')" @click="openEdit(item)"><Pencil :size="15" /></AppButton>
-                <AppButton variant="danger" size="sm" icon-only type="button" :aria-label="tr('删除配置')" :title="tr('删除配置')" @click="remove(item)"><Trash2 :size="15" /></AppButton>
-              </span>
-            <AppButton v-else-if="canConnectPlatform && item.scope === 'studio_platform'" variant="secondary" size="sm" @click="openEdit(item)">{{ selectedCategory.id === 'llm' ? tr('本地设置') : tr('编辑本地价格') }}</AppButton>
-            <span v-else class="official-badge" :title="tr('官方配置由平台维护，团队管理员只读')">{{ tr('只读') }}</span>
+
+          <section v-if="activeGroupSummary" class="group-detail-banner">
+            <div class="group-detail-banner__info">
+              <div class="group-detail-banner__title">
+                <h3>{{ activeGroupSummary.name }}</h3>
+                <span v-if="activeGroupSummary.rateBadge" class="group-rate-chip">{{ activeGroupSummary.rateBadge }}</span>
+                <span class="group-detail-banner__stat">{{ tr('已启用 {p0} / 共 {p1} 个模型', { p0: activeGroupSummary.activeCount, p1: activeGroupSummary.totalCount }) }}</span>
+              </div>
+              <p v-if="activeGroupSummary.description" class="group-detail-banner__desc">{{ activeGroupSummary.description }}</p>
+            </div>
+            <div v-if="canConnectPlatform" class="group-detail-banner__actions">
+              <AppButton
+                v-if="activeGroupSummary.activeCount < activeGroupSummary.totalCount"
+                variant="secondary"
+                size="sm"
+                type="button"
+                :loading="togglingGroupKey === activeGroupSummary.key"
+                :disabled="togglingGroupKey !== null"
+                @click="toggleCurrentGroup(true)"
+              >
+                <Power :size="14" />{{ tr('启用整组') }}
+              </AppButton>
+              <AppButton
+                v-if="activeGroupSummary.activeCount > 0"
+                variant="soft"
+                size="sm"
+                type="button"
+                :loading="togglingGroupKey === activeGroupSummary.key"
+                :disabled="togglingGroupKey !== null"
+                @click="toggleCurrentGroup(false)"
+              >
+                <Power :size="14" />{{ tr('停用整组') }}
+              </AppButton>
+            </div>
+          </section>
+
+          <div v-if="filteredConfigs.length" class="model-config-list">
+            <article v-for="item in filteredConfigs" :key="item.id" class="model-config-card" :class="{ 'is-active': item.is_active, 'is-default': item.is_default }">
+              <AppIconTile :tone="iconTone(selectedCategory.id)"><component :is="selectedCategory.icon" :size="19" /></AppIconTile>
+              <div class="config-main">
+                <div class="config-title">
+                  <h3>{{ item.name }}</h3>
+                  <span v-if="item.is_default" class="default-star-badge">★ {{ tr('默认首选') }}</span>
+                  <span v-if="item.group_name && selectedGroupKey === 'all'" class="group-pill-badge">{{ formatGroupShortName(item.group_name) || item.group_name }}<template v-if="formatGroupRateBadge(item.group_name, item.group_multiplier)"> · {{ formatGroupRateBadge(item.group_name, item.group_multiplier) }}</template></span>
+                  <span v-if="!isTeamAdmin && item.scope" class="scope-badge" :class="item.scope === 'team' ? 'is-team' : 'is-official'">{{ tr(item.scope === 'studio_platform' ? '平台同步' : item.scope === 'official' ? '平台配置' : '团队配置') }}</span>
+                  <span :class="{ 'is-active': item.is_active }">{{ item.is_active ? tr('已启动') : tr('未启动') }}</span>
+                </div>
+                <p>{{ configTaskTypes(item).filter(taskType => selectedCategory.taskTypes.includes(taskType)).map(taskLabel).join(' · ') }}</p>
+                <div class="config-metadata">
+                  <span><Settings2 :size="13" />{{ item.model || tr('未设置模型名称') }}</span>
+                  <span v-if="formatModelPricingSummary(item.pricing)" class="price-summary-chip">{{ formatModelPricingSummary(item.pricing) }}</span>
+                  <span v-if="item.local_pricing_override" class="local-override-chip">{{ tr('本地定价') }}</span>
+                  <span v-if="item.pricing?.discount && item.pricing.discount !== 1" class="local-override-chip">{{ tr('倍率') }} {{ item.pricing.discount }}x</span>
+                  <span v-if="selectedCategory.id === 'llm' && (item.thinking || item.reasoning_effort)" class="local-override-chip">{{ [item.thinking ? `thinking:${item.thinking}` : '', item.reasoning_effort ? `effort:${item.reasoning_effort}` : ''].filter(Boolean).join(' · ') }}</span>
+                  <span><Zap :size="13" />{{ tr('并发') }} {{ item.concurrency }}</span>
+                  <span v-if="selectedCategory.id === 'image' && item.scope !== 'studio_platform'">{{ protocolLabel(item.api_protocol) }}</span>
+                  <span v-if="selectedCategory.id === 'image'">{{ imageModelTypes.find(type => type.value === item.image_model_type)?.label || tr('未选择受支持类型') }}</span>
+                  <span v-if="selectedCategory.id === 'video'">{{ videoModelTypes.find(type => type.value === item.video_model_type)?.label || tr('未选择受支持类型') }}</span>
+                  <span v-if="selectedCategory.id === 'llm' && item.supports_json_output">{{ tr('结构化输出') }}</span>
+                </div>
+              </div>
+              <div class="config-actions">
+                <template v-if="canToggle(item)">
+                  <AppButton
+                    v-if="hasGroupSidebar && item.is_active && !item.is_default"
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    class="pin-default-btn"
+                    :title="tr('设为当前模态默认首选模型')"
+                    :aria-label="tr('设为默认 {p0}', { p0: item.name })"
+                    :loading="settingDefaultId === item.id"
+                    :disabled="settingDefaultId !== null"
+                    @click="pinDefault(item)"
+                  >
+                    <Star :size="14" /><span>{{ tr('设为默认') }}</span>
+                  </AppButton>
+                  <AppSwitch
+                    :model-value="item.is_active"
+                    :loading="togglingId === item.id"
+                    :disabled="togglingId !== null"
+                    :title="item.is_active ? tr('停用配置') : tr('启用配置')"
+                    :aria-label="item.is_active ? tr('停用模型 {p0}', { p0: item.name }) : tr('启用模型 {p0}', { p0: item.name })"
+                    @update:model-value="item.is_active ? deactivate(item) : activate(item)"
+                  />
+                </template>
+                <span v-if="canManage(item)" class="config-icon-actions">
+                  <AppButton variant="secondary" size="sm" icon-only type="button" :aria-label="tr('编辑配置')" :title="tr('编辑配置')" @click="openEdit(item)"><Pencil :size="15" /></AppButton>
+                  <AppButton variant="danger" size="sm" icon-only type="button" :aria-label="tr('删除配置')" :title="tr('删除配置')" @click="remove(item)"><Trash2 :size="15" /></AppButton>
+                </span>
+                <AppButton v-else-if="canConnectPlatform && item.scope === 'studio_platform'" variant="secondary" size="sm" @click="openEdit(item)">{{ selectedCategory.id === 'llm' ? tr('本地设置') : tr('编辑本地价格') }}</AppButton>
+                <span v-else class="official-badge" :title="tr('官方配置由平台维护，团队管理员只读')">{{ tr('只读') }}</span>
+              </div>
+            </article>
           </div>
-        </article>
+          <div v-else class="model-filter-empty">
+            <p>{{ tr('当前筛选条件下没有匹配的模型') }}</p>
+            <AppButton variant="secondary" size="sm" type="button" @click="resetFilters">{{ tr('重置筛选条件') }}</AppButton>
+          </div>
+        </div>
       </div>
       <div v-else class="model-empty-state">
         <span><component :is="selectedCategory.icon" :size="25" /></span>
@@ -870,6 +1461,33 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
           <div><AppIconTile :tone="iconTone(selectedCategory.id)" size="sm"><component :is="selectedCategory.icon" :size="18" /></AppIconTile><div><small>{{ isEditing ? 'EDIT MODEL' : 'ADD MODEL' }}</small><h2 id="model-modal-title">{{ editingSyncedPricing ? tr('本地调用设置与价格') : (isEditing ? tr('编辑') : tr('添加')) + selectedCategory.label }}</h2></div></div>
           <AppButton variant="soft" size="sm" icon-only type="button" :aria-label="tr('关闭')" @click="showCreate = false"><X :size="18" /></AppButton>
         </header>
+
+        <div v-if="editingSyncedPricing && editingSyncedItem" class="synced-baseline-banner">
+          <div class="synced-baseline-banner__info">
+            <div class="synced-baseline-banner__title">
+              <strong>{{ editingSyncedItem.name }}</strong>
+              <code class="synced-baseline-banner__slug">{{ editingSyncedItem.model }}</code>
+              <span class="synced-baseline-banner__status" :class="{ 'is-custom': editingSyncedItem.local_pricing_override }">
+                {{ editingSyncedItem.local_pricing_override ? tr('已启用本地自定义定价（同步不覆盖）') : tr('当前跟随平台同步价') }}
+              </span>
+            </div>
+            <p>
+              <span v-if="editingSyncedItem.group_name">{{ tr('所属渠道分组：') }}{{ editingSyncedItem.group_name }} · </span>
+              <span>{{ tr('平台同步基准价：') }}<strong>{{ formatModelPricingSummary(editingSyncedItem.platform_pricing || editingSyncedItem.pricing) || tr('按渠道实时结算') }}</strong></span>
+            </p>
+          </div>
+          <AppButton
+            v-if="editingSyncedItem.local_pricing_override"
+            variant="secondary"
+            size="sm"
+            type="button"
+            :loading="resettingSyncedPrice"
+            data-test="restore-platform-pricing"
+            @click="resetSyncedPricingToPlatform"
+          >
+            <RefreshCw :size="13" />{{ tr('恢复平台同步价') }}
+          </AppButton>
+        </div>
 
         <div v-if="!editingSyncedPricing" class="model-form-grid">
           <label v-if="selectedCategory.taskTypes.length > 1" class="is-full">
@@ -915,11 +1533,11 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             />
             <small>{{ tr('支持 Seedance 系列与 MiniMax H3；分辨率、比例、时长和请求格式由后台能力与适配器定义。') }}</small>
           </label>
-          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id])" class="is-full">
+          <label v-if="selectedCategory.id === 'voice_design' || Boolean(ERASURE_PRICING_TYPES[selectedCategory.id]) || Boolean(SEED_AUDIO_PRICING_TYPES[selectedCategory.id])" class="is-full">
             <span>{{ tr('接口协议') }}</span>
             <AppSelect
               :model-value="form.api_protocol"
-              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : voiceProtocolOptions)]"
+              :options="[...(ERASURE_PRICING_TYPES[selectedCategory.id] ? erasureProtocolOptions : SEED_AUDIO_PRICING_TYPES[selectedCategory.id] ? seedAudioProtocolOptions : voiceProtocolOptions)]"
               :ariaLabel="tr('接口协议')"
               @update:model-value="form.api_protocol = $event as ImageApiProtocol"
             />
@@ -1024,10 +1642,18 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
           <small>{{ tr('中转通道可能有不同支持范围；不确定时留空，使用模型默认值。核对日期：2026-11-17。') }}</small>
         </details>
 
-        <label v-if="selectedCategoryId === 'llm' && !editingSyncedPricing" class="model-toggle">
-          <input v-model="form.supports_tool_calls" type="checkbox" role="switch" :aria-label="tr('多轮工具调用')" />
+        <div
+          v-if="selectedCategoryId === 'llm' && !editingSyncedPricing"
+          class="model-toggle"
+          @click="form.supports_tool_calls = !form.supports_tool_calls"
+        >
           <span>{{ tr('支持多轮工具调用（创作助手必需）') }}</span>
-        </label>
+          <AppSwitch
+            v-model="form.supports_tool_calls"
+            :aria-label="tr('多轮工具调用')"
+            @click.stop
+          />
+        </div>
         <section v-if="selectedCategoryId === 'enhancement'" class="pricing-editor">
           <span class="pricing-title">{{ tr('增强费用（元 / 输出分钟）') }}</span>
           <div class="enhancement-resolution-options">
@@ -1046,7 +1672,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
             <label><span>{{ tr('每秒单价') }}</span><input v-model.number="voiceDesignPrice" :name="ERASURE_PRICING_TYPES[selectedCategoryId] ? 'erasure-price' : 'voice-design-price'" type="number" required min="0" step="any" /></label>
           </div>
         </section>
-        <section v-if="selectedCategoryId === 'asr'" class="pricing-editor"><span class="pricing-title">{{ tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>
+        <section v-if="selectedCategoryId === 'asr' || Boolean(SEED_AUDIO_PRICING_TYPES[selectedCategoryId])" class="pricing-editor"><span class="pricing-title">{{ SEED_AUDIO_PRICING_TYPES[selectedCategoryId] ? tr('按分钟计费（元 / 分钟）') : tr('语音识别费用（元 / 分钟）') }}</span><div class="pricing-grid"><label><span>{{ tr('每分钟单价') }}</span><input v-model.number="asrPrice" aria-label="ASR price per minute" type="number" min="0" step="0.001" /></label></div></section>
         <section v-else-if="selectedCategoryId === 'llm'" class="pricing-editor">
           <span class="pricing-title">{{ tr('费用设置（元 / 百万 token）') }}</span>
           <AppButton v-if="selectedTextPricingPreset" variant="secondary" size="sm" type="button" @click="applyTextPricingPreset">{{ tr('填入官方基准价') }}</AppButton>
@@ -1058,47 +1684,106 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
           <small id="cache-price-hint">{{ tr('留空按普通输入价计费，填 0 表示缓存命中免费；按接口实际返回的命中 token 计算。') }}</small>
           <small v-if="selectedTextPricingPreset">{{ tr('基准价由后台提供，DeepSeek 固定使用高峰价；填入基准价不改变收费倍率。') }}</small>
         </section>
-        <section v-else-if="selectedCategoryId === 'image' && pricingTierOptions.length" class="pricing-editor">
-          <span class="pricing-title">{{ tr('输出图费用（元 / 张）') }}</span>
-          <AppButton v-if="editingSyncedPricing" type="button" variant="secondary" size="sm" @click="importPlatformImageTariff">{{ tr('填入该渠道的平台价') }}</AppButton>
-          <div class="pricing-grid">
+        <section v-else-if="selectedCategoryId === 'image' && (editedBillingUnit === 'token' || pricingTierOptions.length)" class="pricing-editor">
+          <div class="pricing-editor__head">
+            <span class="pricing-title">{{ editedBillingUnit === 'token' ? tr('生图 Token 费用（元 / 百万 token）') : tr('输出图费用（元 / 张）') }}</span>
+            <div class="pricing-mode-bar" role="group" :aria-label="tr('生图计费方式')">
+              <button type="button" class="pricing-mode-pill" :class="{ 'is-active': editedBillingUnit !== 'token' && editedBillingUnit !== 'pixel_tier' }" data-test="image-mode-tier" @click="setImageBillingMode(undefined)">{{ tr('按清晰度按张') }}</button>
+              <button type="button" class="pricing-mode-pill" :class="{ 'is-active': editedBillingUnit === 'token' }" data-test="image-mode-token" @click="setImageBillingMode('token')">{{ tr('按 Token 计费') }}</button>
+              <span v-if="editedBillingUnit === 'pixel_tier'" class="pricing-mode-pill is-active">{{ tr('按像素分档') }}</span>
+            </div>
+          </div>
+          <div v-if="editingSyncedPricing && editedBillingUnit !== 'token'" class="pricing-Quick-actions">
+            <AppButton type="button" variant="secondary" size="sm" @click="importPlatformImageTariff">{{ tr('填入该渠道的平台价') }}</AppButton>
+            <template v-if="editedBillingUnit !== 'pixel_tier'">
+              <button
+                v-for="stdTier in IMAGE_STANDARD_TIERS.filter(t => !(t in tierPrices))"
+                :key="stdTier"
+                type="button"
+                class="pricing-add-tier-btn"
+                @click="addPricingTier(stdTier)"
+              >
+                + {{ stdTier }}
+              </button>
+            </template>
+          </div>
+          <div v-if="editedBillingUnit === 'token'" class="pricing-grid">
+            <label><span>{{ tr('输入单价') }}</span><input v-model.number="textPricing.input_price_per_1m" name="image-token-input-price" type="number" min="0" step="any" required /></label>
+            <label><span>{{ tr('缓存命中输入单价（可选）') }}</span><input v-model.number="textPricing.cache_input_price_per_1m" name="image-token-cache-price" type="number" min="0" step="any" /></label>
+            <label><span>{{ tr('输出单价') }}</span><input v-model.number="textPricing.output_price_per_1m" name="image-token-output-price" type="number" min="0" step="any" required /></label>
+          </div>
+          <div v-else class="pricing-grid">
             <label v-for="tier in pricingTierOptions" :key="tier">
               <span>{{ editedBillingUnit === 'pixel_tier' ? tr(pixelTierLabels[tier] ?? tier) : tr('清晰度') + ' ' + tier }}</span>
-              <input v-model.number="tierPrices[tier]" type="number" min="0" step="0.01" required />
+              <input v-model.number="tierPrices[tier]" type="number" min="0" step="0.001" required />
             </label>
           </div>
           <div class="pricing-sub">
             <span class="pricing-title">{{ tr('输入图费用（图生图）') }}</span>
             <div class="pricing-grid">
               <label><span>{{ tr('免费张数') }}</span><input v-model.number="inputImagePricing.first_free" type="number" min="0" step="1" /></label>
-              <label><span>{{ tr('超出单价（元 / 张）') }}</span><input v-model.number="inputImagePricing.price_per_image" type="number" min="0" step="0.01" /></label>
+              <label><span>{{ tr('超出单价（元 / 张）') }}</span><input v-model.number="inputImagePricing.price_per_image" type="number" min="0" step="0.001" /></label>
             </div>
           </div>
         </section>
         <section v-else-if="selectedCategoryId === 'video' && pricingTierOptions.length" class="pricing-editor">
-          <span class="pricing-title">{{ videoBillingUnit === 'per_video' ? tr('生成视频（元 / 条）') : isSecondBillingVideo ? tr('生成视频（元 / 秒）') : tr('无视频参考（元 / 百万 token）') }}</span>
+          <div class="pricing-editor__head">
+            <span class="pricing-title">{{ videoBillingUnit === 'per_video' ? tr('生成视频（元 / 条）') : isSecondBillingVideo ? tr('生成视频（元 / 秒）') : tr('无视频参考（元 / 百万 token）') }}</span>
+            <div class="pricing-mode-bar" role="group" :aria-label="tr('视频计费方式')">
+              <button type="button" class="pricing-mode-pill" :class="{ 'is-active': videoBillingUnit === 'second' }" data-test="video-mode-second" @click="setVideoBillingMode('second')">{{ tr('按秒计费') }}</button>
+              <button type="button" class="pricing-mode-pill" :class="{ 'is-active': videoBillingUnit === 'token' }" data-test="video-mode-token" @click="setVideoBillingMode('token')">{{ tr('按 Token') }}</button>
+              <button type="button" class="pricing-mode-pill" :class="{ 'is-active': videoBillingUnit === 'per_video' }" data-test="video-mode-per-video" @click="setVideoBillingMode('per_video')">{{ tr('按条计费') }}</button>
+            </div>
+          </div>
+          <div v-if="editingSyncedPricing" class="pricing-Quick-actions">
+            <button
+              v-for="stdRes in VIDEO_STANDARD_TIERS.filter(r => !(r in tierPrices) && !(r.toUpperCase() in tierPrices))"
+              :key="stdRes"
+              type="button"
+              class="pricing-add-tier-btn"
+              @click="addPricingTier(stdRes)"
+            >
+              + {{ stdRes }}
+            </button>
+          </div>
           <div class="pricing-grid">
             <label v-for="tier in pricingTierOptions" :key="tier">
               <span>{{ tr('分辨率') }} {{ tier }}</span>
-              <input v-model.number="tierPrices[tier]" type="number" min="0" step="0.01" />
+              <input v-model.number="tierPrices[tier]" type="number" min="0" step="0.001" />
             </label>
           </div>
           <div v-if="referenceVideoTiers.length" class="pricing-sub">
-            <span class="pricing-title">{{ isSecondBillingVideo ? tr('输入参考视频（元 / 秒，按输入时长）') : tr('有视频参考（元 / 百万 token）') }}</span>
+            <div class="pricing-editor__head">
+              <span class="pricing-title">{{ isSecondBillingVideo ? tr('输入参考视频（元 / 秒，按输入时长）') : tr('有视频参考（元 / 百万 token）') }}</span>
+              <button v-if="editingSyncedPricing" type="button" class="pricing-sub-toggle-btn" @click="localRefVideoEnabled = false; videoRefPrices = {}">{{ tr('同输出单价（收起）') }}</button>
+            </div>
             <div class="pricing-grid">
               <label v-for="tier in referenceVideoTiers" :key="tier">
                 <span>{{ tr('分辨率') }} {{ tier }}</span>
-                <input v-model.number="videoRefPrices[tier]" type="number" min="0" step="0.01" />
+                <input v-model.number="videoRefPrices[tier]" type="number" min="0" step="0.001" />
               </label>
             </div>
           </div>
+          <div v-else-if="videoBillingUnit !== 'per_video'" class="pricing-sub-adder">
+            <button type="button" class="pricing-enable-sub-btn" data-test="enable-video-ref-pricing" @click="enableLocalRefVideoPricing">
+              + {{ tr('单独配置输入参考视频价格') }}
+            </button>
+          </div>
           <div v-if="showReferenceImagePricing" class="pricing-sub">
-            <span class="pricing-title">{{ tr('输入参考图片') }}</span>
+            <div class="pricing-editor__head">
+              <span class="pricing-title">{{ tr('输入参考图片') }}</span>
+              <button v-if="editingSyncedPricing" type="button" class="pricing-sub-toggle-btn" @click="localRefImageEnabled = false">{{ tr('不收参考图附加费（收起）') }}</button>
+            </div>
             <div class="pricing-grid">
               <label><span>{{ tr('免费张数') }}</span><input v-model.number="inputImagePricing.first_free" type="number" min="0" step="1" /></label>
-              <label><span>{{ tr('超出单价（元 / 张）') }}</span><input v-model.number="inputImagePricing.price_per_image" type="number" min="0" step="0.01" /></label>
+              <label><span>{{ tr('超出单价（元 / 张）') }}</span><input v-model.number="inputImagePricing.price_per_image" type="number" min="0" step="0.001" /></label>
             </div>
             <small>{{ tr('输入音频免费，不计入费用。') }}</small>
+          </div>
+          <div v-else-if="videoBillingUnit !== 'per_video'" class="pricing-sub-adder">
+            <button type="button" class="pricing-enable-sub-btn" data-test="enable-video-image-pricing" @click="enableLocalRefImagePricing">
+              + {{ tr('单独配置输入参考图片费用') }}
+            </button>
           </div>
         </section>
 
@@ -1118,6 +1803,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 
 <style scoped>
 .reasoning-controls { margin-block: 14px; }
+.model-toggle { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 14px; border: 1px solid var(--app-border); border-radius: 11px; background: var(--app-surface-muted); color: var(--app-text); font-size: 12px; font-weight: 550; cursor: pointer; }
 .reasoning-reference { margin-block: 14px; color: var(--app-text-secondary); font-size: 12px; line-height: 1.7; }
 .reasoning-reference summary { cursor: pointer; color: var(--app-text); padding-block: 6px; }
 .reasoning-reference summary:hover, .reasoning-reference a:hover { color: var(--app-accent); }
@@ -1127,23 +1813,34 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 .reasoning-reference a { color: var(--app-text); text-decoration: underline; text-underline-offset: 3px; }
 .reasoning-reference p { margin-block: 8px; }
 .reasoning-controls input:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
-.model-settings-page { min-height: 100%; padding: 36px 22px 80px; color: #303442; background: #fff; }
-.model-settings-header { display: flex; width: 100%; align-items: flex-start; justify-content: space-between; gap: 24px; margin: 0 0 28px; padding-bottom: 28px; border-bottom: 1px solid #eceef3; }
+
+.model-settings-page { min-height: 100%; padding: 28px 24px 72px; color: var(--app-text, #303442); background: var(--app-surface, #fff); }
+.model-settings-header { display: flex; width: 100%; align-items: flex-start; justify-content: space-between; gap: 24px; margin: 0 0 22px; padding-bottom: 22px; border-bottom: 1px solid var(--app-border, #eceef3); }
 .model-settings-header > div, .model-config-section > header > div { display: grid; gap: 5px; }
 .model-settings-header > .model-header-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
-.platform-connection { display:grid; gap:10px; padding:18px 22px 22px; color:var(--app-text); }
-.platform-connection input { width:100%; min-width:0; border:1px solid var(--app-border); border-radius:8px; background:var(--app-surface-muted); color:inherit; padding:10px 12px; }
-.platform-connection input:focus-visible { outline:2px solid var(--app-accent); outline-offset:2px; }
-.platform-connection footer { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:10px; }
-.platform-connection-help { margin:0; color:var(--app-text-muted); line-height:1.6; }
-.platform-connection-help a { color:var(--app-accent); text-decoration:underline; text-underline-offset:3px; }
-.platform-connection-help a:focus-visible { outline:2px solid var(--app-accent); outline-offset:3px; }
-.platform-connection-error { color:var(--app-danger); margin:0; }
-.model-settings-header span, .model-config-section > header > div > span { color: #686af0; font-size: 9px; font-weight: 750; letter-spacing: .16em; }
-.model-settings-header h1 { margin: 0; color: #252937; font-size: clamp(28px, 3vw, 38px); letter-spacing: -.035em; }
-.model-settings-header p, .model-config-section > header p { margin: 0; color: #848a9a; font-size: 12px; line-height: 1.6; }
-.settings-primary-button, .model-config-section > header > button, .model-empty-state button { display: inline-flex; min-height: 40px; align-items: center; justify-content: center; gap: 7px; padding: 0 14px; border: 1px solid #5b5cf6; border-radius: 10px; color: #fff; background: #5b5cf6; box-shadow: 0 8px 20px rgb(91 92 246 / 18%); cursor: pointer; font-size: 12px; font-weight: 600; }
-.settings-primary-button:hover, .model-config-section > header > button:hover, .model-empty-state button:hover { background: #4d4ee8; }
+.platform-connect-dialog-body { display: grid; gap: 16px; padding: 20px 22px 22px; color: var(--app-text); }
+.platform-connection { display: grid; gap: 11px; padding: 0; color: var(--app-text); }
+.platform-connection__field { display: grid; gap: 7px; }
+.platform-connection__field > label { font-size: 12.5px; font-weight: 600; color: var(--app-text); line-height: 1.3; }
+.platform-key-input-wrap { position: relative; display: flex; align-items: center; }
+.platform-key-input__icon { position: absolute; left: 12px; pointer-events: none; color: var(--app-text-muted); }
+.platform-connection input { width: 100%; min-width: 0; height: 40px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface); color: inherit; padding: 0 38px 0 36px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; transition: border-color .15s ease, box-shadow .15s ease, background-color .15s ease; }
+.platform-connection input::placeholder { color: var(--app-text-muted); opacity: .75; }
+.platform-connection input:hover:not(:disabled) { border-color: var(--app-border-strong, #cfd3df); }
+.platform-connection input:focus-visible { outline: none; border-color: var(--app-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 13%, transparent); }
+.platform-key-input__toggle { position: absolute; right: 5px; display: grid; width: 30px; height: 30px; place-items: center; border: 0; border-radius: 7px; background: transparent; color: var(--app-text-muted); cursor: pointer; transition: color .15s ease, background-color .15s ease; }
+.platform-key-input__toggle:hover:not(:disabled) { color: var(--app-accent); background: var(--app-accent-soft); }
+.platform-connection-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--app-border); }
+.platform-connection-help { margin: 0; color: var(--app-text-muted); font-size: 12px; line-height: 1.65; }
+.platform-connection-link { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; white-space: nowrap; color: var(--app-accent); font-weight: 600; text-decoration: none; }
+.platform-connection-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.platform-connection-link:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; border-radius: 4px; }
+.platform-connection-error { margin: 0; padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, var(--app-danger) 9%, var(--app-surface)); border: 1px solid color-mix(in srgb, var(--app-danger) 25%, transparent); color: var(--app-danger); font-size: 12px; line-height: 1.5; }
+
+.model-settings-header span, .model-config-section > header > div > span { color: var(--app-accent, #686af0); font-size: 9px; font-weight: 750; letter-spacing: .16em; }
+.model-settings-header h1 { margin: 0; color: var(--app-text, #252937); font-size: clamp(24px, 2.6vw, 32px); letter-spacing: -.03em; }
+.model-settings-header p, .model-config-section > header p { margin: 0; color: var(--app-text-muted, #848a9a); font-size: 12px; line-height: 1.6; }
+
 .model-source-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-muted); }
 .model-source-copy strong { font-size: 13px; color: var(--app-text); }
 .model-source-copy p { margin: 4px 0 0; font-size: 12px; color: var(--app-text-muted); }
@@ -1151,47 +1848,87 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 .scope-badge.is-official { color: var(--app-accent); background: var(--app-accent-soft); }
 .scope-badge.is-team { color: #059669; background: rgb(16 185 129 / 12%); }
 .official-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; color: var(--app-accent); background: var(--app-accent-soft); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.model-category-grid { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 0; }
-.model-category-card { position: relative; display: grid; min-height: 158px; grid-template-columns: 46px minmax(0, 1fr); align-content: start; gap: 13px; padding: 18px; overflow: hidden; border: 1px solid #e6e8ef; border-radius: 15px; color: #303442; background: #fff; cursor: pointer; text-align: left; box-shadow: 0 10px 30px rgb(37 41 57 / 4%); transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease; }
-.model-category-card:hover { border-color: #d6d9e5; box-shadow: 0 14px 34px rgb(37 41 57 / 7%); transform: translateY(-1px); }
-.model-category-card.is-active { border-color: #bfc1ff; box-shadow: 0 14px 34px rgb(91 92 246 / 10%); }
-.category-copy { display: grid; gap: 4px; }
-.category-copy small { color: #989dac; font-size: 8px; font-weight: 750; letter-spacing: .14em; }
-.category-copy strong { font-size: 14px; }
-.category-copy p { margin: 1px 0 0; color: #7d8393; font-size: 10px; line-height: 1.55; }
-.category-status { display: inline-flex; grid-column: 1 / -1; align-items: center; gap: 6px; align-self: end; color: #8c91a0; font-size: 9px; }
+
+.model-category-grid { display: grid; width: 100%; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0; }
+.model-category-card { position: relative; display: grid; min-height: 98px; grid-template-columns: 38px minmax(0, 1fr); align-content: space-between; gap: 10px; padding: 14px 15px; overflow: hidden; border: 1px solid var(--app-border, #e6e8ef); border-radius: 13px; color: var(--app-text, #303442); background: var(--app-surface, #fff); cursor: pointer; text-align: left; box-shadow: 0 4px 14px rgb(37 41 57 / 3%); transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease; }
+.model-category-card:hover { border-color: var(--app-border-strong, #d6d9e5); box-shadow: 0 10px 24px rgb(37 41 57 / 6%); transform: translateY(-1px); }
+.model-category-card.is-active { border-color: var(--app-accent, #5b5cf6); background: color-mix(in srgb, var(--app-accent, #5b5cf6) 4%, var(--app-surface, #fff)); box-shadow: 0 10px 24px rgb(91 92 246 / 10%); }
+.category-copy { display: grid; gap: 2px; min-width: 0; }
+.category-copy small { color: var(--app-text-muted, #989dac); font-size: 8px; font-weight: 750; letter-spacing: .14em; }
+.category-copy strong { font-size: 13px; }
+.category-copy p { margin: 1px 0 0; color: var(--app-text-secondary, #7d8393); font-size: 10px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.category-status { display: inline-flex; grid-column: 1 / -1; align-items: center; gap: 6px; align-self: end; color: var(--app-text-muted, #8c91a0); font-size: 10px; }
+.category-status em { font-style: normal; opacity: .75; }
 .category-status i { width: 7px; height: 7px; border-radius: 50%; background: #d3d6de; }
-.category-status i.is-ready { background: #43a77d; box-shadow: 0 0 0 3px #eaf6f1; }
-.model-config-section { width: 100%; margin: 38px 0 0; }
-.model-config-section > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 14px; }
+.category-status i.is-ready { background: #43a77d; box-shadow: 0 0 0 3px rgb(67 167 125 / 16%); }
+
+.model-config-section { width: 100%; margin: 26px 0 0; }
+.model-config-section > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 14px; }
 .model-config-section > header h2 { margin: 0; font-size: 18px; }
-.model-config-section > header > button { min-height: 36px; border-color: #e0e3eb; color: #575d6e; background: #fff; box-shadow: none; }
-.model-config-section > header > button:hover { border-color: #cfd2dd; color: #343948; background: #f8f9fb; }
+
+.grouped-config-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.grouped-config-workspace.has-sidebar { grid-template-columns: 268px minmax(0, 1fr); }
+
+.group-sidebar { position: sticky; top: 16px; display: grid; gap: 5px; max-height: calc(100dvh - 36px); overflow-y: auto; scrollbar-width: thin; padding: 10px; border: 1px solid var(--app-border, #e5e7ee); border-radius: 14px; background: var(--app-surface-muted, #f8f9fc); }
+.group-sidebar__header { display: flex; align-items: center; gap: 6px; padding: 4px 8px 8px; color: var(--app-text-muted, #848a9a); font-size: 11px; font-weight: 700; letter-spacing: .04em; border-bottom: 1px solid var(--app-border, #e5e7ee); margin-bottom: 2px; }
+.group-nav-item { display: grid; gap: 4px; width: 100%; padding: 9px 10px; border: 1px solid transparent; border-radius: 10px; color: var(--app-text-secondary, #575d6e); background: transparent; cursor: pointer; text-align: left; transition: background-color .14s ease, border-color .14s ease, color .14s ease; }
+.group-nav-item:hover { color: var(--app-text, #252937); background: var(--app-surface, #fff); border-color: var(--app-border, #e5e7ee); }
+.group-nav-item.is-selected { color: var(--app-accent, #5b5cf6); background: var(--app-surface, #fff); border-color: var(--app-accent, #5b5cf6); box-shadow: 0 4px 12px rgb(91 92 246 / 8%); }
+.group-nav-item__main { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.group-nav-item__main strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
+.group-nav-item__count { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: rgb(128 134 150 / 12%); color: var(--app-text-muted, #848a9a); font-size: 10px; font-weight: 600; }
+.group-nav-item__count.is-on { color: #059669; background: rgb(16 185 129 / 14%); }
+.group-nav-item__badges { display: flex; align-items: center; gap: 5px; }
+.group-rate-chip { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; color: var(--app-accent, #5b5cf6); background: var(--app-accent-soft, #eff0ff); font-size: 10px; font-weight: 600; }
+
+.group-models-pane { display: grid; min-width: 0; gap: 12px; }
+.matrix-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--app-border, #e5e7ee); border-radius: 12px; background: var(--app-surface-muted, #f8f9fc); }
+.matrix-search { display: flex; flex: 1 1 260px; align-items: center; gap: 8px; min-height: 34px; padding: 0 11px; border: 1px solid var(--app-border, #e5e7ee); border-radius: 8px; background: var(--app-surface, #fff); color: var(--app-text-muted, #848a9a); }
+.matrix-search:focus-within { border-color: var(--app-accent, #5b5cf6); box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent, #5b5cf6) 12%, transparent); }
+.matrix-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--app-text, #252937); font-size: 12px; }
+.matrix-status-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.matrix-pill { padding: 5px 10px; border: 1px solid var(--app-border, #e5e7ee); border-radius: 999px; background: var(--app-surface, #fff); color: var(--app-text-secondary, #575d6e); cursor: pointer; font-size: 11px; font-weight: 500; }
+.matrix-pill:hover { border-color: var(--app-border-strong, #cfd3df); color: var(--app-text, #252937); }
+.matrix-pill.is-active { border-color: var(--app-accent, #5b5cf6); color: var(--app-accent, #5b5cf6); background: var(--app-accent-soft, #eff0ff); font-weight: 600; }
+
+.group-detail-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--app-accent, #5b5cf6) 26%, var(--app-border, #e5e7ee)); border-radius: 13px; background: color-mix(in srgb, var(--app-accent, #5b5cf6) 4%, var(--app-surface, #fff)); }
+.group-detail-banner__info { display: grid; gap: 6px; min-width: 0; }
+.group-detail-banner__title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.group-detail-banner__title h3 { margin: 0; font-size: 14px; color: var(--app-text, #252937); }
+.group-detail-banner__stat { font-size: 11px; color: var(--app-text-muted, #848a9a); }
+.group-detail-banner__desc { margin: 0; white-space: pre-line; color: var(--app-text-secondary, #575d6e); font-size: 11.5px; line-height: 1.65; }
+.group-detail-banner__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
+
 .model-config-list { display: grid; gap: 9px; }
-.model-config-card { display: grid; min-height: 96px; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 15px 16px; border: 1px solid #e5e7ee; border-radius: 13px; background: #fff; transition: border-color .15s ease, box-shadow .15s ease; }
-.model-config-card.is-active { border-color: #d5d6fb; box-shadow: 0 10px 26px rgb(91 92 246 / 6%); }
-.config-main { display: grid; min-width: 0; gap: 5px; }
-.config-title { display: flex; align-items: center; gap: 8px; }
-.config-title h3 { margin: 0; font-size: 13px; }
-.config-title span { padding: 3px 6px; border-radius: 999px; color: #858a99; background: #f0f1f4; font-size: 8px; }
-.config-title span.is-active { color: #258662; background: #e8f6f0; }
-.config-main > p { margin: 0; color: #777cf0; font-size: 9px; }
-.config-metadata { display: flex; min-width: 0; flex-wrap: wrap; gap: 8px 14px; color: #8a8f9f; font-size: 9px; }
+.model-config-card { display: grid; min-height: 84px; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid var(--app-border, #e5e7ee); border-radius: 13px; background: var(--app-surface, #fff); transition: border-color .15s ease, box-shadow .15s ease; }
+.model-config-card.is-active { border-color: color-mix(in srgb, var(--app-accent, #5b5cf6) 35%, var(--app-border, #e5e7ee)); box-shadow: 0 6px 20px rgb(91 92 246 / 5%); }
+.model-config-card.is-default { border-color: rgb(245 158 11 / 48%); box-shadow: 0 6px 20px rgb(245 158 11 / 8%); }
+.config-main { display: grid; min-width: 0; gap: 4px; }
+.config-title { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.config-title h3 { margin: 0; font-size: 13px; color: var(--app-text, #252937); }
+.config-title > span:not(.scope-badge):not(.default-star-badge):not(.group-pill-badge) { padding: 2px 7px; border-radius: 999px; color: var(--app-text-muted, #858a99); background: var(--app-surface-muted, #f0f1f4); font-size: 10px; }
+.config-title > span.is-active { color: #167c58; background: rgb(16 185 129 / 14%); font-weight: 600; }
+.default-star-badge { padding: 2px 8px; border-radius: 999px; color: #b45309; background: rgb(245 158 11 / 15%); font-size: 10px; font-weight: 700; }
+.group-pill-badge { padding: 2px 8px; border-radius: 999px; color: var(--app-text-secondary, #575d6e); background: var(--app-surface-muted, #f1f3f8); border: 1px solid var(--app-border, #e5e7ee); font-size: 10px; font-weight: 500; }
+
+.config-main > p { margin: 0; color: var(--app-accent, #777cf0); font-size: 10px; }
+.config-metadata { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 7px 14px; color: var(--app-text-muted, #8a8f9f); font-size: 11px; }
 .config-metadata span { display: inline-flex; min-width: 0; align-items: center; gap: 5px; }
-.config-metadata span:first-child { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.config-actions { display: flex; align-items: center; gap: 7px; }
+.config-metadata span:first-child { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.price-summary-chip { padding: 1px 7px; border-radius: 6px; color: #047857; background: rgb(16 185 129 / 11%); font-weight: 600; font-size: 11px; }
+
+.config-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .config-icon-actions { display: inline-flex; align-items: center; gap: 5px; }
-.config-actions button { display: inline-flex; min-height: 34px; align-items: center; justify-content: center; gap: 5px; padding: 0 9px; border: 1px solid #e0e3ea; border-radius: 8px; color: #666c7c; background: #fff; cursor: pointer; font-size: 10px; }
-.config-actions button:hover { border-color: #cfd3df; background: #f8f9fb; }
-.config-actions .icon-only-action { width: 34px; padding: 0; }
-.config-actions .delete-config { width: 34px; padding: 0; color: #9a7b7b; }
-.config-actions .delete-config:hover { color: #cf6259; background: #fff5f4; }
-.active-check { display: inline-flex; align-items: center; gap: 5px; color: #328966; font-size: 10px; }
-.model-state, .model-empty-state { display: grid; min-height: 260px; place-items: center; align-content: center; gap: 8px; border: 1px dashed #e1e4eb; border-radius: 14px; color: #9095a4; font-size: 11px; text-align: center; }
-.model-empty-state > span { display: grid; width: 50px; height: 50px; margin-bottom: 4px; place-items: center; border-radius: 14px; color: #6b6def; background: #eff0ff; }
-.model-empty-state h3 { margin: 0; color: #434858; font-size: 14px; }
-.model-empty-state p { max-width: 360px; margin: 0 0 8px; color: #8d92a1; font-size: 10px; line-height: 1.6; }
-.model-empty-state button { min-height: 36px; }
+.active-check { display: inline-flex; align-items: center; gap: 5px; color: #268964; font-size: 11px; font-weight: 500; }
+.pin-default-btn { color: var(--app-text-secondary); }
+.pin-default-btn:hover { color: #b45309; }
+
+.model-filter-empty { display: grid; min-height: 180px; place-items: center; align-content: center; gap: 10px; border: 1px dashed var(--app-border, #e1e4eb); border-radius: 13px; color: var(--app-text-muted, #9095a4); font-size: 12px; }
+.model-state, .model-empty-state { display: grid; min-height: 240px; place-items: center; align-content: center; gap: 8px; border: 1px dashed var(--app-border, #e1e4eb); border-radius: 14px; color: var(--app-text-muted, #9095a4); font-size: 12px; text-align: center; }
+.model-empty-state > span { display: grid; width: 50px; height: 50px; margin-bottom: 4px; place-items: center; border-radius: 14px; color: var(--app-accent, #6b6def); background: var(--app-accent-soft, #eff0ff); }
+.model-empty-state h3 { margin: 0; color: var(--app-text, #434858); font-size: 14px; }
+.model-empty-state p { max-width: 360px; margin: 0 0 8px; color: var(--app-text-muted, #8d92a1); font-size: 11px; line-height: 1.6; }
+
 .model-modal-backdrop { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 16px; background: rgb(8 9 12 / 64%); backdrop-filter: blur(8px); }
 .model-modal { display: grid; width: min(900px, 100%); max-height: calc(100dvh - 32px); gap: 24px; overflow: auto; padding: 28px; border: 1px solid var(--app-border); border-radius: 17px; color: var(--app-text); background: var(--app-surface); box-shadow: 0 24px 70px rgb(0 0 0 / 28%); }
 .model-modal > header, .model-modal > footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -1233,32 +1970,61 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 .pricing-grid label { display: grid; gap: 6px; color: var(--app-text-muted); font-size: 10px; }
 .pricing-grid input { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--app-border); border-radius: 8px; outline: 0; color: var(--app-text); background: var(--app-surface); font-size: 11px; }
 .pricing-grid input:focus { border-color: var(--app-accent); box-shadow: 0 0 0 3px color-mix(in srgb,var(--app-accent) 10%,transparent); }
-@media (max-width: 860px) {
-  .model-source-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-muted); }
-.model-source-copy strong { font-size: 13px; color: var(--app-text); }
-.model-source-copy p { margin: 4px 0 0; font-size: 12px; color: var(--app-text-muted); }
-.scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-.scope-badge.is-official { color: var(--app-accent); background: var(--app-accent-soft); }
-.scope-badge.is-team { color: #059669; background: rgb(16 185 129 / 12%); }
-.official-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; color: var(--app-accent); background: var(--app-accent-soft); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.model-category-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .model-category-card { min-height: 130px; }
+
+@media (max-width: 960px) {
+  .grouped-config-workspace.has-sidebar { grid-template-columns: 1fr; }
+  .group-sidebar { position: static; max-height: 220px; }
+  .model-category-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 620px) {
   .model-modal-backdrop { padding: 12px; }
   .model-modal { padding: 18px; max-height: calc(100dvh - 24px); gap: 18px; }
-  .model-settings-page { padding: 30px 16px 60px; }
+  .model-settings-page { padding: 24px 16px 56px; }
   .model-category-grid { grid-template-columns: 1fr; }
-  .model-settings-header, .model-config-section > header { align-items: stretch; flex-direction: column; }
-  .settings-primary-button { width: 100%; }
+  .model-settings-header, .model-config-section > header, .group-detail-banner { align-items: stretch; flex-direction: column; }
   .model-config-card { grid-template-columns: 42px minmax(0, 1fr); }
-  .config-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 10px; border-top: 1px solid #eff0f4; }
+  .config-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--app-border); }
   .model-form-grid { grid-template-columns: 1fr; }
   .model-form-grid label, .model-form-grid label.is-full { grid-column: 1; }
 }
+.one-click-auth-header-btn { border-color: rgb(16 185 129 / 38%); color: #047857; background: rgb(16 185 129 / 10%); }
+.one-click-auth-header-btn:hover:not(:disabled) { border-color: rgb(16 185 129 / 58%); color: #065f46; background: rgb(16 185 129 / 16%); }
+.platform-one-click-card { display: grid; gap: 14px; padding: 15px 16px; border: 1px solid color-mix(in srgb, var(--app-accent, #5b5cf6) 22%, var(--app-border, #e5e7ee)); border-radius: 13px; background: linear-gradient(180deg, color-mix(in srgb, var(--app-accent, #5b5cf6) 7%, var(--app-surface, #fff)) 0%, color-mix(in srgb, var(--app-accent, #5b5cf6) 2.5%, var(--app-surface, #fff)) 100%); }
+.platform-one-click-card__head { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 12px; }
+.platform-one-click-card__icon { display: grid; width: 36px; height: 36px; place-items: center; border-radius: 10px; color: var(--app-accent, #5b5cf6); background: color-mix(in srgb, var(--app-accent, #5b5cf6) 13%, var(--app-surface, #fff)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--app-accent, #5b5cf6) 16%, transparent); }
+.platform-one-click-card__copy { display: grid; gap: 5px; min-width: 0; }
+.platform-one-click-card__title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.platform-one-click-card__title-row strong { font-size: 13.5px; font-weight: 650; color: var(--app-text, #252937); line-height: 1.3; }
+.platform-one-click-card__badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; color: #047857; background: rgb(16 185 129 / 14%); font-size: 10.5px; font-weight: 650; line-height: 1.4; }
+.platform-one-click-card__copy p { margin: 0; font-size: 12px; line-height: 1.55; color: var(--app-text-secondary, #575d6e); }
+.platform-one-click-btn { min-height: 40px; border-radius: 10px; font-size: 13px; }
+.platform-connect-divider { position: relative; display: flex; align-items: center; justify-content: center; margin: 2px 0; }
+.platform-connect-divider::before { content: ""; position: absolute; inset-inline: 0; height: 1px; background: var(--app-border, #e5e7ee); }
+.platform-connect-divider span { position: relative; padding: 0 12px; background: var(--el-dialog-bg-color, var(--app-surface, #fff)); color: var(--app-text-muted, #848a9a); font-size: 11.5px; }
 .enhancement-resolution-options{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0}.enhancement-resolution-options label{display:flex;gap:6px;align-items:center}.enhancement-resolution-options input{width:auto;min-height:auto}
-
 .model-form-grid.reasoning-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .model-form-grid.reasoning-controls > label { grid-column: auto; }
 @media (max-width: 600px) { .model-form-grid.reasoning-controls { grid-template-columns: minmax(0, 1fr); } }
+.local-override-chip { padding: 1px 7px; border-radius: 6px; color: var(--app-accent, #5b5cf6); background: var(--app-accent-soft, #eff0ff); font-weight: 600; font-size: 10.5px; }
+.synced-baseline-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 15px; border: 1px solid color-mix(in srgb, var(--app-accent, #5b5cf6) 24%, var(--app-border, #e5e7ee)); border-radius: 12px; background: color-mix(in srgb, var(--app-accent, #5b5cf6) 4.5%, var(--app-surface, #fff)); }
+.synced-baseline-banner__info { display: grid; gap: 4px; min-width: 0; }
+.synced-baseline-banner__title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.synced-baseline-banner__title strong { font-size: 13px; color: var(--app-text); }
+.synced-baseline-banner__slug { padding: 1px 6px; border-radius: 5px; background: var(--app-surface-muted); color: var(--app-text-secondary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+.synced-baseline-banner__status { padding: 2px 8px; border-radius: 999px; background: rgb(128 134 150 / 13%); color: var(--app-text-secondary); font-size: 10.5px; font-weight: 600; }
+.synced-baseline-banner__status.is-custom { background: var(--app-accent-soft); color: var(--app-accent); }
+.synced-baseline-banner__info p { margin: 0; font-size: 11.5px; color: var(--app-text-muted); line-height: 1.5; }
+.pricing-editor__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.pricing-mode-bar { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 9px; border: 1px solid var(--app-border); background: var(--app-surface); }
+.pricing-mode-pill { height: 26px; padding: 0 10px; border: 0; border-radius: 7px; background: transparent; color: var(--app-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; transition: all .14s ease; display: inline-flex; align-items: center; }
+.pricing-mode-pill:hover { color: var(--app-text); }
+.pricing-mode-pill.is-active { background: var(--app-accent-soft); color: var(--app-accent); }
+.pricing-Quick-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pricing-add-tier-btn { height: 26px; padding: 0 9px; border: 1px dashed var(--app-border-strong, #cfd3df); border-radius: 7px; background: var(--app-surface); color: var(--app-text-secondary); font-size: 11px; font-weight: 600; cursor: pointer; }
+.pricing-add-tier-btn:hover { border-color: var(--app-accent); color: var(--app-accent); }
+.pricing-sub-adder { padding-top: 8px; border-top: 1px dashed var(--app-border); }
+.pricing-enable-sub-btn { padding: 5px 10px; border: 1px dashed color-mix(in srgb, var(--app-accent) 45%, var(--app-border)); border-radius: 8px; background: var(--app-surface); color: var(--app-accent); font-size: 11px; font-weight: 600; cursor: pointer; }
+.pricing-enable-sub-btn:hover { background: var(--app-accent-soft); }
+.pricing-sub-toggle-btn { padding: 2px 8px; border: 1px solid var(--app-border); border-radius: 6px; background: var(--app-surface); color: var(--app-text-muted); font-size: 10.5px; cursor: pointer; }
+.pricing-sub-toggle-btn:hover { color: var(--app-text); border-color: var(--app-border-strong, #cfd3df); }
 </style>

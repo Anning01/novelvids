@@ -19,7 +19,7 @@ from exceptions.remake import RemakeError
 from models.ai_task import AiTask
 from models.novel import Novel
 from models.remake_source import RemakeSource
-from prompts.styles import list_remake_styles
+from services.visual_styles import visual_style_service
 from schemas.remake import RemakeProjectCreate, RemakeRetryIn, RemakeSourceOut
 from services.project_config import project_aspect_ratios, project_resolutions
 from services.ai_task_executor import ai_task_executor
@@ -87,10 +87,13 @@ async def get_capabilities(ctx: AuthContext = Depends(get_auth_context), novel_i
                 "max_duration_seconds": int(MAX_REMAKE_DURATION_SECONDS),
             },
             "shot_duration": {key: duration[key] for key in ("default", "minimum", "maximum")},
-            "analysis_models": [{"id": m.id, "name": m.name or m.model} for m in await available_analysis_models(team_id)],
+            "analysis_models": [{"id": m.id, "name": m.name or m.model, "model": m.model, "pricing": m.pricing,
+                "group_id": m.group_id, "group_key": m.group_key, "group_name": m.group_name,
+                "group_multiplier": m.group_multiplier, "group_description": m.group_description,
+                "is_default": bool(m.is_default)} for m in await available_analysis_models(team_id)],
             "aspect_ratios": list(project_aspect_ratios()),
             "resolutions": list(project_resolutions()),
-            "styles": list_remake_styles(),
+            "styles": await visual_style_service.list_remake_styles(team_id=team_id),
             "episode_patterns": list(EPISODE_PATTERN_EXAMPLES),
             "source_modes": {
                 "single_upload": True,

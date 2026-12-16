@@ -30,3 +30,5 @@ async def test_recent_limits_before_export_and_isolates_users_and_teams():
 def test_interrupted_response_is_classified_as_connection_failure():
     from services.diagnostics import failure_category
     assert failure_category('分镜生成失败: peer closed connection without sending complete message body (incomplete chunked read)') == 'connection'
+    assert failure_category('分镜生成失败 (耗时 83.98s): Upstream HTTP/2 stream failed') == 'connection'
+    assert failure_category('分镜生成失败 (耗时 83.98s): 模型流式连接中断，本次未扣费') == 'connection'

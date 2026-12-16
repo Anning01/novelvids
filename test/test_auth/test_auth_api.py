@@ -291,3 +291,38 @@ async def test_ensure_super_admin_skips_occupied_username(monkeypatch):
     monkeypatch.setattr(settings, "SUPER_ADMIN_PASSWORD", "boss-password-123")
     await ensure_super_admin()
     assert await User.filter(is_super_admin=True).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_update_profile_nickname_and_bio(client: AsyncClient):
+    user = await _create_user(username="creator_one")
+    await User.filter(id=user.id).update(email="creator@studio.cn")
+    payload = await _login(client, "creator_one", "password123")
+    token = payload["data"]["token"]
+
+    res = await client.patch(
+        "/api/auth/profile",
+        json={"nickname": "  猫影导演  ", "bio": "  专注奇幻与古风 AIGC 漫剧制作  "},
+        headers=_auth(token),
+    )
+    body = res.json()
+    assert body["code"] == 0, body
+    assert body["data"]["nickname"] == "猫影导演"
+    assert body["data"]["bio"] == "专注奇幻与古风 AIGC 漫剧制作"
+    assert body["data"]["email"] == "creator@studio.cn"
+
+    # 仅改昵称时不覆盖已有简介
+    res2 = await client.patch(
+        "/api/auth/profile",
+        json={"nickname": "猫影总导演"},
+        headers=_auth(token),
+    )
+    assert res2.json()["code"] == 0
+    assert res2.json()["data"]["nickname"] == "猫影总导演"
+    assert res2.json()["data"]["bio"] == "专注奇幻与古风 AIGC 漫剧制作"
+
+    me = (await client.get("/api/auth/me", headers=_auth(token))).json()
+    assert me["code"] == 0
+    assert me["data"]["user"]["nickname"] == "猫影总导演"
+    assert me["data"]["user"]["bio"] == "专注奇幻与古风 AIGC 漫剧制作"
+    assert me["data"]["user"]["email"] == "creator@studio.cn"

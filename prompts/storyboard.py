@@ -542,8 +542,6 @@ def format_storyboard_prompt(
             prompt_label("【特效规范】", language),
             f"{prompt_label('禁止：', language)}{_join_values(shot.effect_restrictions)}",
             f"{prompt_label('允许：', language)}{_join_values(shot.allowed_effects, prompt_label('无特殊效果，纯自然光写实拍摄', language))}",
-            "",
-            f"{prompt_label('总时长：', language)}{duration_token}",
         )
     )
     candidates = _asset_reference_candidates(entities, getattr(shot, "visible_asset_names", None))
@@ -558,3 +556,259 @@ def format_storyboard_prompt(
     for placeholder, voice in protected_voices:
         prompt = prompt.replace(placeholder, voice)
     return prompt
+
+
+def _strip_braced_mentions(value: object) -> str:
+    text = str(value or "").strip()
+    return _BRACED_REFERENCE_PATTERN.sub(lambda m: m.group(1).split("#", 1)[0], text)
+
+
+def _clean_parenthesized_opening(value: object) -> str:
+    text = _strip_braced_mentions(value)
+    while len(text) >= 2 and ((text[0] == "（" and text[-1] == "）") or (text[0] == "(" and text[-1] == ")")):
+        text = text[1:-1].strip()
+    return text.rstrip("。.")
+
+
+def _clean_bracketed_tone(value: object) -> str:
+    text = _strip_braced_mentions(value)
+    while len(text) >= 2 and ((text[0] == "[" and text[-1] == "]") or (text[0] == "【" and text[-1] == "】")):
+        text = text[1:-1].strip()
+    return text
+
+
+def _director_1_5_reference_candidates(
+    entities: Sequence[StoryboardEntity],
+) -> list[tuple[str, str]]:
+    """Build unambiguous asset-name/alias -> canonical entity.name pairs, including unique variant base names."""
+    base_candidates = dict(_asset_reference_candidates(entities))
+    base_owners: dict[str, set[str]] = defaultdict(set)
+    for entity in entities:
+        canonical = _safe_canonical_asset_name(entity.name)
+        if not canonical or "#" not in canonical:
+            continue
+        base = _safe_automatic_alias(canonical.split("#", 1)[0])
+        if base:
+            base_owners[base].add(canonical)
+    for base, owners in base_owners.items():
+        if base not in base_candidates and len(owners) == 1:
+            base_candidates[base] = next(iter(owners))
+    return sorted(base_candidates.items(), key=lambda item: (-len(item[0]), item[0]))
+
+
+def format_director_1_5_cut_dialogue(
+    cut: dict,
+    language: str = "zh",
+    person_candidates: Sequence[tuple[str, str]] = (),
+) -> str:
+    lang = normalize_prompt_language(language)
+    mode = str(cut.get("dialogue_mode") or "none").strip().lower()
+    raw_text = _strip_braced_mentions(cut.get("dialogue_text") or "")
+    if len(raw_text) >= 2 and ((raw_text[0] == "“" and raw_text[-1] == "”") or (raw_text[0] == '"' and raw_text[-1] == '"')):
+        raw_text = raw_text[1:-1].strip()
+    if mode == "none" or not raw_text:
+        return "None" if lang == "en" else "无对白"
+    tone = _clean_bracketed_tone(cut.get("dialogue_tone") or "")
+    tone_prefix = f"[{tone}] " if tone else ""
+    speaker = _strip_braced_mentions(
+        cut.get("resolved_speaker")
+        or cut.get("dialogue_speaker")
+        or (cut.get("offscreen_source") if mode == "offscreen" else "")
+        or ""
+    )
+    if mode == "narration" or speaker in {"旁白", "Narrator"}:
+        speaker_label = "Narrator" if lang == "en" else "旁白"
+    else:
+        speaker_ref = (
+            _normalize_asset_reference_text(speaker, person_candidates)
+            if speaker and person_candidates
+            else speaker
+        )
+        base = speaker_ref or ("Character" if lang == "en" else "角色")
+        if mode == "os":
+            speaker_label = f"{base} (Inner OS)" if lang == "en" else f"{base}(内心OS)"
+        elif mode == "offscreen":
+            speaker_label = f"{base} (off-screen)" if lang == "en" else f"{base}(画外)"
+        else:
+            speaker_label = base
+    return f"{tone_prefix}{speaker_label}: {raw_text}"
+
+
+def format_director_1_5_prompt(
+    raw_shot: dict,
+    cuts: Sequence[dict],
+    referenced: Sequence[StoryboardEntity],
+    prompt_language: str = "zh",
+    *,
+    default_style_label: str = "",
+    visual_style_anchor: str = "",
+    allow_bgm: bool = False,
+    allow_subtitles: bool = False,
+) -> str:
+    """Render a Director 1.5 multi-cut storyboard into the 4-block production prompt."""
+    lang = normalize_prompt_language(prompt_language)
+    style_label = _strip_braced_mentions(raw_shot.get("style_label") or "") or default_style_label or (
+        "Cinematic" if lang == "en" else "电影感"
+    )
+    lines: list[str] = [
+        f"Visual Style: {style_label}" if lang == "en" else f"画风: {style_label}",
+        "",
+        "### Asset References" if lang == "en" else "### 素材引用",
+    ]
+    persons = [e for e in referenced if e.asset_type == "人物"]
+    scenes = [e for e in referenced if e.asset_type == "场景"]
+    props = [e for e in referenced if e.asset_type == "物品"]
+    all_candidates = _director_1_5_reference_candidates(referenced)
+    person_candidates = _director_1_5_reference_candidates(persons)
+    scene_candidates = _director_1_5_reference_candidates(scenes)
+
+    if persons:
+        lines.append("[Characters]" if lang == "en" else "【人物】")
+        for entity in persons:
+            display = entity.name.split("#", 1)[0]
+            lines.append(
+                f"<{display}> corresponds to @{{{entity.name}}}; use appearance, hairstyle, and clothing only."
+                if lang == "en"
+                else f"<{display}>对应@{{{entity.name}}}，只采用外貌、发型和服装。"
+            )
+    if scenes:
+        lines.append("[Scenes]" if lang == "en" else "【场景】")
+        for entity in scenes:
+            display = entity.name.split("#", 1)[0]
+            lines.append(
+                f"<{display}> references @{{{entity.name}}}; use spatial layout, architecture, and lighting only, excluding any people in the image."
+                if lang == "en"
+                else f"<{display}>参考@{{{entity.name}}}，只采用空间布局、建筑和光线，不采用图中人物。"
+            )
+    if props:
+        lines.append("[Props]" if lang == "en" else "【道具】")
+        for entity in props:
+            display = entity.name.split("#", 1)[0]
+            lines.append(
+                f"<{display}> corresponds to @{{{entity.name}}}; use structure, material, and color only."
+                if lang == "en"
+                else f"<{display}>对应@{{{entity.name}}}，只采用结构、材质和颜色。"
+            )
+    if not (persons or scenes or props):
+        lines.append("No registered assets referenced in this segment." if lang == "en" else "本分镜未引用已登记资产。")
+
+    anchor = _strip_braced_mentions(visual_style_anchor or raw_shot.get("visual_style_anchor") or "").strip().rstrip(".,; ")
+    scene_tail = _strip_braced_mentions(raw_shot.get("visual_aesthetic") or "").strip()
+    if anchor and scene_tail:
+        if scene_tail.lower().startswith(anchor.lower()):
+            rest = scene_tail[len(anchor):].lstrip(".,; ")
+        else:
+            rest = scene_tail.lstrip(".,; ")
+        if rest and rest[0].isupper() and (len(rest) == 1 or not rest[1].isupper()):
+            rest = rest[0].lower() + rest[1:]
+        aesthetic = f"{anchor}, {rest}" if rest else anchor
+    else:
+        aesthetic = anchor or scene_tail
+    if aesthetic and not aesthetic.endswith("."):
+        aesthetic += "."
+    lighting = _strip_braced_mentions(raw_shot.get("environment_lighting") or "")
+    blocking = _normalize_asset_reference_text(
+        _strip_braced_mentions(raw_shot.get("character_blocking") or ""),
+        all_candidates,
+    )
+    summary = _normalize_asset_reference_text(
+        _strip_braced_mentions(raw_shot.get("content_summary") or ""),
+        all_candidates,
+    )
+    tone = _strip_braced_mentions(raw_shot.get("emotional_tone") or "")
+    requirements = _strip_braced_mentions(raw_shot.get("continuity_requirements") or "") or (
+        "Maintain a consistent axis and eyeline direction. Keep the frame clean."
+        if lang == "en"
+        else "保持轴线和视线方向一致，画面干净。"
+    )
+
+    lines.extend([
+        "",
+        "### Visual Description" if lang == "en" else "### 画面描写",
+        "",
+        f"[Visual Aesthetic]: {aesthetic}" if lang == "en" else f"[画面美学风格]：{aesthetic}",
+        "",
+        f"[Environment and Lighting]: {lighting}" if lang == "en" else f"[环境光影]：{lighting}",
+        "",
+        f"[Character Blocking]: {blocking}" if lang == "en" else f"[人物站位]：{blocking}",
+        "",
+        f"[Content Summary]: {summary}" if lang == "en" else f"[内容概述]：{summary}",
+        "",
+        f"[Emotional Tone]: {tone}" if lang == "en" else f"[情绪氛围]：{tone}",
+        "",
+        f"[Requirements]: {requirements}" if lang == "en" else f"[要求]：{requirements}",
+    ])
+
+    for cut in cuts:
+        cut_no = int(cut.get("cut_number") or 1)
+        tod = _strip_braced_mentions(cut.get("time_of_day") or "")
+        loc = _normalize_asset_reference_text(
+            _strip_braced_mentions(cut.get("location") or ""),
+            scene_candidates or all_candidates,
+        )
+        dur_token = _duration_token(float(cut.get("duration") or 2.5))
+        size = _strip_braced_mentions(cut.get("shot_size") or "")
+        angle = _strip_braced_mentions(cut.get("camera_angle") or "")
+        move = _strip_braced_mentions(cut.get("camera_movement") or "")
+        opening = _normalize_asset_reference_text(
+            _clean_parenthesized_opening(cut.get("opening_state") or ""),
+            all_candidates,
+        )
+        action = _normalize_asset_reference_text(
+            _strip_braced_mentions(cut.get("visual_action") or ""),
+            all_candidates,
+        )
+        note = _strip_braced_mentions(cut.get("note") or "")
+        mode = str(cut.get("dialogue_mode") or "none").strip().lower()
+        if mode == "os" and note in {"", "无", "None"}:
+            note = "Inner monologue (OS)" if lang == "en" else "内心独白（OS）"
+        elif not note:
+            note = "None" if lang == "en" else "无"
+        dialogue_line = format_director_1_5_cut_dialogue(cut, lang, person_candidates)
+        sfx = _strip_braced_mentions(cut.get("sound_effects") or "") or ("None" if lang == "en" else "无")
+        visual_body = (
+            (f"({opening}) {action}".strip() if opening else action)
+            if lang == "en"
+            else (f"（{opening}）{action}" if opening else action)
+        )
+        lines.append("")
+        if lang == "en":
+            scene_field = f"Scene: {tod}" if tod else "Scene:"
+            lines.extend([
+                f"Shot: {cut_no} | {scene_field} | {loc} | {dur_token} | {size} | {angle} | {move} | {visual_body} | Note: {note}",
+                f"Dialogue: {dialogue_line}",
+                f"Sound Effects: {sfx}",
+            ])
+        else:
+            lines.extend([
+                f"镜号：{cut_no} | 场次：{tod} | {loc} | {dur_token} | {size} | {angle} | {move} | {visual_body} | 备注：{note}",
+                f"台词：{dialogue_line}",
+                f"音效：{sfx}",
+            ])
+
+    lines.append("")
+    if lang == "en":
+        lines.extend([
+            "Strong Constraints:",
+            "[Consistency]: Keep <character identities, headcount, costumes, prop ownership, spatial orientation, and voice mapping> stable.",
+            "[No Twin Duplication]: Keep only a single instance of each character per frame; never duplicate characters or generate twin/clone artifacts!",
+        ])
+        if not allow_subtitles and not allow_bgm:
+            lines.append("[No Subtitles or BGM]: Do not render any subtitles or text overlays; keep pure visuals without any BGM or musical score.")
+        elif not allow_subtitles:
+            lines.append("[No Subtitles]: Do not render any subtitles, text overlays, or watermarks.")
+        elif not allow_bgm:
+            lines.append("[No BGM]: Do not include any background music or non-diegetic score.")
+    else:
+        lines.extend([
+            "强约束内容：",
+            "【必须保持一致】：保持<人物身份、数量、服装、道具归属、空间方向和声音关系>稳定。",
+            "【禁止双胞胎效果】：视频同一画面中仅保留单个对应人物，不出现人物重复复刻，禁止生成同款分身、双胞胎效果！！！",
+        ])
+        if not allow_subtitles and not allow_bgm:
+            lines.append("【禁止字幕、配乐】：视频全程禁止出现任何字幕，禁止文字叠加，必须是纯画面；禁止出现任何bgm，禁止配乐。")
+        elif not allow_subtitles:
+            lines.append("【禁止字幕】：视频全程禁止出现任何字幕，禁止文字叠加，必须是纯画面。")
+        elif not allow_bgm:
+            lines.append("【禁止配乐】：视频全程禁止出现任何bgm，禁止配乐。")
+    return "\n".join(lines)

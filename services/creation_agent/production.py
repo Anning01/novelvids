@@ -53,6 +53,8 @@ async def conversation_for_task(task):
     label = labels.get(operation, ("创作任务", "Creation task"))[
         0 if params.get("prompt_language") == "zh" else 1
     ]
+    if operation == "blocking_maps" and params.get("scene_id"):
+        label = "生成空间定位图" if params.get("prompt_language") == "zh" else "Generate blocking diagram"
     if params.get('source_video_id'):
         label = ('准备单条视频' if params.get('operation') == 'prepare_export' else '视频高清化') if params.get('prompt_language') == 'zh' else ('Prepare selected video' if params.get('operation') == 'prepare_export' else 'Enhance selected video')
     targets = []
@@ -162,6 +164,29 @@ async def run_production(task, handler):
             "conversation_id": message.conversation_id,
         }
     )
+    import asyncio
+    from services.creation_agent.event_log import agent_event_log
+    from services.creation_agent.skill_stream import skill_event_sink
+    from services.task_signals import task_signals
+
+    sink_lock = asyncio.Lock()
+    last_event = await agent_event_log.last(message)
+    if last_event is None or last_event.get("type") in {"RUN_FINISHED", "RUN_ERROR"}:
+        await agent_event_log.append(
+            message.id,
+            [{"type": "RUN_STARTED", "runId": str(task.id), "threadId": str(message.conversation_id)}],
+            await agent_event_log.start(message),
+        )
+        await task_signals.publish(str(task.id))
+
+    parent_sink = skill_event_sink.get()
+
+    async def forward_to_parent(event: dict):
+        async with sink_lock:
+            await agent_event_log.append(message.id, [event], await agent_event_log.start(message))
+        await task_signals.publish(str(task.id))
+        if parent_sink is not None:
+            await parent_sink(event)
     # Resolve credentials only at execution; never embed new secrets in task data.
     config = None
     if params.get("model_config_id"):
@@ -196,6 +221,7 @@ async def run_production(task, handler):
 
     mode_token = skill_workflow.set(True)
     token = current_execution.set(execution)
+    sink_token = skill_event_sink.set(forward_to_parent)
     try:
         if task.task_type in {2, 4} and params.get('operation') in {None, 'image', 'video'} and not params.get('creation_plan_id') and 'creation_planning' in execution.snapshot.contents:
             from services.creation_agent.direct_plan import prepare_direct_plan
@@ -227,6 +253,7 @@ async def run_production(task, handler):
         }
         return result
     finally:
+        skill_event_sink.reset(sink_token)
         current_execution.reset(token)
         skill_workflow.reset(mode_token)
         await AgentConversation.filter(
@@ -307,8 +334,13 @@ async def finish_production_message(task):
     await AgentConversation.filter(
         id=message.conversation_id, active_task_id=task.id
     ).update(active_task_id=None)
-    if task.request_params.get('resume_count'):
-        from services.creation_agent.event_log import agent_event_log
+    from services.creation_agent.event_log import agent_event_log
+    from services.task_signals import task_signals
+    last_logged = await agent_event_log.last(message)
+    if task.request_params.get('resume_count') or (
+        last_logged is not None and last_logged.get('type') not in {'RUN_FINISHED', 'RUN_ERROR'}
+    ):
         event = ({'type': 'RUN_FINISHED', 'runId': str(task.id), 'threadId': str(message.conversation_id)}
             if task.status == 3 else {'type': 'RUN_ERROR', 'message': task.error_message or text})
         await agent_event_log.append(message.id, [event], await agent_event_log.start(message))
+        await task_signals.publish(str(task.id))

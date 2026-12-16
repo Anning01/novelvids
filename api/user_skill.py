@@ -52,7 +52,10 @@ async def export_skill(body: UserSkillInput, ctx: AuthContext = _EDITOR):
 async def models(ctx: AuthContext = _EDITOR):
     configs = await resolve_scope_configs(AiTaskTypeEnum.creation_agent.value, ctx.team_id,
         capability_filter=lambda config: config.supports_strict_output)
-    return ResponseSchema(data=[{'id': row.id, 'name': row.name, 'model': row.model} for row in configs])
+    return ResponseSchema(data=[{'id': row.id, 'name': row.name, 'model': row.model, 'pricing': row.pricing,
+        'group_id': row.group_id, 'group_key': row.group_key, 'group_name': row.group_name,
+        'group_multiplier': row.group_multiplier, 'group_description': row.group_description,
+        'is_default': bool(row.is_default)} for row in configs])
 
 
 @router.post('/trial')
@@ -94,3 +97,9 @@ async def skill_status(skill_id: int, body: SkillStatusInput, ctx: AuthContext =
 async def update_skill(skill_id: int, body: UserSkillUpdate, ctx: AuthContext = _EDITOR):
     data = await user_skills.save_skill(user_skills.owner_id(ctx), body, skill_id)
     return ResponseSchema(data=user_skills.summary_data(data) if body.files is not None else data)
+
+
+@router.delete('/{skill_id}', response_model=ResponseSchema)
+async def delete_skill(skill_id: int, ctx: AuthContext = _EDITOR):
+    await user_skills.delete_skill(user_skills.owner_id(ctx), skill_id)
+    return ResponseSchema(data=None)

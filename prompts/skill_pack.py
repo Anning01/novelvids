@@ -40,6 +40,7 @@ FILES = {
     "model_optimization": "novelvids-video/references/model_optimization.md",
     "video_prompt_models": "novelvids-video/references/video_prompt_models.json",
     "draw_blocking_script": "scripts/draw_blocking.py",
+    "blocking_geometry_script": "scripts/blocking_geometry.py",
     "storyboard_sheets_script": "scripts/storyboard_sheets.py",
     "select_video_optimizer_script": "scripts/select_video_optimizer.py",
     "attach_shot_draft_script": "scripts/attach_shot_draft.py",

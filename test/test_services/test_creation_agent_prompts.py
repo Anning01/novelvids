@@ -52,7 +52,7 @@ def test_independent_units_restart_local_numbers_and_include_complete_character(
         assert re.findall(r"【镜头(\d+) ·", prompt) == ["1", "2", "3"]
         assert heroine().description in prompt
         assert "0s-2s" in prompt and "2s-4s" in prompt and "4s-6s" in prompt
-        assert "总时长：@{镜头时长:6s}" in prompt
+        assert "总时长：" not in prompt
         assert shot.sequence == sequence
         assert [item.asset_id for item in referenced_entities(shot, [heroine()])] == [12]
 

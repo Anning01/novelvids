@@ -1,9 +1,9 @@
 {
-  "version": "2.0.0",
+  "version": "3.0.0",
   "minimum": {
     "pixel_tier_images": "1.1.0"
   },
-  "summary": "升级 2.0：支持高清关键帧拼图与前置 ASR 视频重制、剪映级双色矢量字幕与部分分镜直出。",
-  "summary_en": "Studio 2.0: keyframe-grid & SeedASR video remake, dual-color vector subtitles, and partial-shot export.",
+  "summary": "工作台 3.0.0，新增视觉风格库、分镜空间定位图和短剧出海译制，支持批量重绘资产与按镜头编辑分镜。",
+  "summary_en": "Studio 3.0.0 adds a visual style library, shot blocking maps, multilingual dubbing and subtitles, batch asset regeneration, and shot-level editing.",
   "update_format": 1
 }

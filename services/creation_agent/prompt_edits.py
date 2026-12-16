@@ -50,7 +50,7 @@ def validate_prompt_dependencies(text: str, entities: Sequence[SceneEntity]) -> 
     names = {name for entity in entities for name in (entity.name, *entity.aliases)}
     references = {
         name for name in _ENTITY_REFERENCE.findall(text)
-        if not name.startswith("镜头时长:")
+        if not name.startswith(("镜头时长:", "视频时长:", "参考图片:", "参考视频:"))
     }
     if references - names:
         raise ValueError(localized_message('Prompt 引用了未提供的资产，请使用当前目标已有的资产引用'))

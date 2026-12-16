@@ -1,24 +1,68 @@
 <script setup lang="ts">
-import { computed, ref, useId, watch } from 'vue'
-import { LayoutGrid, List, Plus, Search, SlidersHorizontal, Upload } from 'lucide-vue-next'
+import { computed, ref, useId, watch, type Component } from 'vue'
+import {
+  BookOpen,
+  Boxes,
+  CheckCircle2,
+  Clapperboard,
+  Film,
+  Layers,
+  LayoutGrid,
+  List,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Upload,
+} from 'lucide-vue-next'
 import { tr } from '@/i18n'
+import AppBadge from '@/components/AppBadge.vue'
 import AppButton from '@/components/AppButton.vue'
+import AppDataTableCard from '@/components/AppDataTableCard.vue'
+import AppDateRangeFilter from '@/components/AppDateRangeFilter.vue'
+import AppFilterPills from '@/components/AppFilterPills.vue'
+import AppPageHeader from '@/components/AppPageHeader.vue'
+import AppSearchInput from '@/components/AppSearchInput.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppStatRibbon, { type AppStatRibbonItem } from '@/components/AppStatRibbon.vue'
+import AppTableSortHeader, { type TableSortOrder } from '@/components/AppTableSortHeader.vue'
+import AppViewToggle from '@/components/AppViewToggle.vue'
+import { appConfirm } from '@/shared/confirmDialog'
+import { matchesDateRange, type DateRangeValue } from '@/shared/dateRange'
 import SkillEditorDialog from '@/features/creation-agent/SkillEditorDialog.vue'
 import SkillRowActions from '@/features/creation-agent/SkillRowActions.vue'
-import { skillsApi, type CreativeSkill, type SkillPackageDraft, type TextTask } from '@/features/creation-agent/skillsApi'
+import {
+  skillsApi,
+  type CreativeSkill,
+  type SkillPackageDraft,
+  type TextTask,
+} from '@/features/creation-agent/skillsApi'
 
 const id = useId()
-const tasks: { value: TextTask; label: string }[] = [{ value: 'story', label: '故事分析' }, { value: 'screenplay', label: '剧本改编' }, { value: 'assets', label: '资产提取' }, { value: 'storyboard', label: '分镜生成' }]
+
+const tasks: { value: TextTask; label: string; icon: Component }[] = [
+  { value: 'story', label: '故事分析', icon: BookOpen },
+  { value: 'screenplay', label: '剧本改编', icon: Clapperboard },
+  { value: 'assets', label: '资产提取', icon: Boxes },
+  { value: 'storyboard', label: '分镜生成', icon: Film },
+]
+
 const task = ref<TextTask>('story')
 const skills = ref<CreativeSkill[]>([])
 const defaultId = ref(0)
 const loading = ref(false)
 const busy = ref(false)
+const exportingId = ref<number | null>(null)
 const error = ref('')
 const status = ref('')
 const search = ref('')
-const source = ref('all')
+const source = ref<'all' | 'builtin' | 'mine'>('all')
+const activeFilter = ref<'all' | 'active' | 'inactive'>('all')
+const dateRange = ref<DateRangeValue>({ startDate: '', endDate: '' })
+const sortBy = ref<string | null>(null)
+const sortOrder = ref<TableSortOrder>(null)
 const view = ref<'table' | 'cards'>('table')
 const editing = ref(false)
 const selected = ref<CreativeSkill>()
@@ -26,157 +70,839 @@ const imported = ref<SkillPackageDraft>()
 const archiveInput = ref<HTMLInputElement>()
 const importing = ref(false)
 let loadVersion = 0
-const filters = computed(() => [{ value: 'all', label: tr('全部来源') }, { value: 'builtin', label: tr('内置技能') }, { value: 'mine', label: tr('我的技能') }])
-const visible = computed(() => skills.value.filter(skill =>
-  (source.value === 'all' || (source.value === 'builtin' ? skill.builtin : !skill.builtin)) &&
-  `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(search.value.trim().toLocaleLowerCase())))
+
+const currentTaskMeta = computed(() => tasks.find(item => item.value === task.value) ?? tasks[0]!)
+const builtinDefaultId = computed(() => (task.value === 'storyboard' ? -1 : 0))
+
+const taskPillItems = computed(() =>
+  tasks.map(item => ({
+    value: item.value,
+    label: tr(item.label),
+    icon: item.icon,
+    disabled: busy.value || importing.value,
+  })),
+)
+
+const sourceOptions = computed(() => [
+  { value: 'all', label: `${tr('全部来源')} (${skills.value.length})` },
+  { value: 'builtin', label: `${tr('系统内置')} (${skills.value.filter(s => s.builtin).length})` },
+  { value: 'mine', label: `${tr('我的 Skill')} (${skills.value.filter(s => !s.builtin).length})` },
+])
+
+const statusOptions = computed(() => [
+  { value: 'all', label: tr('全部状态') },
+  { value: 'active', label: tr('已启用') },
+  { value: 'inactive', label: tr('已停用') },
+])
+
+const summaryStats = computed<AppStatRibbonItem[]>(() => {
+  const activeCount = skills.value.filter(s => s.is_active).length
+  const customCount = skills.value.filter(s => !s.builtin).length
+  const defaultSkill = skills.value.find(s => s.id === defaultId.value) ?? skills.value.find(s => s.builtin)
+  return [
+    {
+      key: 'total',
+      label: tr('当前环节 Skill'),
+      value: skills.value.length,
+      unit: tr('个'),
+      hint: tr(currentTaskMeta.value.label),
+      icon: Layers,
+      tone: 'accent',
+    },
+    {
+      key: 'active',
+      label: tr('已启用'),
+      value: activeCount,
+      unit: tr('个'),
+      icon: CheckCircle2,
+      tone: 'success',
+    },
+    {
+      key: 'custom',
+      label: tr('自定义 Skill'),
+      value: customCount,
+      unit: tr('个'),
+      icon: Sparkles,
+      tone: 'info',
+    },
+    {
+      key: 'default',
+      label: tr('当前默认生效'),
+      value: defaultSkill?.name ? (defaultSkill.builtin ? tr(defaultSkill.name) : defaultSkill.name) : tr('内置默认'),
+      hint: defaultId.value <= 0 ? tr('系统内置') : tr('自定义优先'),
+      icon: Star,
+      tone: 'warning',
+    },
+  ]
+})
+
+const hasActiveFilters = computed(
+  () =>
+    Boolean(search.value.trim())
+    || source.value !== 'all'
+    || activeFilter.value !== 'all'
+    || Boolean(dateRange.value.startDate || dateRange.value.endDate)
+    || Boolean(sortBy.value && sortOrder.value),
+)
+
+const visible = computed(() => {
+  const kw = search.value.trim().toLocaleLowerCase()
+  const hasDate = Boolean(dateRange.value.startDate || dateRange.value.endDate)
+  const filtered = skills.value.filter(skill => {
+    if (source.value === 'builtin' && !skill.builtin) return false
+    if (source.value === 'mine' && skill.builtin) return false
+    if (activeFilter.value === 'active' && !skill.is_active) return false
+    if (activeFilter.value === 'inactive' && skill.is_active) return false
+    if (hasDate && !matchesDateRange(skill.updated_at, dateRange.value)) return false
+    if (!kw) return true
+    return `${skill.name} ${skill.description}`.toLocaleLowerCase().includes(kw)
+  })
+  if (!sortBy.value || !sortOrder.value) return filtered
+  const dir = sortOrder.value === 'asc' ? 1 : -1
+  return [...filtered].sort((a, b) => {
+    switch (sortBy.value) {
+      case 'name':
+        return a.name.localeCompare(b.name, 'zh-CN') * dir
+      case 'builtin':
+        return (Number(a.builtin) - Number(b.builtin)) * dir
+      case 'is_active':
+        return (Number(a.is_active) - Number(b.is_active)) * dir
+      case 'updated_at':
+        return (a.updated_at || '').localeCompare(b.updated_at || '') * dir
+      default:
+        return 0
+    }
+  })
+})
+
+function formatUpdatedAt(raw?: string | null, isBuiltin?: boolean): string {
+  if (isBuiltin) return tr('系统内置')
+  if (!raw) return '—'
+  const date = new Date(raw)
+  if (Number.isNaN(date.getTime())) return raw.slice(0, 16).replace('T', ' ')
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 
 async function load() {
   const version = ++loadVersion
-  loading.value = true; error.value = ''; skills.value = []
+  loading.value = true
+  error.value = ''
+  skills.value = []
   try {
     const { data } = await skillsApi.list(task.value)
     if (version !== loadVersion) return
-    skills.value = data.items; defaultId.value = data.default_skill_id
-  } catch (caught) { if (version === loadVersion) error.value = (caught as Error).message }
-  finally { if (version === loadVersion) loading.value = false }
+    skills.value = data.items
+    defaultId.value = data.default_skill_id
+  } catch (caught) {
+    if (version === loadVersion) error.value = (caught as Error).message
+  } finally {
+    if (version === loadVersion) loading.value = false
+  }
 }
-watch(task, () => { status.value = ''; search.value = ''; void load() }, { immediate: true })
-function edit(skill?: CreativeSkill) { selected.value = skill; imported.value = undefined; editing.value = true; status.value = '' }
-function closeEditor() { editing.value = false; imported.value = undefined }
+
+watch(
+  task,
+  () => {
+    status.value = ''
+    search.value = ''
+    source.value = 'all'
+    activeFilter.value = 'all'
+    dateRange.value = { startDate: '', endDate: '' }
+    sortBy.value = null
+    sortOrder.value = null
+    void load()
+  },
+  { immediate: true },
+)
+
+function edit(skill?: CreativeSkill) {
+  selected.value = skill
+  imported.value = undefined
+  editing.value = true
+  status.value = ''
+}
+
+function closeEditor() {
+  editing.value = false
+  imported.value = undefined
+}
+
+async function duplicateSkill(skill: CreativeSkill) {
+  busy.value = true
+  error.value = ''
+  try {
+    const full = skill.is_summary ? (await skillsApi.detail(skill.id, task.value)).data : skill
+    selected.value = {
+      ...full,
+      id: 0,
+      builtin: true,
+      name: `${full.name}-copy`,
+    }
+    imported.value = undefined
+    editing.value = true
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function exportSkillZip(skill: CreativeSkill) {
+  exportingId.value = skill.id
+  error.value = ''
+  try {
+    const full = skill.is_summary || !skill.files
+      ? (await skillsApi.detail(skill.id, task.value)).data
+      : skill
+    const blob = await skillsApi.exportArchive(full)
+    if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      const safeName = (full.name || skill.name || 'skill').replace(/[\\/:*?"<>|]+/g, '-')
+      link.download = `${safeName}.zip`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+    }
+    status.value = tr('已导出 Skill 压缩包：{p0}.zip', { p0: full.name || skill.name })
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    exportingId.value = null
+  }
+}
+
 async function importArchive(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  importing.value = true; error.value = ''
+  importing.value = true
+  error.value = ''
   try {
     imported.value = (await skillsApi.importArchive(task.value, file)).data
-    selected.value = undefined; editing.value = true
-  } catch (caught) { error.value = (caught as Error).message }
-  finally { importing.value = false }
+    selected.value = undefined
+    editing.value = true
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    importing.value = false
+  }
 }
+
 function saved(skill: CreativeSkill) {
-  skills.value = [...skills.value.filter(item => item.id !== skill.id), skill]
-  status.value = tr('技能已保存，下一次生成时生效')
+  const exists = skills.value.some(item => item.id === skill.id)
+  if (exists) {
+    skills.value = skills.value.map(item => (item.id === skill.id ? skill : item))
+  } else {
+    const builtins = skills.value.filter(item => item.builtin)
+    const customs = skills.value.filter(item => !item.builtin)
+    skills.value = [...builtins, skill, ...customs]
+  }
+  status.value = tr('Skill 已保存，下一次生成时生效')
 }
+
 async function setDefault(skill: CreativeSkill) {
-  busy.value = true; error.value = ''
-  try { await skillsApi.setDefault(task.value, skill.id); defaultId.value = skill.id; status.value = tr('已设为我的默认技能') }
-  catch (caught) { error.value = (caught as Error).message }
-  finally { busy.value = false }
+  busy.value = true
+  error.value = ''
+  try {
+    await skillsApi.setDefault(task.value, skill.id)
+    defaultId.value = skill.id
+    status.value = skill.builtin ? tr('已恢复为系统内置默认 Skill') : tr('已设为我的默认 Skill')
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    busy.value = false
+  }
 }
+
+async function restoreBuiltinDefault() {
+  const builtin = skills.value.find(item => item.id === builtinDefaultId.value) ?? skills.value.find(item => item.builtin)
+  if (builtin) {
+    await setDefault(builtin)
+  }
+}
+
 async function toggle(skill: CreativeSkill) {
-  busy.value = true; error.value = ''
+  busy.value = true
+  error.value = ''
   try {
     const { data } = await skillsApi.setActive(skill.id, !skill.is_active, skill.version ?? 1)
-    skills.value = skills.value.map(item => item.id === data.id ? data : item)
-    if (!data.is_active && defaultId.value === data.id) defaultId.value = 0
-    status.value = data.is_active ? tr('技能已启用') : tr('技能已停用')
-  } catch (caught) { error.value = (caught as Error).message }
-  finally { busy.value = false }
+    skills.value = skills.value.map(item => (item.id === data.id ? data : item))
+    if (!data.is_active && defaultId.value === data.id) defaultId.value = builtinDefaultId.value
+    status.value = data.is_active ? tr('Skill 已启用') : tr('Skill 已停用')
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+async function removeSkill(skill: CreativeSkill) {
+  if (skill.builtin) return
+  const ok = await appConfirm({
+    title: tr('删除自定义 Skill'),
+    message: tr('确认永久删除 Skill「{p0}」吗？删除后无法恢复；若当前为默认 Skill，将自动回退至系统内置默认。', { p0: skill.name }),
+    confirmLabel: tr('确认删除'),
+    tone: 'danger',
+  })
+  if (!ok) return
+  busy.value = true
+  error.value = ''
+  try {
+    await skillsApi.remove(skill.id)
+    skills.value = skills.value.filter(item => item.id !== skill.id)
+    if (defaultId.value === skill.id) defaultId.value = builtinDefaultId.value
+    status.value = tr('已删除 Skill：{p0}', { p0: skill.name })
+  } catch (caught) {
+    error.value = (caught as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+
+function resetFilters() {
+  search.value = ''
+  source.value = 'all'
+  activeFilter.value = 'all'
+  dateRange.value = { startDate: '', endDate: '' }
+  sortBy.value = null
+  sortOrder.value = null
 }
 </script>
 
 <template>
   <main class="skills-page">
-    <header class="skills-page-header">
-      <div><h1>{{ tr('技能管理') }}</h1><p>{{ tr('整理你的创作方法，调试后用于每一次生成。') }}</p></div>
-      <div class="page-actions">
-        <AppButton type="button" variant="secondary" :loading="importing" :disabled="busy" @click="archiveInput?.click()"><Upload :size="16" />{{ tr('导入 ZIP') }}</AppButton>
-        <input ref="archiveInput" type="file" accept=".zip,.skill,application/zip" hidden :aria-label="tr('导入技能压缩包')" @change="importArchive" />
-        <AppButton type="button" variant="primary" aria-haspopup="dialog" :disabled="importing" @click="edit()"><Plus :size="17" />{{ tr('新建技能') }}</AppButton>
-      </div>
-    </header>
-    <div class="task-tabs" role="group" :aria-label="tr('技能分类')">
-      <button v-for="item in tasks" :key="item.value" type="button" :aria-pressed="task === item.value" :disabled="busy || importing" @click="task = item.value">{{ tr(item.label) }}</button>
+    <AppPageHeader
+      :title="tr('Skill 管理')"
+      :subtitle="tr('统一管理故事分析、剧本改编、资产提取与分镜生成的 Skill 规则包，支持在线试运行、ZIP 导入导出与默认切换。')"
+    >
+      <template #badge>
+        <AppBadge tone="accent">{{ tr(currentTaskMeta.label) }}</AppBadge>
+      </template>
+      <template #actions>
+        <AppButton
+          v-if="defaultId !== builtinDefaultId"
+          type="button"
+          variant="ghost"
+          size="sm"
+          :disabled="busy || loading"
+          @click="restoreBuiltinDefault"
+        >
+          <RotateCcw :size="14" aria-hidden="true" />
+          {{ tr('恢复内置默认') }}
+        </AppButton>
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="busy || loading"
+          @click="load"
+        >
+          <RefreshCw :size="14" :class="{ 'is-spinning': loading }" aria-hidden="true" />
+          {{ tr('刷新') }}
+        </AppButton>
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :loading="importing"
+          :disabled="busy"
+          @click="archiveInput?.click()"
+        >
+          <Upload :size="14" aria-hidden="true" />
+          {{ tr('导入 ZIP') }}
+        </AppButton>
+        <input
+          ref="archiveInput"
+          type="file"
+          accept=".zip,.skill,application/zip"
+          hidden
+          :aria-label="tr('导入 Skill 压缩包')"
+          @change="importArchive"
+        />
+        <AppButton
+          type="button"
+          variant="primary"
+          size="sm"
+          aria-haspopup="dialog"
+          :disabled="importing"
+          @click="edit()"
+        >
+          <Plus :size="15" aria-hidden="true" />
+          {{ tr('新建 Skill') }}
+        </AppButton>
+      </template>
+    </AppPageHeader>
+
+    <AppStatRibbon
+      :items="summaryStats"
+      :aria-label="tr('Skill 概览指标')"
+      :busy="loading"
+    />
+
+    <div class="skills-stage-bar">
+      <AppFilterPills
+        class="task-tabs"
+        :model-value="task"
+        :items="taskPillItems"
+        :aria-label="tr('Skill 环节分类')"
+        @update:model-value="task = $event as TextTask"
+      />
     </div>
-    <section class="skills-library" :aria-labelledby="`${id}-list`">
-      <div class="library-toolbar">
-        <h2 :id="`${id}-list`">{{ tr(tasks.find(item => item.value === task)!.label) }}<span>{{ skills.length }}</span></h2>
-        <div class="library-filters">
-          <label class="skill-search"><Search :size="16" aria-hidden="true" /><input v-model="search" type="search" :aria-label="tr('搜索技能')" :placeholder="tr('搜索技能名称或说明')" /></label>
-          <AppSelect v-model="source" :options="filters" :ariaLabel="tr('技能来源')" />
-          <div class="view-switch" role="group" :aria-label="tr('显示方式')">
-            <AppButton type="button" variant="ghost" icon-only :aria-label="tr('表格视图')" :aria-pressed="view === 'table'" @click="view = 'table'"><List :size="17" /></AppButton>
-            <AppButton type="button" variant="ghost" icon-only :aria-label="tr('卡片视图')" :aria-pressed="view === 'cards'" @click="view = 'cards'"><LayoutGrid :size="17" /></AppButton>
-          </div>
+
+    <AppDataTableCard
+      class="skills-library"
+      :aria-labelledby="`${id}-list`"
+      :loading="loading"
+      :loading-text="tr('正在读取 Skill 列表…')"
+      :empty="!visible.length"
+      :empty-icon="SlidersHorizontal"
+      :empty-title="tr('没有匹配的 Skill')"
+      :empty-description="tr('可调整关键词、来源或启用状态筛选，也可以直接新建或导入 Skill。')"
+      :table-aria-label="tr('Skill 列表')"
+      :show-pagination="false"
+    >
+      <template #toolbar>
+        <div class="toolbar-left">
+          <h2 :id="`${id}-list`" class="sr-only">{{ tr(currentTaskMeta.label) }}</h2>
+          <AppSearchInput
+            v-model="search"
+            density="compact"
+            class="skills-search"
+            :aria-label="tr('搜索 Skill')"
+            :placeholder="tr('搜索 Skill 名称或说明…')"
+          />
+          <AppSelect
+            :model-value="source"
+            density="compact"
+            :options="sourceOptions"
+            :ariaLabel="tr('Skill 来源筛选')"
+            @update:model-value="source = $event as 'all' | 'builtin' | 'mine'"
+          />
+          <AppSelect
+            v-model="activeFilter"
+            density="compact"
+            :options="statusOptions"
+            :ariaLabel="tr('Skill 状态筛选')"
+          />
+          <AppDateRangeFilter
+            v-model="dateRange"
+            density="compact"
+            :label="tr('更新')"
+            :aria-label="tr('按更新时间筛选')"
+          />
+          <AppButton
+            v-if="hasActiveFilters"
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="toolbar-reset-btn"
+            @click="resetFilters"
+          >
+            <RotateCcw :size="13" aria-hidden="true" />
+            {{ tr('重置') }}
+          </AppButton>
         </div>
-      </div>
-      <p v-if="error" class="library-error" role="alert">{{ error }} <AppButton type="button" variant="ghost" size="sm" @click="load">{{ tr('重新加载') }}</AppButton></p>
-      <p v-if="status" class="library-status" role="status">{{ status }}</p>
-      <div v-if="loading" class="library-empty" role="status">{{ tr('正在读取技能…') }}</div>
-      <div v-else-if="!visible.length" class="library-empty"><SlidersHorizontal :size="28" aria-hidden="true" /><h3>{{ tr('没有匹配的技能') }}</h3><p>{{ tr('换个关键词或来源筛选，也可以新建技能。') }}</p></div>
-      <div v-else-if="view === 'table'" class="skills-table" tabindex="0" role="region" :aria-labelledby="`${id}-list`">
-        <table>
-          <thead><tr><th scope="col">{{ tr('技能名称') }}</th><th scope="col">{{ tr('来源') }}</th><th scope="col">{{ tr('状态') }}</th><th scope="col">{{ tr('操作') }}</th></tr></thead>
-          <tbody><tr v-for="skill in visible" :key="skill.id">
-            <th scope="row"><div class="skill-name">{{ skill.name }}<span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span></div><p>{{ skill.description || tr('暂无说明') }}</p></th>
-            <td :data-label="tr('来源')">{{ skill.builtin ? tr('内置') : tr('我的技能') }}</td>
-            <td :data-label="tr('状态')"><span class="skill-state" :class="{ inactive: !skill.is_active }">{{ skill.is_active ? tr('已启用') : tr('已停用') }}</span></td>
-            <td :data-label="tr('操作')"><SkillRowActions :skill="skill" :default-id="defaultId" :busy="busy" @edit="edit(skill)" @default="setDefault(skill)" @toggle="toggle(skill)" /></td>
-          </tr></tbody>
-        </table>
-      </div>
-      <ul v-else class="skills-cards">
-        <li v-for="skill in visible" :key="skill.id">
-          <div class="card-meta"><span>{{ skill.builtin ? tr('内置') : tr('我的技能') }}</span><span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span><span v-else class="skill-state" :class="{ inactive: !skill.is_active }">{{ skill.is_active ? tr('已启用') : tr('已停用') }}</span></div>
-          <h3>{{ skill.name }}</h3><p>{{ skill.description || tr('暂无说明') }}</p>
-          <SkillRowActions :skill="skill" :default-id="defaultId" :busy="busy" @edit="edit(skill)" @default="setDefault(skill)" @toggle="toggle(skill)" />
-        </li>
-      </ul>
-    </section>
-    <SkillEditorDialog v-if="editing" :task="task" :source="selected" :initial-draft="imported" @close="closeEditor" @saved="saved" />
+
+        <div class="toolbar-right">
+          <AppViewToggle
+            v-model="view"
+            :aria-label="tr('显示方式')"
+            :options="[
+              { value: 'table', label: tr('表格'), ariaLabel: tr('表格视图'), icon: List },
+              { value: 'cards', label: tr('卡片'), ariaLabel: tr('卡片视图'), icon: LayoutGrid },
+            ]"
+          />
+        </div>
+      </template>
+
+      <template v-if="error || status" #banner>
+        <div v-if="error" class="feedback-banner is-error" role="alert">
+          <span>{{ error }}</span>
+          <AppButton type="button" variant="ghost" size="sm" @click="load">{{ tr('重新加载') }}</AppButton>
+        </div>
+        <div v-else-if="status" class="feedback-banner is-status" role="status">
+          <span>{{ status }}</span>
+        </div>
+      </template>
+
+      <template #emptyActions>
+        <AppButton
+          v-if="hasActiveFilters"
+          type="button"
+          variant="secondary"
+          size="sm"
+          @click="resetFilters"
+        >
+          {{ tr('重置筛选条件') }}
+        </AppButton>
+        <AppButton type="button" variant="primary" size="sm" @click="edit()">
+          <Plus :size="14" aria-hidden="true" />
+          {{ tr('新建 Skill') }}
+        </AppButton>
+      </template>
+
+      <template v-if="view === 'cards'" #customBody>
+        <ul class="skills-cards">
+          <li
+            v-for="skill in visible"
+            :key="skill.id"
+            class="skill-card"
+            :class="{ 'is-default': skill.id === defaultId, 'is-inactive': !skill.is_active }"
+          >
+            <div class="card-meta">
+              <AppBadge :tone="skill.builtin ? 'neutral' : 'info'">
+                {{ skill.builtin ? tr('系统内置') : tr('我的 Skill') }}
+              </AppBadge>
+              <span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span>
+              <span v-if="skill.version_label" class="version-chip">{{ skill.version_label }}</span>
+              <AppBadge :tone="skill.is_active ? 'success' : 'muted'" class="card-state-badge">
+                {{ skill.is_active ? tr('已启用') : tr('已停用') }}
+              </AppBadge>
+            </div>
+
+            <h3 class="card-title">{{ skill.builtin ? tr(skill.name) : skill.name }}</h3>
+            <p class="card-desc">{{ (skill.builtin && skill.description ? tr(skill.description) : skill.description) || tr('暂无说明') }}</p>
+
+            <div class="card-footer">
+              <span class="card-updated">{{ formatUpdatedAt(skill.updated_at, skill.builtin) }}</span>
+              <SkillRowActions
+                :skill="skill"
+                :default-id="defaultId"
+                :busy="busy"
+                :exporting-id="exportingId"
+                @edit="edit(skill)"
+                @duplicate="duplicateSkill(skill)"
+                @export-zip="exportSkillZip(skill)"
+                @default="setDefault(skill)"
+                @toggle="toggle(skill)"
+                @remove="removeSkill(skill)"
+              />
+            </div>
+          </li>
+        </ul>
+      </template>
+
+      <table class="app-data-table skills-data-table">
+        <thead>
+          <tr>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="name" :label="tr('Skill 名称与说明')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="builtin" :label="tr('来源')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="is_active" :label="tr('状态')" />
+            </th>
+            <th scope="col">
+              <AppTableSortHeader v-model:sort-by="sortBy" v-model:sort-order="sortOrder" field="updated_at" :label="tr('更新时间')" />
+            </th>
+            <th scope="col" class="col-actions">{{ tr('操作') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="skill in visible"
+            :key="skill.id"
+            :class="{ 'is-row-muted': !skill.is_active }"
+          >
+            <td>
+              <div class="skill-name-cell">
+                <div class="skill-name">
+                  <span class="skill-name__text">{{ skill.builtin ? tr(skill.name) : skill.name }}</span>
+                  <span v-if="skill.id === defaultId" class="default-tag">{{ tr('默认') }}</span>
+                  <span v-if="skill.version_label" class="version-chip">{{ skill.version_label }}</span>
+                </div>
+                <p class="skill-desc">{{ (skill.builtin && skill.description ? tr(skill.description) : skill.description) || tr('暂无说明') }}</p>
+              </div>
+            </td>
+            <td>
+              <AppBadge :tone="skill.builtin ? 'neutral' : 'info'">
+                {{ skill.builtin ? tr('系统内置') : tr('我的 Skill') }}
+              </AppBadge>
+            </td>
+            <td>
+              <AppBadge :tone="skill.is_active ? 'success' : 'muted'">
+                {{ skill.is_active ? tr('已启用') : tr('已停用') }}
+              </AppBadge>
+            </td>
+            <td class="cell-time">{{ formatUpdatedAt(skill.updated_at, skill.builtin) }}</td>
+            <td class="col-actions">
+              <SkillRowActions
+                :skill="skill"
+                :default-id="defaultId"
+                :busy="busy"
+                :exporting-id="exportingId"
+                @edit="edit(skill)"
+                @duplicate="duplicateSkill(skill)"
+                @export-zip="exportSkillZip(skill)"
+                @default="setDefault(skill)"
+                @toggle="toggle(skill)"
+                @remove="removeSkill(skill)"
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </AppDataTableCard>
+
+    <SkillEditorDialog
+      v-if="editing"
+      :task="task"
+      :source="selected"
+      :initial-draft="imported"
+      @close="closeEditor"
+      @saved="saved"
+    />
   </main>
 </template>
 
 <style scoped>
-.skills-page { box-sizing: border-box; max-inline-size: 1480px; margin-inline: auto; padding: 40px clamp(20px, 4vw, 56px); color: var(--app-text); }
-.skills-page-header { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-block-end: 32px; }
-.page-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: end; }
-.page-actions :deep(.app-button--secondary) { color: var(--app-text-secondary); background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); }
-h1 { margin: 0; color: var(--app-text); font-size: 28px; line-height: 1.4; } p { margin: 8px 0 0; color: var(--app-text-secondary); font-size: 13px; line-height: 1.6; }
-.task-tabs { display: flex; gap: 28px; border-block-end: 1px solid var(--app-border); overflow-x: auto; margin-block-end: 28px; }
-.task-tabs button { flex: none; border: 0; border-block-end: 2px solid transparent; padding: 12px 2px 14px; color: var(--app-text-secondary); background: transparent; cursor: pointer; font: inherit; font-size: 14px; }
-.task-tabs button[aria-pressed="true"] { color: var(--app-accent); border-block-end-color: var(--app-accent); font-weight: 600; }
-.task-tabs button:hover { color: var(--app-text); }
-button:focus-visible, input:focus-visible, .skills-table:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
-.library-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-block-end: 18px; }
-h2 { display: flex; align-items: center; gap: 10px; font-size: 17px; margin: 0; }
-h2 > span { font-size: 12px; font-weight: 400; color: var(--app-text-secondary); font-variant-numeric: tabular-nums; }
-.library-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.skill-search { display: flex; align-items: center; gap: 8px; color: var(--app-text-secondary); background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 8px; padding: 0 12px; }
-.skill-search input { inline-size: 200px; min-inline-size: 0; block-size: 36px; color: var(--app-text); background: transparent; border: 0; font: inherit; font-size: 13px; caret-color: var(--app-accent); }
-.skill-search:focus-within { outline: 2px solid var(--app-accent); outline-offset: 2px; } .skill-search input:focus-visible { outline: none; }
-.view-switch { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--app-border); border-radius: 8px; }
-.view-switch [aria-pressed="true"] { color: var(--app-accent); background: var(--app-accent-soft); }
-.skills-table { container-type: inline-size; overflow: auto; border: 1px solid var(--app-border); border-radius: 12px; max-block-size: 70dvh; scrollbar-width: thin; scrollbar-color: var(--app-border-strong) transparent; }
-table { inline-size: 100%; min-inline-size: 720px; border-collapse: separate; border-spacing: 0; text-align: start; font-size: 13px; }
-thead { position: sticky; inset-block-start: 0; z-index: 2; } thead th { color: var(--app-text-secondary); font-size: 12px; font-weight: 500; background: var(--app-surface-muted); }
-th, td { text-align: start; padding: 18px 20px; border-block-end: 1px solid var(--app-border); } tbody tr:last-child > * { border-block-end: 0; }
-tbody th { inline-size: 40%; position: sticky; inset-inline-start: 0; background: var(--app-surface); z-index: 1; font-weight: 500; }
-tbody td { background: var(--app-surface); } tbody tr:hover > * { background: var(--app-surface-hover); }
-tbody th p { margin-block-start: 6px; font-weight: 400; max-inline-size: 56ch; overflow-wrap: anywhere; }
-.skill-name { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
-.default-tag { display: inline-block; color: var(--app-accent); background: var(--app-accent-soft); font-size: 11px; border-radius: 4px; padding: 2px 7px; font-weight: 500; white-space: nowrap; }
-.skill-state { font-size: 12px; color: var(--app-text-secondary); white-space: nowrap; } .skill-state.inactive { color: var(--app-text-muted); }
-.skills-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; padding: 0; margin: 0; list-style: none; }
-.skills-cards > li { display: flex; flex-direction: column; min-inline-size: 0; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface); padding: 20px; }
-.card-meta { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--app-text-secondary); } .card-meta > :last-child { margin-inline-start: auto; }
-.skills-cards h3 { font-size: 16px; margin: 18px 0 0; overflow-wrap: anywhere; } .skills-cards p { flex: 1; margin-block-end: 24px; overflow-wrap: anywhere; }
-.skills-cards :deep(.skill-row-actions) { margin-inline-start: -10px; }
-.library-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; min-block-size: 320px; color: var(--app-text-secondary); border: 1px dashed var(--app-border); border-radius: 12px; }
-.library-empty h3 { font-size: 16px; color: var(--app-text); margin-block-end: 0; }
-.library-error { color: var(--app-danger, #b33645); margin-block: 12px; } .library-status { margin-block: 12px; }
-@container (width < 650px) {
-  table, tbody, tr, th, td { display: block; min-inline-size: 0; inline-size: auto; }
-  thead { display: none; }
-  tbody tr { padding: 16px; border-block-end: 1px solid var(--app-border); background: var(--app-surface); }
-  tbody tr:last-child { border-block-end: 0; }
-  tbody th, tbody td { position: static; inline-size: auto; padding: 6px 0; border: 0; }
-  td::before { content: attr(data-label) '：'; color: var(--app-text-secondary); font-size: 12px; margin-inline-end: 8px; }
-  td:last-child::before { content: none; }
+.skills-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 100%;
+  padding: 26px 30px 56px;
+  color: var(--app-text);
+  background: var(--app-canvas);
 }
-@media (max-width: 650px) { .skills-page { padding: 24px 16px; } h1 { font-size: 24px; } .skills-page-header { align-items: flex-start; } .skills-page-header p { max-inline-size: 22ch; } .task-tabs { gap: 22px; } .library-filters { inline-size: 100%; } .skill-search { flex: 1 1 100%; } .skill-search input { inline-size: 100%; } .view-switch { margin-inline-start: auto; } }
-@media (pointer: coarse) { .skills-page :deep(button), .skill-search { min-block-size: 44px; } .skill-search input { font-size: 16px; } }
+
+.skills-page :deep(.app-page-header) {
+  margin-bottom: 0;
+}
+
+.skills-stage-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.toolbar-left,
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.toolbar-right {
+  margin-left: auto;
+}
+
+.toolbar-reset-btn {
+  height: 34px;
+  padding: 0 10px;
+}
+
+.skills-search {
+  flex: 0 1 210px;
+  min-width: 180px;
+  max-width: 225px;
+}
+
+.feedback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+}
+
+.feedback-banner.is-error {
+  color: #dc2626;
+  background: color-mix(in srgb, #ef4444 10%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, #ef4444 26%, var(--app-border));
+}
+
+.feedback-banner.is-status {
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent-soft) 65%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
+}
+
+.skill-name-cell {
+  max-width: 540px;
+}
+
+.skill-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.skill-name__text {
+  color: var(--app-text);
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.skill-desc {
+  margin: 4px 0 0;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.default-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+  font-size: 11px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.version-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 6px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  color: var(--app-text-muted);
+  background: var(--app-surface-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.cell-time {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.skills-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  border: 1px solid var(--app-border);
+  border-radius: 13px;
+  background: var(--app-surface);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.skill-card:hover {
+  border-color: var(--app-border-strong);
+  box-shadow: 0 8px 22px rgb(15 23 42 / 6%);
+  transform: translateY(-1px);
+}
+
+.skill-card.is-default {
+  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
+  background: color-mix(in srgb, var(--app-accent-soft) 18%, var(--app-surface));
+}
+
+.skill-card.is-inactive {
+  opacity: 0.72;
+}
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.card-state-badge {
+  margin-left: auto;
+}
+
+.card-title {
+  margin: 2px 0 0;
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 680;
+  line-height: 1.35;
+}
+
+.card-desc {
+  flex: 1 1 auto;
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.card-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--app-border);
+}
+
+.card-updated {
+  color: var(--app-text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.is-spinning {
+  animation: skill-spin 900ms linear infinite;
+}
+
+@keyframes skill-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 760px) {
+  .skills-page {
+    padding: 18px 16px 40px;
+  }
+
+  .toolbar-right {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .skills-search {
+    flex: 1 1 180px;
+    max-width: none;
+  }
+}
 </style>

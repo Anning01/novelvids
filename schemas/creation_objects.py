@@ -41,7 +41,13 @@ class CreateAssetSetting(CreateSetting):
     """新增人物、场景或道具基础设定。"""
     kind: Literal['asset'] = 'asset'
     asset_type: Literal[1, 2, 3]
-    reference_layout: Literal['character_turnaround', 'group_portrait', 'prop_single_view'] = 'character_turnaround'
+    reference_layout: Literal[
+        'character_turnaround',
+        'group_portrait',
+        'prop_single_view',
+        'scene_four_view',
+        'scene_single_view',
+    ] = 'character_turnaround'
     aliases: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=30)
     is_global: bool = False
 
@@ -110,6 +116,19 @@ class CreateScene(ChangeInput):
     variant_refs: list[ObjectRef] = Field(default_factory=list, max_length=30)
     prompt: str | None = Field(None, min_length=1, max_length=32000)
     structure: SoraScenePromptConfig | None = None
+
+    @model_validator(mode='before')
+    @classmethod
+    def fill_structure_header(cls, value):
+        if isinstance(value, dict) and isinstance(structure := value.get('structure'), dict):
+            filled = dict(structure)
+            filled.setdefault('sequence', 1)
+            if not filled.get('description') and isinstance(value.get('description'), str):
+                filled['description'] = value['description']
+            if not filled.get('duration') and isinstance(value.get('duration'), (int, float)) and not isinstance(value.get('duration'), bool):
+                filled['duration'] = f"{value['duration']:g}s"
+            return {**value, 'structure': filled}
+        return value
 
     @model_validator(mode='after')
     def one_prompt(self):

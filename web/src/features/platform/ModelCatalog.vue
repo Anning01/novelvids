@@ -53,6 +53,7 @@ const labels = computed<Record<string, string>>(() => ({
   all: tr('全部'), text: tr('文本'), image: tr('图片'), video: tr('视频'),
   media_processing: tr('画质增强'), asr: tr('语音识别'), voice_design: tr('音色设计'),
   remove_watermark: tr('AI去水印'), remove_subtitles: tr('AI去字幕'),
+  audio_enhancement: tr('音频增强'), drama_dubbing: tr('短剧出海'),
 }))
 const categories = computed(() => ['all', ...categoryOrder, ...new Set(props.models.flatMap(model => model.kinds))]
   .filter((value, index, values) => values.indexOf(value) === index)
@@ -1221,16 +1222,16 @@ function onModelAction(model: CatalogModel) {
   line-height: 1.2;
 }
 
-:global([data-app-theme="dark"]) .official-discount-badge {
+:root[data-app-theme="dark"] .official-discount-badge {
   background: linear-gradient(135deg, rgba(239, 68, 68, 0.16) 0%, rgba(249, 115, 22, 0.22) 100%);
   border-color: rgba(249, 115, 22, 0.45);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
 }
-:global([data-app-theme="dark"]) .discount-large-num,
-:global([data-app-theme="dark"]) .discount-unit-text {
+:root[data-app-theme="dark"] .discount-large-num,
+:root[data-app-theme="dark"] .discount-unit-text {
   color: #fb923c;
 }
-:global([data-app-theme="dark"]) .discount-raw-pill {
+:root[data-app-theme="dark"] .discount-raw-pill {
   background: rgba(249, 115, 22, 0.25);
   color: #fed7aa;
 }

@@ -51,3 +51,31 @@ def test_invalid_rule_reports_its_name(rules, name, content):
     (rules / pack.FILES[name]).write_text(content)
     with pytest.raises(ValueError, match=f"Invalid {name}"):
         pack.read_skill(name)
+
+
+def test_experience_and_image_reference_prompt_contracts():
+    from prompts.experience import opening_message, render_named_references
+    from prompts.image_references import render_image_reference_mentions
+
+    msg = opening_message(
+        mode="agent",
+        task_type="video",
+        prompt="参考 @图片1 与 @{视频1} 生成镜头",
+        scene_id=12,
+        asset_id=None,
+        aspect_ratio="16:9",
+        duration=5,
+        reference_media=[
+            {"type": "image", "url": "/media/a.png", "mention_name": "图片1"},
+            {"type": "video", "url": "/media/v.mp4", "mention_name": "视频1"},
+        ],
+    )
+    assert '"reference_media": [{"name": "图片1", "type": "image"}, {"name": "视频1", "type": "video"}]' in msg
+
+    compiled = render_named_references(
+        "让@图片1中的人物按【@图片10】转身，忽略@图片12，台词说：“图片1保持不变。”",
+        {"图片1": "@{参考图片:one}", "图片10": "@{参考图片:ten}"},
+    )
+    assert compiled == "让@{参考图片:one}中的人物按@{参考图片:ten}转身，忽略@图片12，台词说：“图片1保持不变。”"
+    assert render_image_reference_mentions("主体用 @图片1，姿态用 @参考图 2，风格用 @{参考图2}", 2, "zh") == "主体用 参考图 1，姿态用 参考图 2，风格用 参考图 2"
+    assert render_image_reference_mentions("Subject @{图片1}, pose @图片2, style @{参考图2}", 2, "en") == "Subject reference image 1, pose reference image 2, style reference image 2"

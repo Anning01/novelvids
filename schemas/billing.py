@@ -28,6 +28,7 @@ class ModelUsageRecordOut(BaseResponse):
     cost: float
     platform_cost: Decimal | None = None
     local_charge: Decimal | None = None
+    balance_after: Decimal | None = None
     settlement_status: Literal['legacy', 'pending', 'settled', 'review'] = 'legacy'
     currency: str
     status: int
@@ -40,6 +41,18 @@ class ModelUsageRecordOut(BaseResponse):
     record_count: int = 1
     turn_count: int = 1
     statuses: list[int] = Field(default_factory=list)
+    task_display_id: Optional[str] = None
+    submitted_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    progress: int = 100
+    stage: Optional[str] = None
+    group_id: Optional[int] = None
+    group_name: Optional[str] = None
+    preview_kind: Literal['video', 'image', 'audio', 'text', 'conversation', 'none'] = 'none'
+    media_urls: list[str] = Field(default_factory=list)
+    source_media_url: Optional[str] = None
+    prompt_preview: Optional[str] = None
+    error_message: Optional[str] = None
 
 
 class BillingSummaryOut(BaseModel):
@@ -48,10 +61,17 @@ class BillingSummaryOut(BaseModel):
     platform_cost: Decimal = Decimal("0")
     local_charge: Decimal = Decimal("0")
     pending_records: int = 0
+    completed_records: int = 0
+    running_records: int = 0
+    failed_records: int = 0
+    avg_duration_seconds: Optional[float] = None
     by_billing_type: list[dict]
     by_task_type: list[dict]
     by_model: list[dict]
+    by_group: list[dict] = Field(default_factory=list)
     daily_trend: list[dict]
+    available_groups: list[dict] = Field(default_factory=list)
+    available_models: list[str] = Field(default_factory=list)
 
 
 class BillingProjectOut(BaseModel):

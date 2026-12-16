@@ -1,5 +1,10 @@
 <script setup lang="ts">
 import { modelDuration } from '@/shared/videoDuration'
+import {
+  stripTrailingTotalDurationLine,
+  sumPromptSegmentDurations,
+  syncStoryboardSegmentTimeRanges,
+} from '@/shared/directorPromptTokens'
 import { tr } from '@/i18n'
 import { videoRecoveryLabel } from '@/shared/videoRecovery'
 
@@ -40,7 +45,9 @@ import { deduplicateReferenceMedia, referencesMatch, sceneReferenceFromNode, sho
 import { videoAspectRatio, videoCoverUrl, videoPixelSize, videoResolution } from '../graph/videoMedia'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { estimateVideoCost } from '@/shared/modelPricing'
+import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { buildVideoInputImageReferences, readVideoReferenceMedia, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
+import { normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { TaskStatusEnum } from '@/types'
 
 const props = defineProps<NodeProps>()
@@ -49,7 +56,7 @@ const promptEditor = inject(workbenchPromptEditorKey, null)
 const scene = computed(() => props.data.scene as Scene)
 const videos = computed(() => (props.data.videos || []) as Video[])
 const videoModels = computed(() => (props.data.videoModelOptions || []) as VideoGenerationModel[])
-const videoModelOptions = computed(() => videoModels.value.map(model => ({ value: model.config_id, label: model.name || model.model })))
+const videoModelOptions = computed(() => videoModels.value.map(model => toGroupedWorkbenchOption(model)))
 const selectedModel = computed(() => videoModels.value.find(item => item.config_id === config.value.modelType) || null)
 const projectDefaults = computed<ShotProjectDefaults>(() => (
   props.data.project_defaults as ShotProjectDefaults | undefined
@@ -69,7 +76,8 @@ const activePromptModel = computed(() => {
 const sheetExcluded = computed(() => scene.value.metadata?.storyboard_sheet_excluded === true)
 const hasSheetImage = computed(() => Boolean(sheetReference(scene.value)))
 function renderPrompt(value: string, model: string, source = scene.value, excluded = sheetExcluded.value) {
-  return config.value.useLastFrame ? plainPrompt(value, source) : boundPrompt(value, source, model, excluded)
+  const cleaned = stripTrailingTotalDurationLine(value)
+  return config.value.useLastFrame ? plainPrompt(cleaned, source) : boundPrompt(cleaned, source, model, excluded)
 }
 function sceneMedia(source: Scene, excluded: boolean) {
   const saved = readVideoReferenceMedia(source.metadata?.video_reference_media)
@@ -241,8 +249,10 @@ const materialMentions = computed<MaterialMention[]>(() => {
     const reference = source ? sceneReferenceFromNode(source, store.videos) : null
     return reference ? [reference] : []
   })
-  const refs = withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
-    .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference)))
+  const refs = normalizeSequentialReferenceMedia(
+    withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
+      .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference))),
+  )
   const text = activePromptModel.value ? genericPrompt(scene.value) + '\n' + prompt.value : prompt.value
   const saved = referencedVideoMedia(text, refs)
     .map(reference => ({
@@ -469,13 +479,16 @@ registerWorkbenchPromptAction(props.id, {
         duration: config.value.duration,
         aspectRatio: config.value.aspectRatio,
         resolution: config.value.resolution,
+        outputFormat: config.value.outputFormat,
         returnLastFrame: false,
         showReturnLastFrame: false,
+        showAudioEnhancement: false,
       })),
       modelValue: computed(() => ({
         duration: config.value.duration,
         aspectRatio: config.value.aspectRatio,
         resolution: config.value.resolution,
+        outputFormat: config.value.outputFormat,
       })),
       updateModelValue() {},
       events: {
@@ -495,6 +508,11 @@ registerWorkbenchPromptAction(props.id, {
           config.value.resolution = value
           rememberVideoSettings(config.value, selectedModel.value?.capabilities)
         },
+        'update:outputFormat': (value) => {
+          if (typeof value !== 'string') return
+          config.value.outputFormat = value
+          rememberVideoSettings(config.value, selectedModel.value?.capabilities)
+        },
       },
     },
   ],
@@ -502,10 +520,22 @@ registerWorkbenchPromptAction(props.id, {
 })
 registerWorkbenchNodeRun(props.id, { enabled: canGenerate, run: generate })
 
+function updatePrompt(value: string) {
+  const synced = syncStoryboardSegmentTimeRanges(value)
+  prompt.value = synced
+  const summed = sumPromptSegmentDurations(synced)
+  if (summed !== null) {
+    const nextSeconds = Math.max(1, Math.round(summed))
+    config.value.duration = selectedModel.value
+      ? modelDuration(nextSeconds, selectedModel.value.capabilities)
+      : nextSeconds
+  }
+}
+
 function addMaterialReference(material: MaterialMentionOption, nextPrompt: string) {
   if (!referenceEdges.value.some(edge => edge.source === material.nodeKey)
     && !materialMentions.value.some(item => item.syntax && item.syntax === material.syntax)) return
-  prompt.value = nextPrompt
+  updatePrompt(nextPrompt)
 }
 
 function handlePromptFocusOut(event: FocusEvent) {
@@ -597,7 +627,7 @@ watch([selectedModel, generationMode], ([model]) => {
       :model-value="prompt"
       :materials="editorMaterials"
       :mentions="materialMentions"
-      @update:model-value="prompt = $event"
+      @update:model-value="updatePrompt"
       @add="addMaterialReference"
       @close="promptEditor?.close(props.id)"
       @focus-reference="promptEditor?.focusReference($event)"

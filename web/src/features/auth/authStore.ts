@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { api, clearAuthToken, getActiveTeamId, getAuthToken, redirectToLogin, setActiveTeamId, setAuthToken } from '@/api'
-import type { AuthMe, AuthUser, LoginResult, Membership, RegisterInput, TeamRole } from '@/types'
+import type { AuthMe, AuthOAuthProviders, AuthStatus, AuthUser, LoginAgreementDoc, LoginResult, Membership, RegisterInput, TeamRole } from '@/types'
 
 const PLATFORM_USER_KEY = 'novelvids_platform_user'
 
@@ -27,6 +27,11 @@ export const useAuthStore = defineStore('auth', {
     provider: 'password' as 'password' | 'qiling',
     legalReady: false,
     registrationEnabled: false,
+    emailVerifyEnabled: false,
+    passwordResetEnabled: false,
+    loginAgreementMode: 'checkbox' as 'checkbox' | 'modal' | string,
+    loginAgreements: [] as LoginAgreementDoc[],
+    oauthProviders: {} as AuthOAuthProviders,
   }),
   getters: {
     isLoggedIn: (state) => state.enabled === true && Boolean(state.user && state.token),
@@ -44,6 +49,9 @@ export const useAuthStore = defineStore('auth', {
     canAccessSettings(): boolean {
       return this.enabled === false || this.canManageTeams
     },
+    canAccessModelConfig(): boolean {
+      return this.enabled === false || this.role === 'admin' || this.role === 'super'
+    },
     canAccessBilling(): boolean {
       return this.enabled === false || this.role === 'admin' || this.role === 'creator' || this.role === 'super'
     },
@@ -55,17 +63,32 @@ export const useAuthStore = defineStore('auth', {
     },
   },
   actions: {
-    async bootstrap(): Promise<void> {
-      if (this.ready) return
+    applyAuthStatus(data: AuthStatus): void {
+      this.deploymentRole = data.deployment_role ?? 'studio'
+      this.enabled = data.enabled
+      this.qilingEnabled = data.qiling_enabled === true
+      this.provider = data.provider ?? (this.qilingEnabled ? 'qiling' : 'password')
+      this.legalReady = data.legal_ready === true
+      this.registrationEnabled = data.registration_enabled === true
+      this.emailVerifyEnabled = data.email_verify_enabled === true
+      this.passwordResetEnabled = data.password_reset_enabled === true
+      this.loginAgreementMode = data.login_agreement_mode ?? 'checkbox'
+      this.loginAgreements = data.login_agreements ?? []
+      this.oauthProviders = data.oauth_providers ?? {}
+    },
+    async refreshAuthStatus(): Promise<boolean> {
       try {
         const status = await api.authStatus()
-        this.deploymentRole = status.data.deployment_role ?? 'studio'
-        this.enabled = status.data.enabled
-        this.qilingEnabled = status.data.qiling_enabled === true
-        this.provider = status.data.provider ?? (this.qilingEnabled ? 'qiling' : 'password')
-        this.legalReady = status.data.legal_ready === true
-        this.registrationEnabled = status.data.registration_enabled === true
+        this.applyAuthStatus(status.data)
+        return true
       } catch {
+        return false
+      }
+    },
+    async bootstrap(): Promise<void> {
+      if (this.ready) return
+      const ok = await this.refreshAuthStatus()
+      if (!ok) {
         // 状态探测失败时保守处理：视为未启用，不阻塞应用
         this.enabled = false
       }
@@ -119,6 +142,9 @@ export const useAuthStore = defineStore('auth', {
     async register(data: RegisterInput): Promise<void> {
       await this.acceptSession((await api.register(data)).data)
     },
+    async resetPassword(data: { email: string; email_code: string; new_password: string }): Promise<void> {
+      await this.acceptSession((await api.confirmPasswordReset(data)).data)
+    },
     async refreshMe(): Promise<void> {
       if (!this.token) return
       const me = await api.me()
@@ -140,6 +166,9 @@ export const useAuthStore = defineStore('auth', {
       this.totalCost = 0
       this.qilingBound = false
       this.ownsTeam = false
+      if (this.ready) {
+        await this.refreshAuthStatus()
+      }
       redirectToLogin()
     },
   },

@@ -153,6 +153,8 @@ async def generate_images(
     quality: str | None = None,
     extra_body: dict[str, Any] | None = None,
     timeout: float | None = 600,
+    group_id: int | None = None,
+    config_id: int | None = None,
 ) -> list[GeneratedImage]:
     """Generate images through a backend-configured provider protocol."""
     # Only media used by a model leaves the workstation.
@@ -204,9 +206,13 @@ async def generate_images(
         platform_call = None
         if api_protocol == ImageApiProtocol.novelvids.value:
             from services.billing.platform import begin_platform_image
-            platform_call = await begin_platform_image(base_url, model, api_key)
+            platform_call = await begin_platform_image(
+                base_url, model, api_key, group_id=group_id, config_id=config_id
+            )
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=not cat_api) as client:
             headers = {"Authorization": f"Bearer {api_key}"}
+            if group_id is not None:
+                headers["X-Cat-Group-Id"] = str(group_id)
             if cat_api:
                 from uuid import uuid4
                 headers["X-NovelVids-Capabilities"] = "pixel_tier_images"

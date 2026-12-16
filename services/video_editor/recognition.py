@@ -79,6 +79,7 @@ async def recognize_and_apply_subtitles(
                 raise ValueError(msg("本地猫影的平台密钥尚未配置"))
             audio_ref = await media.resolve(MediaBytes(audio_bytes, "audio/mpeg"))
             client = VolcSeedAsrClient(api_key=config.api_key, cat_model=config.model,
+                cat_group_id=getattr(config, "group_id", None),
                 base_url=cat_api_base_url(config.base_url) + "/api/v3/auc/bigmodel")
             utterances = await client.recognize(audio_url=audio_ref, format="mp3")
         else:

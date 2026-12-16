@@ -509,3 +509,120 @@ it.each(['light', 'dark'])('keeps keyboard selection visible inside the mention 
   wrapper.unmount()
   delete document.documentElement.dataset.appTheme
 })
+
+it.each(['light', 'dark'])('renders Director 1.5 asset pills, sub-cut duration pills, and inline editable dialogue pills in %s', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const directorOptions: ScenePromptMentionOption[] = [
+    { id: 'p-su', kind: 'person', label: '苏玄', syntax: '@{苏玄}', group: '角色', previewUrl: '/media/su.png', thumbnailUrl: '/media/su.png' },
+    { id: 'p-ling', kind: 'person', label: '凌清寒', syntax: '@{凌清寒}', group: '角色', previewUrl: '/media/ling.png', thumbnailUrl: '/media/ling.png' },
+    { id: 's-hall', kind: 'scene', label: '天衍宗宫殿内殿', syntax: '@{天衍宗宫殿内殿}', group: '场景', previewUrl: '/media/hall.png', thumbnailUrl: '/media/hall.png' },
+    { id: 'i-box', kind: 'item', label: '锦绣玉盒', syntax: '@{锦绣玉盒}', group: '道具', previewUrl: '/media/box.png', thumbnailUrl: '/media/box.png' },
+    { id: 'dur', kind: 'duration', label: '请设置时长', syntax: '@{镜头时长}', group: '镜头参数' },
+  ]
+  const directorPrompt = [
+    '画风: 3D写实国风',
+    '',
+    '### 素材引用',
+    '【人物】',
+    '<苏玄>对应@{苏玄}，只采用外貌、发型和服装。',
+    '<凌清寒>对应@{凌清寒}，只采用外貌、发型和服装。',
+    '【场景】',
+    '<天衍宗宫殿内殿>参考@{天衍宗宫殿内殿}，只采用空间布局、建筑和光线，不采用图中人物。',
+    '【道具】',
+    '<锦绣玉盒>对应@{锦绣玉盒}，只采用结构、材质和颜色。',
+    '',
+    '### 画面描写',
+    '',
+    '[人物站位]：@{苏玄}站在榻前，@{凌清寒}倚在榻上，@{锦绣玉盒}放在矮案上。',
+    '',
+    '镜号：1 | 场次：夜晚 | @{天衍宗宫殿内殿} | @{镜头时长:2.5s} | 近景 | 平视 | 固定 | （@{苏玄}手停在案边）拿起@{锦绣玉盒}。 | 备注：无',
+    '台词：无对白',
+    '音效：衣料摩擦声',
+    '',
+    '镜号：2 | 场次：夜晚 | @{天衍宗宫殿内殿} | 3s | 中景 | 平视 | 固定 | （@{凌清寒}倚在榻上）微笑开口。 | 备注：无',
+    '台词：[轻快从容] @{凌清寒}: 这一枚炼气丹，算是奖励你的！',
+    '音效：无',
+  ].join('\n')
+
+  const wrapper = mount(ScenePromptEditor, {
+    props: { modelValue: directorPrompt, options: directorOptions },
+    attachTo: document.body,
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    // 1. 资产胶囊（素材引用 + 人物站位 + 镜号地点/动作 + 台词说话人）
+    expect(wrapper.findAll('[data-mention-id="p-su"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-mention-id="p-ling"]')).toHaveLength(4)
+    expect(wrapper.findAll('[data-mention-id="s-hall"]')).toHaveLength(3)
+    expect(wrapper.findAll('[data-mention-id="i-box"]')).toHaveLength(3)
+
+    // 2. 时间胶囊（同时支持 @{镜头时长:2.5s} 与历史 1.5 镜号行纯秒数 3s，支持小数编辑）
+    const durationTokens = wrapper.findAll('[data-mention-kind="duration"]')
+    expect(durationTokens.map(node => node.text())).toEqual(['2.5s', '3s'])
+    await durationTokens[0]!.trigger('click')
+    await wrapper.get('.scene-duration-editor input').setValue('0.8')
+    await wrapper.get('.scene-duration-editor').trigger('submit')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain('@{镜头时长:0.8s}')
+
+    await wrapper.findAll('[data-mention-kind="duration"]')[1]!.trigger('click')
+    await wrapper.get('.scene-duration-editor input').setValue('3.5')
+    await wrapper.get('.scene-duration-editor').trigger('submit')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain('| 3.5s |')
+
+    // 3. 台词胶囊（仅包裹实际对白，无对白保持纯文本，行内直接编辑无损回写）
+    const dialoguePills = wrapper.findAll('.scene-prompt-editor__dialogue')
+    expect(dialoguePills).toHaveLength(1)
+    expect(dialoguePills[0]!.text()).toBe('这一枚炼气丹，算是奖励你的！')
+    dialoguePills[0]!.element.textContent = '拿去好好修炼吧！'
+    await wrapper.get('.scene-prompt-editor__input').trigger('input')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain(
+      '台词：[轻快从容] @{凌清寒}: 拿去好好修炼吧！',
+    )
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it('resolves hand-typed @图片N / @{视频N} aliases on focusout without partially eating @图片10', async () => {
+  const mediaOptions: ScenePromptMentionOption[] = [
+    ...options,
+    {
+      id: 'ref-img-1',
+      kind: 'image',
+      label: '图片1',
+      syntax: '@{参考图片:%2Fmedia%2Fone.png}',
+      aliases: ['图片1'],
+      group: '参考图片',
+      previewUrl: '/media/one.png',
+    },
+    {
+      id: 'ref-vid-1',
+      kind: 'video',
+      label: '视频1',
+      syntax: '@{参考视频:%2Fmedia%2Fmotion.mp4}',
+      aliases: ['视频1'],
+      group: '参考视频',
+      previewUrl: '/media/motion.mp4',
+    },
+  ]
+
+  const wrapper = mount(ScenePromptEditor, {
+    props: { modelValue: '', options: mediaOptions },
+    attachTo: document.body,
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    const input = wrapper.get('.scene-prompt-editor__input')
+    input.element.textContent = '让@图片1中的人物按@{视频1}动作转身，忽略@图片10'
+    await input.trigger('input')
+    await input.trigger('focusout')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(
+      '让@{参考图片:%2Fmedia%2Fone.png}中的人物按@{参考视频:%2Fmedia%2Fmotion.mp4}动作转身，忽略@图片10',
+    )
+    expect(wrapper.find('[data-mention-id="ref-img-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-mention-id="ref-vid-1"]').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+  }
+})

@@ -100,11 +100,24 @@ def test_style_options_follow_the_single_skill_resource(tmp_path, monkeypatch):
     import prompts.skill_pack as pack
     from services.project_config import validate_project_config
 
-    styles = {"new-style": {"label": "新风格", "image": "规则", "video": "规则"}}
+    styles = {"new-style": {"label": "新风格", "image": "图像规则", "video": "视频规则"}}
     (tmp_path / pack.FILES["styles"]).parent.mkdir(parents=True)
     (tmp_path / pack.FILES["styles"]).write_text(json.dumps(styles))
     monkeypatch.setattr(pack, "ROOT", tmp_path)
-    assert list_styles() == [{"key": "new-style", "label": "新风格"}]
+    assert list_styles() == [{
+        "key": "new-style",
+        "label": "新风格",
+        "category": "realistic",
+        "source": "system",
+        "thumbnail_url": "/style-library/new-style/char.webp",
+        "feature_image_urls": [
+            "/style-library/new-style/char.webp",
+            "/style-library/new-style/scene.webp",
+            "/style-library/new-style/prop.webp",
+        ],
+        "image_prompt_preview": "图像规则",
+        "video_prompt_preview": "视频规则",
+    }]
     assert validate_project_config({"style_key": "new-style"}) == {"style_key": "new-style"}
 
 

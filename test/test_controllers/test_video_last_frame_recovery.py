@@ -129,3 +129,46 @@ async def test_extracting_the_final_shot_still_returns_a_downloadable_frame(monk
     result = await video_controller.extract_last_frame(video.id)
     assert result.metadata["last_frame_url"] == "/media/tail.png"
     assert result.metadata["last_frame_injected_scene_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_tail_extraction_injects_into_first_frame_when_next_shot_is_keyframes_mode(monkeypatch):
+    video, following = await setup_video()
+    following.prompt = "【首帧衔接】\n首帧参考：@{参考图片:old}\n\n人物起身推门"
+    following.metadata = {
+        "video_generation_mode": "keyframes",
+        "last_frame_url": "/media/end-2.png",
+        "video_reference_media": [
+            {"type": "image", "url": "/media/old-tail.png", "source": "previous_scene_last_frame", "source_scene_id": video.scene_id},
+            {"type": "image", "url": "/media/user-prop.png", "name": "prop.png"},
+        ],
+    }
+    await following.save()
+    monkeypatch.setattr("controllers.video.last_frame_service.extract_and_store", AsyncMock(return_value="/media/new-tail.png"))
+    result = await video_controller.extract_last_frame(video.id)
+    assert result.metadata["last_frame_injected_scene_id"] == following.id
+    await following.refresh_from_db()
+    assert following.prompt == "人物起身推门"
+    assert following.metadata["first_frame_url"] == "/media/new-tail.png"
+    assert following.metadata["first_frame_source"] == "previous_scene_last_frame"
+    assert following.metadata["previous_scene_last_frame_reference"]["url"] == "/media/new-tail.png"
+    assert following.metadata["video_reference_media"] == [{"type": "image", "url": "/media/user-prop.png", "name": "prop.png"}]
+
+
+@pytest.mark.asyncio
+async def test_tail_extraction_preserves_manual_first_frame_in_keyframes_mode(monkeypatch):
+    video, following = await setup_video()
+    following.prompt = "人物起身推门"
+    following.metadata = {
+        "video_generation_mode": "keyframes",
+        "first_frame_url": "/media/manual-custom-first.png",
+        "first_frame_source": "manual",
+        "last_frame_url": "/media/end-2.png",
+    }
+    await following.save()
+    monkeypatch.setattr("controllers.video.last_frame_service.extract_and_store", AsyncMock(return_value="/media/new-tail.png"))
+    await video_controller.extract_last_frame(video.id)
+    await following.refresh_from_db()
+    assert following.metadata["first_frame_url"] == "/media/manual-custom-first.png"
+    assert following.metadata["first_frame_source"] == "manual"
+    assert following.metadata["previous_scene_last_frame_reference"]["url"] == "/media/new-tail.png"

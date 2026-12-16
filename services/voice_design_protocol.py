@@ -27,6 +27,8 @@ class VoiceSample:
 async def synthesize_voice(client: httpx.AsyncClient, config, request: VoiceDesignRequest) -> VoiceSample:
     header = {"api-key": config.api_key} if config.api_protocol == "mimo_voice_design" else {
         "Authorization": f"Bearer {config.api_key}"}
+    if getattr(config, "group_id", None):
+        header["X-Cat-Group-Id"] = str(config.group_id)
     header["Accept-Language"] = "zh-CN, zh;q=0.9"
     payload = request.model_dump(mode="json")
     payload["model"] = config.model

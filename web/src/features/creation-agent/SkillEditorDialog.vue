@@ -4,6 +4,7 @@ import { Download, FlaskConical, Send, Square, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import { tr } from '@/i18n'
+import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import type { EpisodePacing } from '@/types'
 import SkillFileManager from './SkillFileManager.vue'
 import { sameSkillFiles } from './skillFiles'
@@ -96,7 +97,7 @@ const elapsed = ref(0)
 const tokenCount = ref<number | null>(null)
 let controller: AbortController | undefined
 let timer: ReturnType<typeof setInterval> | undefined
-const modelOptions = computed(() => models.value.length ? models.value.map(item => ({ value: String(item.id), label: item.name })) : [{ value: '', label: tr('暂无可用模型') }])
+const modelOptions = computed(() => models.value.length ? models.value.map(item => toGroupedSelectOption(item)) : [{ value: '', label: tr('暂无可用模型') }])
 const thinkingOptions = computed(() => [{ value: 'default', label: tr('跟随模型') }, { value: 'enabled', label: tr('开启思考') }, { value: 'disabled', label: tr('关闭思考') }])
 const effortOptions = computed(() => [{ value: 'default', label: tr('跟随模型') }, { value: 'low', label: tr('低') }, { value: 'medium', label: tr('中') }, { value: 'high', label: tr('高') }, { value: 'xhigh', label: tr('极高') }])
 

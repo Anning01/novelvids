@@ -19,9 +19,11 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   Upload,
   UsersRound,
+  Volume2,
   X,
 } from 'lucide-vue-next'
 import AppBadge from '@/components/AppBadge.vue'
@@ -92,9 +94,38 @@ const showChapterAssetPicker = ref(false)
 const editingAsset = ref<Asset | null>(null)
 const editingVariantId = ref<number>()
 const assetDrawerMode = ref<'ai' | 'library' | 'upload'>('ai')
+const assetModeTrigger = ref(0)
+const assetSearchQuery = ref('')
+const splitPaneDismissed = ref(false)
+const SPLIT_STORAGE_KEY = 'novelvids:short-drama-assets:left-split-percent'
+const DEFAULT_SPLIT_PERCENT = 60
+const MIN_SPLIT_PERCENT = 26
+const MAX_SPLIT_PERCENT = 74
+function clampSplitPercent(value: number) {
+  return Math.min(MAX_SPLIT_PERCENT, Math.max(MIN_SPLIT_PERCENT, Math.round(value * 10) / 10))
+}
+function readSavedSplitPercent() {
+  try {
+    const raw = Number(localStorage.getItem(SPLIT_STORAGE_KEY))
+    return Number.isFinite(raw) && raw >= MIN_SPLIT_PERCENT && raw <= MAX_SPLIT_PERCENT
+      ? clampSplitPercent(raw)
+      : DEFAULT_SPLIT_PERCENT
+  } catch {
+    return DEFAULT_SPLIT_PERCENT
+  }
+}
+function persistSplitPercent(value: number) {
+  try {
+    localStorage.setItem(SPLIT_STORAGE_KEY, String(clampSplitPercent(value)))
+  } catch { /* ignore unavailable storage */ }
+}
+const splitPercent = ref(readSavedSplitPercent())
+const isResizingSplit = ref(false)
+const splitShellRef = ref<HTMLElement | null>(null)
 const showBatchDialog = ref(false)
 const batchGenerating = ref(false)
 const submittingExtraction = ref(false)
+const extractionCompleted = ref(false)
 const extractionTask = ref<AiTask | null>(null)
 const extractionSubmissionError = ref('')
 const dismissedExtractionId = ref('')
@@ -137,6 +168,109 @@ const tabs = [
 
 const activeTabConfig = computed(() => tabs.find(item => item.value === activeTab.value) ?? tabs[0])
 const visibleAssets = computed(() => assets.value.filter(item => item.asset_type === activeTabConfig.value.type))
+const filteredVisibleAssets = computed(() => {
+  const query = assetSearchQuery.value.trim().toLocaleLowerCase()
+  if (!query) return visibleAssets.value
+  return visibleAssets.value.filter((item) => {
+    const haystack = [item.canonical_name, item.description, ...(item.aliases || [])]
+      .filter(Boolean)
+      .join(' ')
+      .toLocaleLowerCase()
+    return haystack.includes(query)
+  })
+})
+const currentSelectedIndex = computed(() => (
+  editingAsset.value
+    ? filteredVisibleAssets.value.findIndex(item => item.id === editingAsset.value?.id)
+    : -1
+))
+const canPrevAsset = computed(() => currentSelectedIndex.value > 0)
+const canNextAsset = computed(() => (
+  currentSelectedIndex.value >= 0 && currentSelectedIndex.value < filteredVisibleAssets.value.length - 1
+))
+function pendingVariantCount(asset: Asset) {
+  return (asset.variants || []).filter(variant => !variant.images?.length).length
+}
+function assetVoiceName(asset: Asset) {
+  const voice = asset.metadata && typeof asset.metadata === 'object'
+    ? (asset.metadata as Record<string, unknown>).voice
+    : ''
+  return typeof voice === 'string' ? voice.trim() : ''
+}
+function setSplitPercent(nextValue: number, persist = false) {
+  splitPercent.value = clampSplitPercent(nextValue)
+  if (persist) persistSplitPercent(splitPercent.value)
+}
+function resetSplitPercent() {
+  setSplitPercent(DEFAULT_SPLIT_PERCENT, true)
+}
+function onWindowSplitPointerMove(event: PointerEvent) {
+  if (!isResizingSplit.value || !splitShellRef.value) return
+  const rect = splitShellRef.value.getBoundingClientRect()
+  if (rect.width <= 0) return
+  setSplitPercent(((event.clientX - rect.left) / rect.width) * 100)
+}
+function stopSplitResize() {
+  if (!isResizingSplit.value) return
+  isResizingSplit.value = false
+  window.removeEventListener('pointermove', onWindowSplitPointerMove)
+  window.removeEventListener('pointerup', stopSplitResize)
+  window.removeEventListener('pointercancel', stopSplitResize)
+  persistSplitPercent(splitPercent.value)
+}
+function startSplitResize(event: PointerEvent) {
+  if (event.button !== 0) return
+  event.preventDefault()
+  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
+  isResizingSplit.value = true
+  window.addEventListener('pointermove', onWindowSplitPointerMove)
+  window.addEventListener('pointerup', stopSplitResize)
+  window.addEventListener('pointercancel', stopSplitResize)
+}
+function onSplitKeydown(event: KeyboardEvent) {
+  const step = event.shiftKey ? 8 : 3
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault()
+    setSplitPercent(splitPercent.value - step, true)
+  } else if (event.key === 'ArrowRight') {
+    event.preventDefault()
+    setSplitPercent(splitPercent.value + step, true)
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    setSplitPercent(MIN_SPLIT_PERCENT, true)
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    setSplitPercent(MAX_SPLIT_PERCENT, true)
+  } else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    resetSplitPercent()
+  }
+}
+function ensureDefaultSplitSelection() {
+  if (splitPaneDismissed.value || Number(route.query.asset) > 0) return
+  if (showAssetDialog.value && !editingAsset.value) return
+  const list = filteredVisibleAssets.value
+  if (!list.length) {
+    if (showAssetDialog.value && editingAsset.value) {
+      showAssetDialog.value = false
+      editingAsset.value = null
+      editingVariantId.value = undefined
+    }
+    return
+  }
+  if (!editingAsset.value || !list.some(item => item.id === editingAsset.value?.id)) {
+    editingAsset.value = list[0]!
+    editingVariantId.value = undefined
+    assetDrawerMode.value = 'ai'
+    showAssetDialog.value = true
+  } else if (!showAssetDialog.value) {
+    showAssetDialog.value = true
+  }
+}
+function selectAdjacentAsset(delta: -1 | 1) {
+  const next = filteredVisibleAssets.value[currentSelectedIndex.value + delta]
+  if (next) openAssetDialog(next)
+}
 const completedCount = computed(() => visibleAssets.value.filter(item => item.main_image).length)
 const generatingCount = computed(() => visibleAssets.value.filter(item => generatingAssetIds.value.has(item.id)).length)
 const failedCount = computed(() => visibleAssets.value.filter(item => failedAssetIds.value.has(item.id)).length)
@@ -175,6 +309,21 @@ const extractionTaskActive = computed(() => {
   return status === TaskStatusEnum.PENDING || status === TaskStatusEnum.PROCESSING || status === TaskStatusEnum.QUEUED
 })
 const extractionBusy = computed(() => submittingExtraction.value || extractionTaskActive.value)
+const chapterHasAssets = computed(() => {
+  const chapter = selectedChapter.value
+  if (!chapter) return assets.value.length > 0
+  return assetScope.value === 'chapter'
+    ? assets.value.length > 0
+    : assets.value.some(item => item.source_chapters?.includes(chapter.number))
+})
+const chapterExtracted = computed(() => extractionCompleted.value)
+const showToolbarExtraction = computed(() => (
+  project.value.creationMode === 'agent' && (chapterExtracted.value || Boolean(visibleAssets.value.length) || loading.value)
+))
+function hasExtractedChapter(task: AiTask | null | undefined, hasAssets: boolean) {
+  if (!task) return false
+  return task.status === TaskStatusEnum.COMPLETED || hasAssets
+}
 const extractionTaskFailed = computed(() => extractionTask.value?.status === TaskStatusEnum.FAILED
   || extractionTask.value?.status === TaskStatusEnum.CANCELLED)
 const extractionStatusVisible = computed(() => {
@@ -254,6 +403,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
     }
     selectedChapter.value = chapterResponse?.data ?? null
     assets.value = assetResponse.data.items
+    extractionCompleted.value = hasExtractedChapter(extractionResponse?.data, chapterHasAssets.value)
     extractionTask.value = extractionResponse?.data?.status === TaskStatusEnum.COMPLETED
       ? null
       : extractionResponse?.data ?? null
@@ -263,6 +413,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
     }
     // 刷新后恢复仍在生成中的资产参考图状态（spinner + 轮询）
     void resumeActiveGenerations()
+    ensureDefaultSplitSelection()
   } catch (error) {
     notice.error((error as Error).message)
   } finally {
@@ -273,6 +424,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
 async function selectChapter(chapter: Chapter) {
   if (chapter.id === selectedChapter.value?.id) return
   extractionPollVersion++
+  extractionCompleted.value = false
   extractionTask.value = null
   extractionSubmissionError.value = ''
   await router.replace({ query: { ...route.query, chapter: String(chapter.id) } })
@@ -292,6 +444,7 @@ async function refreshAssets() {
   if (editingAsset.value) {
     editingAsset.value = assets.value.find(item => item.id === editingAsset.value?.id) || null
   }
+  ensureDefaultSplitSelection()
 }
 
 async function refreshWorkspaceState() {
@@ -310,10 +463,11 @@ async function refreshWorkspaceState() {
     if (!pageAlive || revision !== workspaceRefreshVersion || pollRevision !== extractionPollVersion
       || projectIdAtStart !== projectId.value || chapterId !== selectedChapter.value?.id || scope !== assetScope.value) return
     extractionPollVersion++
-    extractionTask.value = latest?.data?.status === TaskStatusEnum.COMPLETED ? null : latest?.data ?? null
-    extractionSubmissionError.value = ''
     // Keep an open editor's draft; refresh the saved cards and current task only.
     assets.value = currentAssets.data.items
+    extractionCompleted.value = hasExtractedChapter(latest?.data, chapterHasAssets.value)
+    extractionTask.value = latest?.data?.status === TaskStatusEnum.COMPLETED ? null : latest?.data ?? null
+    extractionSubmissionError.value = ''
     void resumeActiveGenerations()
     if (extractionTaskActive.value && extractionTask.value) void monitorExtractionTask(extractionTask.value.id)
   } catch (error) {
@@ -380,6 +534,7 @@ async function monitorExtractionTask(taskId: string, notifyWhenComplete = false)
     if (task.status === TaskStatusEnum.COMPLETED) {
       extractionTask.value = null
       await refreshAssets()
+      extractionCompleted.value = true
       if (notifyWhenComplete) notice.success(tr('第 {p0} 章资产提取完成', { p0: selectedChapter.value?.number || '-' }))
     }
   } catch (error) {
@@ -441,16 +596,17 @@ async function saveName() {
 }
 
 function openAssetDialog(asset?: Asset, initialMode: 'ai' | 'library' | 'upload' = 'ai') {
+  splitPaneDismissed.value = false
   editingAsset.value = asset || null
   editingVariantId.value = undefined
   assetDrawerMode.value = initialMode
+  assetModeTrigger.value++
   showAssetDialog.value = true
 }
 
 function closeAssetDialog() {
+  splitPaneDismissed.value = true
   showAssetDialog.value = false
-  editingAsset.value = null
-  editingVariantId.value = undefined
   if (route.query.asset) {
     const { asset: _asset, variant: _variant, ...query } = route.query
     void router.replace({ query })
@@ -460,7 +616,7 @@ function closeAssetDialog() {
 watch(() => [loading.value, route.query.asset, route.query.variant, projectId.value], async (_, __, onCleanup) => {
   const assetId = Number(route.query.asset)
   if (loading.value || !Number.isSafeInteger(assetId) || assetId <= 0) return
-  if (showAssetDialog.value) {
+  if (showAssetDialog.value && !editingAsset.value) {
     notice.info(tr('请先关闭当前设定，再定位修改结果；当前草稿已保留。'))
     return
   }
@@ -482,6 +638,11 @@ watch(() => [loading.value, route.query.asset, route.query.variant, projectId.va
 
 function addCreatedAsset(asset: Asset) {
   assets.value.unshift(asset)
+  splitPaneDismissed.value = false
+  editingAsset.value = asset
+  editingVariantId.value = undefined
+  assetDrawerMode.value = 'ai'
+  showAssetDialog.value = true
 }
 
 function saveEditedAsset(asset: Asset) {
@@ -511,7 +672,13 @@ async function removeAsset(asset: Asset) {
   try {
     if (!await confirmAssetDeletion([{ id: asset.id, name: asset.canonical_name }])) return
     await api.deleteAsset(asset.id)
+    const wasSelected = editingAsset.value?.id === asset.id
     assets.value = assets.value.filter(item => item.id !== asset.id)
+    if (wasSelected) {
+      editingAsset.value = null
+      editingVariantId.value = undefined
+      ensureDefaultSplitSelection()
+    }
     notice.success(tr('资产已删除'))
   } catch (error) {
     notice.error((error as Error).message)
@@ -595,6 +762,9 @@ async function dropAsset(event: DragEvent, target: Asset) {
     const remaining = assets.value.filter(item => item.id !== sourceId && item.id !== target.id)
     remaining.splice(Math.min(Math.max(insertionIndex, 0), remaining.length), 0, result.asset)
     assets.value = remaining
+    if (editingAsset.value && (editingAsset.value.id === sourceId || editingAsset.value.id === target.id)) {
+      editingAsset.value = result.asset
+    }
     setAssetFailed(sourceId, false)
     setAssetFailed(target.id, false)
     notice.success(result.summary.length ? result.summary.join('，') : tr('资产已增量合并'))
@@ -692,13 +862,14 @@ async function resumeActiveGenerations() {
   } finally { discoveringGenerations = false }
 }
 
-async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: number[]; modelConfigId: number; concurrency: number; clarity: string; ratio: string; outputFormat: string; generationCount: number }) {
+async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: number[]; modelConfigId: number; concurrency: number; clarity: string; ratio: string; outputFormat: string; generationCount: number; sceneReferenceLayout?: 'scene_four_view' | 'scene_single_view'; regenerateExisting?: boolean }) {
   if (batchGenerating.value) return
+  const allowExisting = Boolean(options.regenerateExisting)
   const selected = new Set(options.assetIds)
-  const targets = assets.value.filter(asset => selected.has(asset.id) && !asset.main_image && !generatingTargets.value.has(`asset:${asset.id}`))
+  const targets = assets.value.filter(asset => selected.has(asset.id) && (allowExisting || !asset.main_image) && !generatingTargets.value.has(`asset:${asset.id}`))
   const selectedVariants = new Set(options.variantIds || [])
   const variants = assets.value.flatMap(asset => (asset.variants || []).filter(variant => selectedVariants.has(variant.id)
-    && !variant.images.length && !generatingTargets.value.has(`variant:${variant.id}`)))
+    && (allowExisting || !variant.images.length) && !generatingTargets.value.has(`variant:${variant.id}`)))
   if (!targets.length && !variants.length) return
   const targetAssetIds = new Set([...targets.map(asset => asset.id), ...variants.map(variant => variant.asset_id)])
 
@@ -713,6 +884,8 @@ async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: n
       novel_id: projectId.value,
       asset_ids: targets.map(asset => asset.id),
       ...(variants.length ? { variant_ids: variants.map(variant => variant.id) } : {}),
+      ...(options.sceneReferenceLayout ? { scene_reference_layout: options.sceneReferenceLayout } : {}),
+      ...(allowExisting ? { regenerate_existing: true } : {}),
       model_config_id: options.modelConfigId,
       clarity: options.clarity,
       aspect_ratio: options.ratio,
@@ -755,12 +928,15 @@ onMounted(() => {
 })
 watch(activeTab, () => {
   clearMergeHover(true)
+  assetSearchQuery.value = ''
+  ensureDefaultSplitSelection()
 })
 onBeforeUnmount(() => {
   pageAlive = false
   workspaceRefreshVersion++
   extractionPollVersion++
   clearInterval(generationDiscoveryTimer)
+  stopSplitResize()
   window.removeEventListener('focus', refreshVisibleWorkspace)
   document.removeEventListener('visibilitychange', refreshVisibleWorkspace)
   clearMergeHover(true)
@@ -780,7 +956,7 @@ onBeforeUnmount(() => {
       :show-script-phase="project?.workflowKind !== 'remake'"
       :chapters="chapters"
       :active-chapter-id="selectedChapter?.id || 0"
-      :agent-targets="editingVariantId ? [{ kind: 'variant', id: editingVariantId }] : editingAsset ? [{ kind: 'asset', id: editingAsset.id }] : []"
+      :agent-targets="showAssetDialog ? (editingVariantId ? [{ kind: 'variant', id: editingVariantId }] : editingAsset ? [{ kind: 'asset', id: editingAsset.id }] : []) : []"
       @select-chapter="selectChapter"
       @prompts-changed="refreshAgentChanges"
     >
@@ -796,242 +972,507 @@ onBeforeUnmount(() => {
         </div>
       </template>
 
-    <section class="manual-workspace">
-      <header class="asset-toolbar">
-        <div class="asset-toolbar-heading">
-          <nav :aria-label="tr('项目资产类型')">
-            <AppButton v-for="tab in tabs" :key="tab.value" type="button" variant="ghost" size="sm" :active="activeTab === tab.value" @click="activeTab = tab.value">
-              <component :is="tab.icon" :size="17" />{{ tab.label }}
-            </AppButton>
-          </nav>
-          <AppButton v-if="selectedChapter" type="button" variant="secondary" size="sm" aria-haspopup="dialog" :disabled="loading" @click="showChapterAssetPicker = true">
-            <FolderPlus :size="15" aria-hidden="true" />{{ tr('从项目加入本章') }}
-          </AppButton>
-        </div>
-        <div class="asset-summary">
-          <div v-if="selectedChapter || project.creationMode === 'agent'" class="asset-chapter-controls">
-            <span class="chapter-context"><BookOpenText :size="13" />{{ selectedChapter ? tr('当前第 {p0} 章', { p0: selectedChapter.number }) : tr('未选择章节') }}</span>
-            <div v-if="selectedChapter" class="asset-scope-switch" role="group" :aria-label="tr('资产范围')">
-              <AppButton type="button" variant="ghost" size="xs" :active="assetScope === 'project'" :aria-pressed="assetScope === 'project'" @click="setAssetScope('project')">{{ tr('全部项目') }}</AppButton>
-              <AppButton type="button" variant="ghost" size="xs" :active="assetScope === 'chapter'" :aria-pressed="assetScope === 'chapter'" @click="setAssetScope('chapter')">{{ tr('当前章节') }}</AppButton>
-            </div>
-          </div>
-          <TaskSkillPicker v-if="project.creationMode === 'agent' && (visibleAssets.length || loading)" v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
-          <StageModelSelect v-if="project.creationMode === 'agent' && (visibleAssets.length || loading)" v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
-          <AppButton
-            v-if="(visibleAssets.length || loading) && project.creationMode === 'agent'"
-            type="button"
-            variant="secondary"
-            size="sm"
-            :loading="extractionBusy"
-            :disabled="!selectedChapter || !stageModelId || extractionBusy"
-            :aria-label="tr('提取本章资产')"
-            :title="selectedChapter ? tr('提取第 {p0} 章资产', { p0: selectedChapter.number }) : tr('请先在剧本阶段选择章节')"
-            @click="extractSelectedChapterAssets"
-          >
-            <Boxes v-if="!extractionBusy" :size="15" />
-            {{ extractionBusy ? tr('正在提取本章') : tr('提取本章资产') }}
-          </AppButton>
-          <i v-if="project.creationMode === 'agent'" />
-          <span>{{ activeTabConfig.label }}{{ tr('总计') }} <strong>{{ visibleAssets.length }}</strong></span>
-          <i />
-          <span><Check :size="13" />{{ tr('已完成') }} {{ completedCount }}</span>
-          <span><i v-if="generatingCount" class="generating-summary-dot" />{{ tr('生成中') }} {{ generatingCount }}</span>
-          <span>{{ tr('失败') }} {{ failedCount }}</span>
-          <AppButton ref="refreshAssetButton" type="button" variant="secondary" size="sm" icon-only :aria-label="tr('刷新')" @click="refreshWorkspaceState"><RefreshCw :size="14" /></AppButton>
-          <AppButton type="button" variant="primary" size="sm" @click="openAssetDialog()"><Plus :size="15" />{{ tr('添加') }}{{ activeTabConfig.label }}</AppButton>
-          <AppButton type="button" variant="soft" size="sm" :loading="batchGenerating" :disabled="batchGenerating" @click="assets.length ? showBatchDialog = true : notice.info(tr('请先添加角色、场景或道具资产'))"><Layers3 v-if="!batchGenerating" :size="15" />{{ batchGenerating ? tr('批量生成中') : tr('批量生成') }}</AppButton>
-        </div>
-      </header>
-
       <div
-        v-if="project.creationMode === 'agent' && extractionStatusVisible"
-        class="extraction-task-status"
-        :class="extractionStatusClass"
+        ref="splitShellRef"
+        class="manual-split-shell"
+        :class="{
+          'is-split-open': showAssetDialog,
+          'is-resizing': isResizingSplit,
+        }"
+        :style="{
+          '--manual-left-pane-width': `${splitPercent}%`,
+          '--manual-right-pane-width': `${Math.round((100 - splitPercent) * 10) / 10}%`,
+          '--manual-right-pane-percent': String(Math.round((100 - splitPercent) * 10) / 10),
+        }"
       >
-        <span aria-hidden="true">
-          <LoaderCircle v-if="extractionBusy" :size="19" />
-          <RefreshCw v-else :size="19" />
-        </span>
-        <div role="status" aria-atomic="true">
-          <strong>{{ tr('第') }} {{ selectedChapter?.number || '-' }} {{ tr('章资产提取 ·') }} {{ extractionStatusText }}</strong>
-          <p>{{ extractionStatusMessage }}</p>
-        </div>
-        <div v-if="extractionStatusClass['is-error'] && !extractionBusy" class="extraction-status-actions">
-          <AppButton type="button" variant="secondary" size="sm" :disabled="!selectedChapter || !stageModelId"
-            @click="extractSelectedChapterAssets">{{ tr('重新提取本章资产') }}</AppButton>
-          <AppButton type="button" variant="ghost" size="sm" icon-only :aria-label="tr('关闭资产提取提示')"
-            :title="tr('关闭资产提取提示')" @click="dismissExtractionStatus"><X :size="16" aria-hidden="true" /></AppButton>
-        </div>
-      </div>
-
-      <div v-if="loading" class="workspace-state"><RefreshCw class="is-spinning" :size="28" /><span>{{ tr('正在加载项目…') }}</span></div>
-      <div v-else-if="!visibleAssets.length" class="workspace-state empty-state">
-        <span class="empty-icon"><component :is="activeTabConfig.icon" :size="32" /></span>
-        <strong>{{ tr('暂无') }}{{ activeTabConfig.label }}</strong>
-        <p>{{ assetScope === 'chapter' ? tr('可从项目加入已有{p0}。', { p0: activeTabConfig.label }) : project.creationMode === 'agent' ? tr('从本章正文提取角色、场景与道具，再和助手一起完善画面。') : tr('添加第一个{p0}，开始搭建你的短剧世界。', { p0: activeTabConfig.label }) }}</p>
-        <div v-if="project.creationMode === 'agent'" class="stage-actions">
-          <TaskSkillPicker v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
-          <StageModelSelect v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
-          <AppButton type="button" variant="primary" size="sm" :loading="extractionBusy" :disabled="!selectedChapter || !stageModelId || extractionBusy" @click="extractSelectedChapterAssets"><Boxes :size="15" />{{ tr('提取本章资产') }}</AppButton>
-        </div>
-        <AppButton v-else type="button" variant="primary" size="sm" @click="openAssetDialog()"><Plus :size="15" />{{ tr('添加') }}{{ activeTabConfig.label }}</AppButton>
-      </div>
-      <div v-else class="asset-grid">
-        <article
-          v-for="asset in visibleAssets"
-          :key="asset.id"
-          class="asset-card"
-          :class="{
-            'is-drag-source': draggingAssetId === asset.id,
-            'is-merge-target': mergeHoverTargetId === asset.id,
-            'is-merge-armed': mergeArmedTargetId === asset.id,
-            'is-merging': mergingAssetIds.has(asset.id),
-          }"
-          :draggable="!generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"
-          :aria-grabbed="draggingAssetId === asset.id"
-          @dragstart="startAssetDrag($event, asset)"
-          @dragenter.prevent="enterMergeTarget(asset)"
-          @dragover="allowAssetDrop($event, asset)"
-          @dragleave="leaveMergeTarget($event, asset)"
-          @drop="dropAsset($event, asset)"
-          @dragend="finishAssetDrag"
-        >
-          <button class="asset-card-open" type="button" :aria-label="tr('查看并编辑{p0}：{p1}', { p0: activeTabConfig.label, p1: asset.canonical_name })" @click="handleAssetClick(asset)">
-            <div class="asset-visual" :class="{ 'is-generating': generatingAssetIds.has(asset.id), 'is-empty': !asset.main_image }">
-              <div v-if="generatingAssetIds.has(asset.id)" class="asset-generating-placeholder" role="status" aria-live="polite">
-                <span><LoaderCircle :size="24" /></span>
-                <strong>{{ assetWaitingForReference(asset.id) ? tr('等待参考图') : tr('正在生成参考图') }}</strong>
-                <small>{{ tr('完成后将在这里自动显示') }}</small>
+        <div class="manual-left-pane">
+          <section class="manual-workspace">
+            <header class="asset-toolbar">
+              <div class="asset-toolbar-heading">
+                <nav :aria-label="tr('项目资产类型')">
+                  <AppButton v-for="tab in tabs" :key="tab.value" type="button" variant="ghost" size="sm" :active="activeTab === tab.value" @click="activeTab = tab.value">
+                    <component :is="tab.icon" :size="17" />{{ tab.label }}
+                  </AppButton>
+                </nav>
+                <AppButton v-if="selectedChapter" type="button" variant="secondary" size="sm" aria-haspopup="dialog" :disabled="loading" @click="showChapterAssetPicker = true">
+                  <FolderPlus :size="15" aria-hidden="true" />{{ tr('从项目加入本章') }}
+                </AppButton>
               </div>
-              <img
-                v-else-if="asset.main_image"
-                :src="asset.main_image_thumbnail || asset.main_image"
-                :alt="asset.canonical_name"
-                loading="lazy"
-                decoding="async"
-                @error="fallbackImage($event, asset.main_image)"
-              />
-              <component v-else :is="activeTabConfig.icon" :size="30" />
-              <AppBadge v-if="generatingAssetIds.has(asset.id)" class="asset-state-badge is-running" tone="accent" size="sm"><LoaderCircle :size="12" />{{ assetWaitingForReference(asset.id) ? tr('等待参考图') : tr('生成中') }}</AppBadge>
-              <AppBadge v-else-if="failedAssetIds.has(asset.id)" class="asset-state-badge" tone="danger" size="sm">{{ tr('生成失败') }}</AppBadge>
-              <div v-if="!generatingAssetIds.has(asset.id)" class="asset-card-info">
-                <strong v-if="asset.main_image">{{ truncateText(asset.canonical_name, 16) }}</strong>
-                <p>{{ truncateText(asset.description || tr('尚未填写{p0}描述', { p0: activeTabConfig.label }), 32) }}</p>
+              <div class="asset-summary">
+                <div v-if="selectedChapter || project.creationMode === 'agent'" class="asset-chapter-controls">
+                  <span class="chapter-context"><BookOpenText :size="13" />{{ selectedChapter ? tr('当前第 {p0} 章', { p0: selectedChapter.number }) : tr('未选择章节') }}</span>
+                  <div v-if="selectedChapter" class="asset-scope-switch" role="group" :aria-label="tr('资产范围')">
+                    <AppButton type="button" variant="ghost" size="xs" :active="assetScope === 'project'" :aria-pressed="assetScope === 'project'" @click="setAssetScope('project')">{{ tr('全部项目') }}</AppButton>
+                    <AppButton type="button" variant="ghost" size="xs" :active="assetScope === 'chapter'" :aria-pressed="assetScope === 'chapter'" @click="setAssetScope('chapter')">{{ tr('当前章节') }}</AppButton>
+                  </div>
+                </div>
+                <TaskSkillPicker v-if="showToolbarExtraction" v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
+                <StageModelSelect v-if="showToolbarExtraction" v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
+                <AppButton
+                  v-if="showToolbarExtraction"
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  :loading="extractionBusy"
+                  :disabled="!selectedChapter || !stageModelId || extractionBusy"
+                  :aria-label="chapterExtracted ? tr('重新提取本章资产') : tr('提取本章资产')"
+                  :title="selectedChapter ? tr(chapterExtracted ? '重新提取第 {p0} 章资产' : '提取第 {p0} 章资产', { p0: selectedChapter.number }) : tr('请先在剧本阶段选择章节')"
+                  @click="extractSelectedChapterAssets"
+                >
+                  <Boxes v-if="!extractionBusy" :size="15" />
+                  {{ extractionBusy ? tr('正在提取本章') : chapterExtracted ? tr('重新提取本章资产') : tr('提取本章资产') }}
+                </AppButton>
+                <i v-if="showToolbarExtraction" />
+                <span>{{ activeTabConfig.label }}{{ tr('总计') }} <strong>{{ visibleAssets.length }}</strong></span>
+                <i />
+                <span><Check :size="13" />{{ tr('已完成') }} {{ completedCount }}</span>
+                <span><i v-if="generatingCount" class="generating-summary-dot" />{{ tr('生成中') }} {{ generatingCount }}</span>
+                <span>{{ tr('失败') }} {{ failedCount }}</span>
+                <AppButton ref="refreshAssetButton" type="button" variant="secondary" size="sm" icon-only :aria-label="tr('刷新')" @click="refreshWorkspaceState"><RefreshCw :size="14" /></AppButton>
+                <AppButton type="button" variant="primary" size="sm" @click="openAssetDialog()"><Plus :size="15" />{{ tr('添加') }}{{ activeTabConfig.label }}</AppButton>
+                <AppButton type="button" variant="soft" size="sm" :loading="batchGenerating" :disabled="batchGenerating" @click="assets.length ? showBatchDialog = true : notice.info(tr('请先添加角色、场景或道具资产'))"><Layers3 v-if="!batchGenerating" :size="15" />{{ batchGenerating ? tr('批量生成中') : tr('批量生成') }}</AppButton>
+              </div>
+            </header>
+
+            <div
+              v-if="project.creationMode === 'agent' && extractionStatusVisible"
+              class="extraction-task-status"
+              :class="extractionStatusClass"
+            >
+              <span aria-hidden="true">
+                <LoaderCircle v-if="extractionBusy" :size="19" />
+                <RefreshCw v-else :size="19" />
+              </span>
+              <div role="status" aria-atomic="true">
+                <strong>{{ tr('第') }} {{ selectedChapter?.number || '-' }} {{ tr('章资产提取 ·') }} {{ extractionStatusText }}</strong>
+                <p>{{ extractionStatusMessage }}</p>
+              </div>
+              <div v-if="extractionStatusClass['is-error'] && !extractionBusy" class="extraction-status-actions">
+                <AppButton type="button" variant="secondary" size="sm" :disabled="!selectedChapter || !stageModelId"
+                  @click="extractSelectedChapterAssets">{{ tr('重新提取本章资产') }}</AppButton>
+                <AppButton type="button" variant="ghost" size="sm" icon-only :aria-label="tr('关闭资产提取提示')"
+                  :title="tr('关闭资产提取提示')" @click="dismissExtractionStatus"><X :size="16" aria-hidden="true" /></AppButton>
               </div>
             </div>
-          </button>
-          <div class="asset-assistant-action">
-            <span :title="asset.canonical_name">{{ asset.canonical_name }}</span>
-            <AppButton variant="soft" size="xs" :aria-label="tr('用助手修改{p0}', { p0: asset.canonical_name })" @click="workspaceShell?.editWithAssistant([{ target: { kind: 'asset', id: asset.id }, label: asset.canonical_name }])"><Bot :size="14" />{{ tr('用助手修改') }}</AppButton>
-          </div>
-          <div class="asset-card-actions" :aria-label="tr('资产操作')">
-            <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('编辑')" :title="tr('编辑')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('编辑{p0}', { p0: asset.canonical_name })" @click="openAssetDialog(asset)"><Pencil :size="14" /></AppButton>
-            <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('本地上传')" :title="tr('本地上传')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('为{p0}本地上传图片', { p0: asset.canonical_name })" @click="openAssetDialog(asset, 'upload')"><Upload :size="14" /></AppButton>
-            <AppButton class="asset-card-action is-danger" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('删除')" :title="tr('删除')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('删除{p0}', { p0: asset.canonical_name })" @click="removeAsset(asset)"><Trash2 :size="14" /></AppButton>
-          </div>
-          <div
-            v-if="mergeHoverTargetId === asset.id"
-            :key="mergeProgressKey"
-            class="asset-merge-overlay"
-            aria-hidden="true"
-          >
-            <span><MergeIcon :size="22" /></span>
-            <strong>{{ mergeArmedTargetId === asset.id ? tr('释放鼠标，立即合并') : tr('停留 2 秒准备合并') }}</strong>
-            <small>{{ mergeArmedTargetId === asset.id ? tr('保留较新资料，并继承双方图片') : tr('继续停留即可进入合并状态') }}</small>
-            <i />
-          </div>
-        </article>
-      </div>
-    </section>
 
-    <Transition name="merge-ready">
-      <aside v-if="mergeArmedTargetId && draggingAsset && mergeTargetAsset" class="asset-merge-ready" role="status" aria-live="assertive">
-        <span><MergeIcon :size="20" /></span>
-        <div>
-          <strong>{{ tr('释放后合并至「') }}{{ mergeTargetAsset.canonical_name }}」</strong>
-          <p>{{ tr('资料采用「') }}{{ mergeDataAsset?.canonical_name }}{{ tr('」的较新版本') }}<span v-if="mergeImageCount">{{ tr('，保留双方') }} {{ mergeImageCount }} {{ tr('张图片') }}</span></p>
+            <div v-if="!loading && visibleAssets.length" class="asset-search-bar">
+              <Search class="asset-search-bar__icon" :size="15" aria-hidden="true" />
+              <input
+                v-model="assetSearchQuery"
+                class="asset-search-bar__input"
+                type="search"
+                :placeholder="tr('搜索资产名称、描述…')"
+                :aria-label="tr('搜索资产名称、描述…')"
+              />
+              <AppButton
+                v-if="assetSearchQuery"
+                type="button"
+                variant="ghost"
+                size="xs"
+                icon-only
+                :aria-label="tr('清除搜索')"
+                :title="tr('清除搜索')"
+                @click="assetSearchQuery = ''"
+              >
+                <X :size="14" />
+              </AppButton>
+            </div>
+
+            <div v-if="loading" class="workspace-state"><RefreshCw class="is-spinning" :size="28" /><span>{{ tr('正在加载项目…') }}</span></div>
+            <div v-else-if="!visibleAssets.length" class="workspace-state empty-state">
+              <span class="empty-icon"><component :is="activeTabConfig.icon" :size="32" /></span>
+              <strong>{{ tr('暂无') }}{{ activeTabConfig.label }}</strong>
+              <p>{{ assetScope === 'chapter' ? tr('可从项目加入已有{p0}。', { p0: activeTabConfig.label }) : project.creationMode === 'agent' && !chapterExtracted ? tr('从本章正文提取角色、场景与道具，再和助手一起完善画面。') : tr('添加第一个{p0}，开始搭建你的短剧世界。', { p0: activeTabConfig.label }) }}</p>
+              <div v-if="project.creationMode === 'agent' && !chapterExtracted" class="stage-actions">
+                <TaskSkillPicker v-model="assetSkillId" task="assets" :disabled="extractionBusy" class="asset-skill-picker" />
+                <StageModelSelect v-model="stageModelId" :project-id="projectId" stage="assets" :label="tr('选择资产提取模型')" :disabled="extractionBusy" />
+                <AppButton type="button" variant="primary" size="sm" :loading="extractionBusy" :disabled="!selectedChapter || !stageModelId || extractionBusy" @click="extractSelectedChapterAssets"><Boxes :size="15" />{{ tr('提取本章资产') }}</AppButton>
+              </div>
+              <AppButton v-else type="button" variant="primary" size="sm" @click="openAssetDialog()"><Plus :size="15" />{{ tr('添加') }}{{ activeTabConfig.label }}</AppButton>
+            </div>
+            <div v-else-if="!filteredVisibleAssets.length" class="workspace-state asset-search-empty" role="status">
+              <strong>{{ tr('未找到匹配的{p0}', { p0: activeTabConfig.label }) }}</strong>
+              <AppButton type="button" variant="secondary" size="sm" @click="assetSearchQuery = ''">{{ tr('清除搜索') }}</AppButton>
+            </div>
+            <div v-else class="asset-grid">
+              <article
+                v-for="asset in filteredVisibleAssets"
+                :key="asset.id"
+                class="asset-card"
+                :class="{
+                  'is-selected': showAssetDialog && editingAsset?.id === asset.id,
+                  'is-drag-source': draggingAssetId === asset.id,
+                  'is-merge-target': mergeHoverTargetId === asset.id,
+                  'is-merge-armed': mergeArmedTargetId === asset.id,
+                  'is-merging': mergingAssetIds.has(asset.id),
+                }"
+                :draggable="!generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"
+                :aria-grabbed="draggingAssetId === asset.id"
+                @dragstart="startAssetDrag($event, asset)"
+                @dragenter.prevent="enterMergeTarget(asset)"
+                @dragover="allowAssetDrop($event, asset)"
+                @dragleave="leaveMergeTarget($event, asset)"
+                @drop="dropAsset($event, asset)"
+                @dragend="finishAssetDrag"
+              >
+                <button class="asset-card-open" type="button" :aria-label="tr('查看并编辑{p0}：{p1}', { p0: activeTabConfig.label, p1: asset.canonical_name })" @click="handleAssetClick(asset)">
+                  <div class="asset-visual" :class="{ 'is-generating': generatingAssetIds.has(asset.id), 'is-empty': !asset.main_image }">
+                    <div v-if="generatingAssetIds.has(asset.id)" class="asset-generating-placeholder" role="status" aria-live="polite">
+                      <span><LoaderCircle :size="24" /></span>
+                      <strong>{{ assetWaitingForReference(asset.id) ? tr('等待参考图') : tr('正在生成参考图') }}</strong>
+                      <small>{{ tr('完成后将在这里自动显示') }}</small>
+                    </div>
+                    <img
+                      v-else-if="asset.main_image"
+                      :src="asset.main_image_thumbnail || asset.main_image"
+                      :alt="asset.canonical_name"
+                      loading="lazy"
+                      decoding="async"
+                      @error="fallbackImage($event, asset.main_image)"
+                    />
+                    <component v-else :is="activeTabConfig.icon" :size="30" />
+                    <AppBadge v-if="generatingAssetIds.has(asset.id)" class="asset-state-badge is-running" tone="accent" size="sm"><LoaderCircle :size="12" />{{ assetWaitingForReference(asset.id) ? tr('等待参考图') : tr('生成中') }}</AppBadge>
+                    <AppBadge v-else-if="failedAssetIds.has(asset.id)" class="asset-state-badge" tone="danger" size="sm">{{ tr('生成失败') }}</AppBadge>
+                    <span
+                      v-if="!generatingAssetIds.has(asset.id) && pendingVariantCount(asset) > 0"
+                      class="asset-pending-variants-badge"
+                    >
+                      {{ pendingVariantCount(asset) }} {{ tr('个衍生待生成') }}
+                    </span>
+                    <div v-if="!generatingAssetIds.has(asset.id)" class="asset-card-info">
+                      <strong v-if="asset.main_image">{{ truncateText(asset.canonical_name, 16) }}</strong>
+                      <p>{{ truncateText(asset.description || tr('尚未填写{p0}描述', { p0: activeTabConfig.label }), 32) }}</p>
+                    </div>
+                  </div>
+                </button>
+                <div class="asset-card-body" @click="handleAssetClick(asset)">
+                  <strong class="asset-card-title" :title="asset.canonical_name">{{ asset.canonical_name }}</strong>
+                  <p class="asset-card-summary">
+                    <span>{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
+                    <i aria-hidden="true" />
+                    <span>{{ asset.description || tr('尚未填写{p0}描述', { p0: activeTabConfig.label }) }}</span>
+                  </p>
+                </div>
+                <div class="asset-assistant-action">
+                  <button
+                    v-if="activeTab === 'character'"
+                    type="button"
+                    class="asset-voice-chip"
+                    :class="{ 'has-voice': Boolean(assetVoiceName(asset)) }"
+                    @click="openAssetDialog(asset)"
+                  >
+                    <Volume2 :size="13" aria-hidden="true" />
+                    <span>{{ assetVoiceName(asset) || tr('未配置音色') }}</span>
+                  </button>
+                  <span v-else class="asset-type-meta">{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
+                  <AppButton variant="soft" size="xs" :aria-label="tr('用助手修改{p0}', { p0: asset.canonical_name })" @click="workspaceShell?.editWithAssistant([{ target: { kind: 'asset', id: asset.id }, label: asset.canonical_name }])"><Bot :size="14" />{{ tr('用助手修改') }}</AppButton>
+                </div>
+                <div class="asset-card-actions" :aria-label="tr('资产操作')">
+                  <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('编辑')" :title="tr('编辑')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('编辑{p0}', { p0: asset.canonical_name })" @click="openAssetDialog(asset)"><Pencil :size="14" /></AppButton>
+                  <AppButton class="asset-card-action" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('本地上传')" :title="tr('本地上传')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('为{p0}本地上传图片', { p0: asset.canonical_name })" @click="openAssetDialog(asset, 'upload')"><Upload :size="14" /></AppButton>
+                  <AppButton class="asset-card-action is-danger" type="button" variant="ghost" size="xs" icon-only :data-tooltip="tr('删除')" :title="tr('删除')" :disabled="mergingAssetIds.has(asset.id)" :aria-label="tr('删除{p0}', { p0: asset.canonical_name })" @click="removeAsset(asset)"><Trash2 :size="14" /></AppButton>
+                </div>
+                <div
+                  v-if="mergeHoverTargetId === asset.id"
+                  :key="mergeProgressKey"
+                  class="asset-merge-overlay"
+                  aria-hidden="true"
+                >
+                  <span><MergeIcon :size="22" /></span>
+                  <strong>{{ mergeArmedTargetId === asset.id ? tr('释放鼠标，立即合并') : tr('停留 2 秒准备合并') }}</strong>
+                  <small>{{ mergeArmedTargetId === asset.id ? tr('保留较新资料，并继承双方图片') : tr('继续停留即可进入合并状态') }}</small>
+                  <i />
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <div class="manual-stage-footer">
+            <span>{{ tr('确认人物与场景设定后，继续制作本章分镜') }}</span>
+            <AppButton class="manual-next-step" type="button" variant="dark" size="lg" @click="goToStoryboard">
+              <Clapperboard :size="17" />{{ tr('前往分镜制作') }}
+            </AppButton>
+          </div>
         </div>
-      </aside>
-    </Transition>
 
-    <div class="manual-stage-footer">
-      <span>{{ tr('确认人物与场景设定后，继续制作本章分镜') }}</span>
-      <AppButton class="manual-next-step" type="button" variant="dark" size="lg" @click="goToStoryboard">
-        <Clapperboard :size="17" />{{ tr('前往分镜制作') }} </AppButton>
-    </div>
+        <div
+          class="manual-split-resizer"
+          :class="{ 'is-collapsed': !showAssetDialog }"
+          role="separator"
+          aria-orientation="vertical"
+          :tabindex="showAssetDialog ? 0 : -1"
+          :aria-hidden="!showAssetDialog || undefined"
+          :aria-label="tr('拖动调整左右面板宽度')"
+          :title="tr('双击恢复默认分栏比例')"
+          :aria-valuemin="MIN_SPLIT_PERCENT"
+          :aria-valuemax="MAX_SPLIT_PERCENT"
+          :aria-valuenow="Math.round(splitPercent)"
+          @pointerdown="showAssetDialog && startSplitResize($event)"
+          @keydown="showAssetDialog && onSplitKeydown($event)"
+          @dblclick="showAssetDialog && resetSplitPercent()"
+        >
+          <span class="manual-split-resizer__grip" aria-hidden="true" />
+        </div>
 
-    <ChapterAssetReuseDialog
-      v-if="showChapterAssetPicker && selectedChapter"
-      :chapter="selectedChapter"
-      :chapters="chapters"
-      :asset-type="activeTabConfig.type"
-      :type-label="activeTabConfig.label"
-      @close="showChapterAssetPicker = false"
-      @added="addReusedAsset"
-    />
+        <aside class="manual-right-pane" :aria-hidden="!showAssetDialog || undefined">
+          <div class="manual-right-pane__inner">
+            <AssetCreateDialog
+              presentation="panel"
+              :preview-assets="assets"
+              :open="showAssetDialog"
+              :kind="activeTab"
+              :novel-id="projectId"
+              :asset="editingAsset"
+              :initial-variant-id="editingVariantId"
+              :chapter-id="selectedChapter?.id"
+              :chapter-number="selectedChapter?.number"
+              :episode-numbers="chapters.map(item => item.number)"
+              :initial-mode="assetDrawerMode"
+              :mode-trigger="assetModeTrigger"
+              :external-generating="Boolean(editingAsset && generatingAssetIds.has(editingAsset.id))"
+              :can-prev-asset="canPrevAsset"
+              :can-next-asset="canNextAsset"
+              @close="closeAssetDialog"
+              @created="addCreatedAsset"
+              @saved="saveEditedAsset"
+              @generation-started="trackAssetGeneration"
+              @prev-asset="selectAdjacentAsset(-1)"
+              @next-asset="selectAdjacentAsset(1)"
+            />
+          </div>
+        </aside>
+      </div>
 
-    <AssetCreateDialog
-      :preview-assets="assets"
-      :open="showAssetDialog"
-      :kind="activeTab"
-      :novel-id="projectId"
-      :asset="editingAsset"
-      :initial-variant-id="editingVariantId"
-      :chapter-id="selectedChapter?.id"
-      :chapter-number="selectedChapter?.number"
-      :episode-numbers="chapters.map(item => item.number)"
-      :initial-mode="assetDrawerMode"
-      @close="closeAssetDialog"
-      @created="addCreatedAsset"
-      @saved="saveEditedAsset"
-      @generation-started="trackAssetGeneration"
-    />
+      <Transition name="merge-ready">
+        <aside v-if="mergeArmedTargetId && draggingAsset && mergeTargetAsset" class="asset-merge-ready" role="status" aria-live="assertive">
+          <span><MergeIcon :size="20" /></span>
+          <div>
+            <strong>{{ tr('释放后合并至「') }}{{ mergeTargetAsset.canonical_name }}」</strong>
+            <p>{{ tr('资料采用「') }}{{ mergeDataAsset?.canonical_name }}{{ tr('」的较新版本') }}<span v-if="mergeImageCount">{{ tr('，保留双方') }} {{ mergeImageCount }} {{ tr('张图片') }}</span></p>
+          </div>
+        </aside>
+      </Transition>
 
-    <AssetBatchGenerateDialog
-      :open="showBatchDialog"
-      :assets="assets"
-      :generating-ids="generatingAssetIds"
-      :failed-ids="failedAssetIds"
-      :submitting="batchGenerating"
-      :generating-targets="generatingTargets"
-      :failed-targets="failedTargets"
-      :waiting-targets="waitingTargets"
-      @close="showBatchDialog = false"
-      @generate="batchGenerateAssets"
-    />
+      <ChapterAssetReuseDialog
+        v-if="showChapterAssetPicker && selectedChapter"
+        :chapter="selectedChapter"
+        :chapters="chapters"
+        :asset-type="activeTabConfig.type"
+        :type-label="activeTabConfig.label"
+        @close="showChapterAssetPicker = false"
+        @added="addReusedAsset"
+      />
+
+      <AssetBatchGenerateDialog
+        :open="showBatchDialog"
+        :assets="assets"
+        :generating-ids="generatingAssetIds"
+        :failed-ids="failedAssetIds"
+        :submitting="batchGenerating"
+        :generating-targets="generatingTargets"
+        :failed-targets="failedTargets"
+        :waiting-targets="waitingTargets"
+        @close="showBatchDialog = false"
+        @generate="batchGenerateAssets"
+      />
     </ShortDramaWorkspaceShell>
   </main>
 </template>
 
 <style scoped>
 .stage-actions { display: flex; align-items: flex-start; justify-content: center; flex-wrap: wrap; gap: 8px; max-inline-size: 100%; }
-.manual-page { min-height: 100%; color: #303442; background: #f8f9fc; }
+.manual-page { min-height: 100%; color: var(--app-text); background: var(--app-canvas); }
 .project-name-line { display: flex; align-items: center; gap: 5px; min-height: 25px; }
 .project-name-line strong { max-width: 360px; overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-.project-name-line button { display: grid; place-items: center; color: #8a91a1; background: transparent; }
-.project-name-line input { width: min(320px,45vw); height: 30px; padding: 0 9px; border: 1px solid #6b6df6; border-radius: 7px; outline: none; font: inherit; }
-.manual-workspace { padding: 24px 32px 32px; min-height: calc(100dvh - var(--short-drama-header-height,72px) - 80px); }
+.project-name-line button { display: grid; place-items: center; color: var(--app-text-muted); background: transparent; }
+.project-name-line input { width: min(320px,45vw); height: 30px; padding: 0 9px; color: var(--app-text); border: 1px solid var(--app-accent); border-radius: 7px; background: var(--app-surface); outline: none; font: inherit; }
+
+.manual-split-shell {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: calc(100dvh - var(--short-drama-header-height, 72px));
+  min-height: 0;
+  overflow: hidden;
+  background: var(--app-canvas);
+  container: manual-split-shell / inline-size;
+}
+.manual-split-shell.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+.manual-left-pane {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 260px;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  container: manual-left-pane / inline-size;
+}
+.manual-right-pane {
+  flex: 0 0 0px;
+  width: 0px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--app-surface);
+  transition:
+    flex-basis .32s cubic-bezier(.22, 1, .36, 1),
+    width .32s cubic-bezier(.22, 1, .36, 1),
+    opacity .24s ease;
+  will-change: flex-basis, width, opacity;
+}
+.manual-split-shell.is-split-open .manual-right-pane {
+  flex-basis: calc(var(--manual-right-pane-width, 40%) - 10px);
+  width: calc(var(--manual-right-pane-width, 40%) - 10px);
+  opacity: 1;
+  pointer-events: auto;
+}
+.manual-right-pane__inner {
+  width: max(300px, calc(var(--manual-right-pane-percent, 40) * 1cqi - 10px));
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  transform: translateX(24px);
+  transition: transform .32s cubic-bezier(.22, 1, .36, 1);
+  container: manual-right-pane / inline-size;
+}
+.manual-split-shell.is-split-open .manual-right-pane__inner {
+  transform: translateX(0);
+}
+.manual-split-resizer {
+  position: relative;
+  display: grid;
+  flex: 0 0 10px;
+  place-items: center;
+  width: 10px;
+  height: 100%;
+  overflow: hidden;
+  outline: none;
+  background: var(--app-canvas);
+  cursor: col-resize;
+  touch-action: none;
+  transition:
+    flex-basis .32s cubic-bezier(.22, 1, .36, 1),
+    width .32s cubic-bezier(.22, 1, .36, 1),
+    opacity .2s ease;
+}
+.manual-split-resizer.is-collapsed {
+  flex-basis: 0px;
+  width: 0px;
+  opacity: 0;
+  pointer-events: none;
+}
+.manual-split-shell.is-resizing .manual-right-pane,
+.manual-split-shell.is-resizing .manual-right-pane__inner,
+.manual-split-shell.is-resizing .manual-split-resizer {
+  transition: none !important;
+}
+.manual-split-resizer::before {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: var(--app-border);
+  content: '';
+  transform: translateX(-50%);
+  transition: background-color .16s ease, width .16s ease;
+}
+.manual-split-resizer__grip {
+  position: relative;
+  z-index: 1;
+  width: 4px;
+  height: 40px;
+  border-radius: 999px;
+  background: var(--app-border-strong);
+  transition: background-color .16s ease, height .16s ease, box-shadow .16s ease;
+}
+.manual-split-resizer:hover::before,
+.manual-split-resizer:focus-visible::before,
+.manual-split-shell.is-resizing .manual-split-resizer::before {
+  width: 2px;
+  background: var(--app-accent);
+}
+.manual-split-resizer:hover .manual-split-resizer__grip,
+.manual-split-resizer:focus-visible .manual-split-resizer__grip,
+.manual-split-shell.is-resizing .manual-split-resizer__grip {
+  height: 56px;
+  background: var(--app-accent);
+  box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+
+.manual-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 28px;
+}
 .asset-skill-picker { width: auto; max-inline-size: 100%; text-align: start; }
-.asset-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 24px; min-height: 50px; }
-.asset-toolbar-heading { display: flex; flex: 1 0 auto; max-inline-size: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; }
-.asset-toolbar nav { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
-.asset-toolbar nav button { position: relative; display: flex; align-items: center; gap: 7px; height: 42px; color: #6f7686; background: transparent; font-size: 15px; font-weight: 700; }
-.asset-toolbar nav button::after { position: absolute; right: 0; bottom: 0; left: 0; height: 2px; border-radius: 2px; background: #6668f6; content: ''; opacity: 0; transform: scaleX(.6); transition: .18s ease; }
-.asset-toolbar nav button.is-active { color: #5d5ff5; }
+.asset-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; min-height: 46px; }
+.asset-toolbar-heading { display: flex; flex: 1 0 auto; max-inline-size: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.asset-toolbar nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.asset-toolbar nav button { position: relative; display: flex; align-items: center; gap: 6px; height: 38px; color: var(--app-text-secondary); background: transparent; font-size: 15px; font-weight: 700; }
+.asset-toolbar nav button::after { position: absolute; right: 6px; bottom: 0; left: 6px; height: 2px; border-radius: 2px; background: var(--app-accent); content: ''; opacity: 0; transform: scaleX(.6); transition: .18s ease; }
+.asset-toolbar nav button.is-active { color: var(--app-accent); }
 .asset-toolbar nav button.is-active::after { opacity: 1; transform: scaleX(1); }
-.asset-summary { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 10px; color: #858c9b; font-size: 12px; }
+.asset-summary { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--app-text-muted); font-size: 12px; }
 .asset-summary span { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .asset-chapter-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .asset-summary .chapter-context { color: var(--app-accent); font-weight: 700; }
-.asset-scope-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid #e1e3ec; border-radius: 10px; background: #f4f5f9; }
-.asset-scope-switch button { min-height: 27px; padding: 0 9px; color: #7d8493; border-radius: 7px; }
-.asset-scope-switch button.is-active { color: #5658ec; background: #fff; box-shadow: 0 2px 7px rgb(45 49 72 / 8%); }
-.asset-summary > i { width: 1px; height: 13px; background: #dfe1e8; }
-.asset-summary strong { color: #303442; }
-.generating-summary-dot { width: 6px; height: 6px; border-radius: 999px; background: #686af5; box-shadow: 0 0 0 0 rgb(104 106 245 / 32%); animation: generation-pulse 1.6s ease-out infinite; }
-.extraction-task-status { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 14px; padding: 13px 15px; border: 1px solid #dfe2eb; border-radius: 12px; color: #626979; background: #fff; }
-.extraction-task-status > span { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 10px; color: #6668f6; background: #eff0ff; }
+.asset-scope-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface-muted); }
+.asset-scope-switch button { min-height: 27px; padding: 0 9px; color: var(--app-text-secondary); border-radius: 7px; }
+.asset-scope-switch button.is-active { color: var(--app-accent); background: var(--app-surface); box-shadow: 0 2px 7px rgb(45 49 72 / 8%); }
+.asset-summary > i { width: 1px; height: 13px; background: var(--app-border); }
+.asset-summary strong { color: var(--app-text); }
+.generating-summary-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--app-accent); box-shadow: 0 0 0 0 rgb(104 106 245 / 32%); animation: generation-pulse 1.6s ease-out infinite; }
+
+.asset-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  margin-top: 14px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--app-surface);
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.asset-search-bar:focus-within {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 3px var(--app-accent-soft);
+}
+.asset-search-bar__icon {
+  flex-shrink: 0;
+  color: var(--app-text-muted);
+}
+.asset-search-bar__input {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: var(--app-text);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+}
+.asset-search-bar__input::placeholder {
+  color: var(--app-text-muted);
+}
+.asset-search-bar__input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.extraction-task-status { display: grid; grid-template-columns: 38px minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 14px; padding: 13px 15px; border: 1px solid var(--app-border); border-radius: 12px; color: var(--app-text-secondary); background: var(--app-surface); }
+.extraction-task-status > span { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 10px; color: var(--app-accent); background: var(--app-accent-soft); }
 .extraction-task-status > [role="status"] { display: grid; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .extraction-status-actions { display: flex; align-items: center; gap: 6px; }
 @media (max-width: 600px) {
@@ -1040,50 +1481,118 @@ onBeforeUnmount(() => {
 }
 .extraction-task-status strong { color: var(--app-text); font-size: 12px; }
 .extraction-task-status p { margin: 0; font-size: 11px; line-height: 1.5; }
-.extraction-task-status small { overflow: hidden; color: #969dac; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.extraction-task-status.is-running { border-color: #cfd0fb; background: #f7f7ff; }
+.extraction-task-status small { overflow: hidden; color: var(--app-text-muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.extraction-task-status.is-running { border-color: color-mix(in srgb, var(--app-accent) 32%, var(--app-border)); background: color-mix(in srgb, var(--app-accent-soft) 40%, var(--app-surface)); }
 .extraction-task-status.is-running > span svg { animation: spin .8s linear infinite; }
 .extraction-task-status.is-error { border-color: #f1cfd3; background: #fff7f8; }
 .extraction-task-status.is-error > span { color: #bd5f6b; background: #fdebed; }
-.icon-button,.text-action { display: inline-flex; align-items: center; gap: 6px; color: #424857; background: transparent; }
-.icon-button { padding: 6px; border-radius: 7px; }
-.icon-button:hover,.text-action:hover { color: #5d5ff5; background: #f1f1ff; }
-.text-action { padding: 7px 9px; border-radius: 8px; font-size: 12px; }
-.workspace-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: calc(100vh - 240px); color: #9aa1b1; }
-.workspace-state span:not(.empty-icon) { margin-top: 12px; font-size: 13px; }
-.empty-state .empty-icon { display: grid; place-items: center; width: 64px; height: 64px; color: #b7bcc8; border: 1px solid #e4e6ed; border-radius: 20px; background: #fff; box-shadow: 0 10px 26px rgba(49,54,76,.06); }
-.empty-state strong { margin-top: 14px; color: #686f7f; font-size: 14px; }
-.empty-state p { margin: 6px 0 18px; font-size: 12px; }
-.empty-state > button { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px; color: #fff; border-radius: 9px; background: #5e60f5; font-size: 12px; box-shadow: 0 8px 18px rgba(94,96,245,.2); }
-.asset-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(240px,1fr)); gap: 16px; padding-top: 24px; }
-.asset-card { position: relative; overflow: hidden; border: 1px solid var(--app-border); border-radius: 16px; outline: 0; background: var(--app-surface-muted); cursor: grab; transition: transform .22s cubic-bezier(.2,.72,.2,1),box-shadow .22s ease,border-color .22s ease,opacity .18s ease; }
+
+.workspace-state { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(420px, 55dvh); gap: 10px; color: var(--app-text-muted); text-align: center; }
+.workspace-state span:not(.empty-icon) { margin-top: 4px; font-size: 13px; }
+.empty-state .empty-icon { display: grid; place-items: center; width: 64px; height: 64px; color: var(--app-text-muted); border: 1px solid var(--app-border); border-radius: 20px; background: var(--app-surface); box-shadow: 0 10px 26px rgba(49,54,76,.06); }
+.empty-state strong, .asset-search-empty strong { margin-top: 6px; color: var(--app-text-secondary); font-size: 14px; }
+.empty-state p { margin: 0 0 8px; font-size: 12px; }
+
+.asset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 14px; padding-top: 16px; }
+.asset-card { position: relative; display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--app-border); border-radius: 14px; outline: 0; background: var(--app-surface); cursor: grab; transition: transform .2s cubic-bezier(.2,.72,.2,1), box-shadow .2s ease, border-color .2s ease, opacity .18s ease; }
 .asset-card:active { cursor: grabbing; }
-.asset-card:hover,.asset-card:focus-within { border-color: var(--app-border-strong); box-shadow: var(--app-shadow); transform: translateY(-3px); }
+.asset-card:hover,.asset-card:focus-within { border-color: var(--app-border-strong); box-shadow: var(--app-shadow); transform: translateY(-2px); }
+.asset-card.is-selected {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 24%, transparent), var(--app-shadow);
+}
 .asset-card.is-drag-source { opacity: .38; transform: scale(.985); }
 .asset-card.is-merge-target { border-color: var(--app-accent); box-shadow: 0 0 0 3px var(--app-accent-soft),var(--app-shadow); transform: translateY(-2px); }
 .asset-card.is-merging { pointer-events: none; opacity: .62; }
 .asset-card-open { display: block; width: 100%; padding: 0; border: 0; outline: 0; color: inherit; background: transparent; text-align: left; cursor: pointer; }
 .asset-card-open:focus-visible { box-shadow: inset 0 0 0 3px color-mix(in srgb,var(--app-accent) 38%,transparent); }
-.asset-visual { position: relative; display: grid; width: 100%; aspect-ratio: 4/3; place-items: center; overflow: hidden; color: var(--app-text-secondary); background: var(--app-surface-muted); }
+.asset-visual { position: relative; display: grid; width: 100%; aspect-ratio: 16 / 9; place-items: center; overflow: hidden; color: var(--app-text-secondary); background: var(--app-surface-muted); }
+.asset-visual.is-empty > svg { transform: translateY(-12px); }
 .asset-visual.is-generating { color: var(--app-accent); background: color-mix(in srgb,var(--app-accent-soft) 55%,var(--app-surface-muted)); }
 .asset-visual.is-generating::before { position: absolute; inset: 0; background: linear-gradient(105deg,transparent 28%,color-mix(in srgb,var(--app-surface-raised) 74%,transparent) 48%,transparent 68%); content: ''; transform: translateX(-100%); animation: generation-shimmer 1.8s ease-in-out infinite; }
 .asset-visual img { width: 100%; height: 100%; object-fit: cover; }
 .asset-visual::after { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg,transparent 48%,rgb(24 27 34 / 18%) 64%,rgb(20 22 28 / 94%) 100%); content: ''; opacity: 0; transition: opacity .24s ease; }
 .asset-visual.is-empty::after { background: linear-gradient(180deg,transparent 42%,color-mix(in srgb,var(--app-surface) 76%,transparent) 66%,var(--app-surface) 100%); opacity: 1; }
-.asset-generating-placeholder { position: relative; z-index: 1; display: grid; place-items: center; gap: 7px; text-align: center; }
-.asset-generating-placeholder > span { display: grid; width: 46px; height: 46px; place-items: center; border: 1px solid var(--app-border); border-radius: 15px; background: var(--app-surface-raised); box-shadow: var(--app-shadow); }
+.asset-generating-placeholder { position: relative; z-index: 1; display: grid; place-items: center; gap: 6px; text-align: center; }
+.asset-generating-placeholder > span { display: grid; width: 42px; height: 42px; place-items: center; border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-surface-raised); box-shadow: var(--app-shadow); }
 .asset-generating-placeholder svg { animation: spin 1s linear infinite; }
 .asset-generating-placeholder strong { color: var(--app-accent); font-size: 12px; }
 .asset-generating-placeholder small { color: var(--app-text-secondary); font-size: 10px; }
-.asset-state-badge { position: absolute; top: 10px; left: 10px; z-index: 2; box-shadow: 0 5px 14px rgba(43,46,80,.08); }
+.asset-state-badge { position: absolute; top: 8px; left: 8px; z-index: 2; box-shadow: 0 5px 14px rgba(43,46,80,.08); }
 .asset-state-badge.is-running svg { animation: spin .8s linear infinite; }
-.asset-card-info { position: absolute; right: 0; bottom: 0; left: 0; z-index: 2; display: grid; gap: 5px; padding: 36px 14px 13px; color: #f7f8fb; opacity: 0; transform: translateY(12px); transition: opacity .22s ease,transform .26s cubic-bezier(.2,.72,.2,1); text-shadow: 0 1px 2px rgb(0 0 0 / 48%); }
-.asset-card-info strong { overflow: hidden; color: #f7f8fb; font-size: 13px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
-.asset-card-info p { min-height: 30px; margin: 0; color: #e1e4eb; font-size: 10px; font-weight: 500; line-height: 1.5; }
+.asset-pending-variants-badge {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 20px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(20 22 28 / 78%);
+  backdrop-filter: blur(6px);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  transition: opacity .18s ease;
+}
+.asset-pending-variants-badge::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f5a524;
+  content: '';
+}
+.asset-card:hover .asset-pending-variants-badge,
+.asset-card:focus-within .asset-pending-variants-badge {
+  opacity: 0;
+}
+.asset-card-info { position: absolute; right: 0; bottom: 0; left: 0; z-index: 2; display: grid; gap: 4px; padding: 24px 12px 10px; color: #f7f8fb; opacity: 0; transform: translateY(10px); transition: opacity .22s ease,transform .26s cubic-bezier(.2,.72,.2,1); text-shadow: 0 1px 2px rgb(0 0 0 / 48%); }
+.asset-card-info strong { overflow: hidden; color: #f7f8fb; font-size: 12px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
+.asset-card-info p { margin: 0; color: #e1e4eb; font-size: 10px; font-weight: 500; line-height: 1.45; }
 .asset-visual.is-empty .asset-card-info { color: var(--app-text); opacity: 1; text-shadow: none; transform: translateY(0); }
 .asset-visual.is-empty .asset-card-info :is(strong,p) { color: var(--app-text); }
 .asset-visual.is-empty .asset-card-info p { color: var(--app-text-secondary); }
-.asset-card-actions { position: absolute; top: 10px; right: 10px; z-index: 4; display: flex; flex-direction: row-reverse; gap: 5px; opacity: 0; pointer-events: none; transform: translateX(12px); transition: opacity .18s ease,transform .24s cubic-bezier(.2,.72,.2,1); }
+
+.asset-card-body {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px 6px;
+  cursor: pointer;
+}
+.asset-card-title {
+  overflow: hidden;
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-card-summary {
+  display: -webkit-box;
+  margin: 0;
+  min-height: 34px;
+  overflow: hidden;
+  color: var(--app-text-muted);
+  font-size: 11px;
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.asset-card-summary > i {
+  display: inline-block;
+  width: 1px;
+  height: 10px;
+  margin: 0 6px;
+  vertical-align: -1px;
+  background: var(--app-border-strong);
+}
+
+.asset-card-actions { position: absolute; top: 8px; right: 8px; z-index: 4; display: flex; flex-direction: row-reverse; gap: 5px; opacity: 0; pointer-events: none; transform: translateX(12px); transition: opacity .18s ease,transform .24s cubic-bezier(.2,.72,.2,1); }
 .asset-card .asset-card-actions :deep(.asset-card-action.app-button--ghost) { position: relative; width: 30px; height: 30px; color: var(--app-text); border: 1px solid var(--app-border-strong); border-radius: 9px; background: var(--app-surface-raised); box-shadow: 0 6px 16px rgb(36 39 54 / 18%); backdrop-filter: blur(9px); transform: translateX(7px); transition: color .16s ease,background .16s ease,transform .22s cubic-bezier(.2,.72,.2,1); }
 .asset-card .asset-card-actions :deep(.asset-card-action.app-button--ghost:hover),.asset-card .asset-card-actions :deep(.asset-card-action.app-button--ghost:focus-visible) { color: var(--app-accent); background: var(--app-surface); }
 .asset-card .asset-card-actions :deep(.asset-card-action.is-danger:hover),.asset-card .asset-card-actions :deep(.asset-card-action.is-danger:focus-visible) { color: #d65d6d; }
@@ -1092,8 +1601,8 @@ onBeforeUnmount(() => {
 .asset-card-action:nth-child(2) { transition-delay: .025s; }
 .asset-card-action:nth-child(3) { transition-delay: .05s; }
 .asset-card-action:nth-child(4) { transition-delay: .075s; }
-.asset-card:hover .asset-visual::after,.asset-card:focus-within .asset-visual::after,.asset-card:hover .asset-card-info,.asset-card:focus-within .asset-card-info { opacity: 1; }
-.asset-card:hover .asset-card-info,.asset-card:focus-within .asset-card-info,.asset-card:hover .asset-card-actions,.asset-card:focus-within .asset-card-actions { transform: translate(0); }
+.asset-card:hover .asset-visual::after,.asset-card:has(:focus-visible) .asset-visual::after,.asset-card:hover .asset-card-info,.asset-card:has(:focus-visible) .asset-card-info { opacity: 1; }
+.asset-card:hover .asset-card-info,.asset-card:has(:focus-visible) .asset-card-info,.asset-card:hover .asset-card-actions,.asset-card:focus-within .asset-card-actions { transform: translate(0); }
 .asset-card:hover .asset-card-actions,.asset-card:focus-within .asset-card-actions { opacity: 1; pointer-events: auto; }
 .asset-card:hover .asset-card-action,.asset-card:focus-within .asset-card-action { transform: translateX(0); }
 .asset-merge-overlay { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 7px; padding: 18px; color: var(--app-text); background: var(--app-surface-raised); text-align: center; }
@@ -1109,33 +1618,135 @@ onBeforeUnmount(() => {
 .asset-merge-ready p { margin: 3px 0 0; color: var(--app-text-muted); font-size: 10px; line-height: 1.45; }
 .merge-ready-enter-active,.merge-ready-leave-active { transition: opacity .16s ease,transform .16s ease; }
 .merge-ready-enter-from,.merge-ready-leave-to { opacity: 0; transform: translateY(-7px); }
-.manual-stage-footer { position: sticky; bottom: 0; z-index: 18; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; padding: 14px 28px; border-top: 1px solid var(--app-border); background: var(--app-surface-raised); }
+.manual-stage-footer { flex-shrink: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 12px; padding: 12px 24px; border-top: 1px solid var(--app-border); background: var(--app-surface-raised); }
 .manual-stage-footer > span { margin-right: auto; color: var(--app-text-secondary); font-size: 12px; }
 .manual-next-step { display: flex; align-items: center; gap: 8px; border-radius: 12px; }
-.asset-assistant-action { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px; background: var(--app-surface); cursor: default; }
-.asset-assistant-action > span { min-width: 0; overflow: hidden; color: var(--app-text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.asset-assistant-action { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px 11px; background: var(--app-surface); cursor: default; }
+.asset-voice-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 58%;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  color: var(--app-text-secondary);
+  background: var(--app-surface-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color .16s ease, color .16s ease, background-color .16s ease;
+}
+.asset-voice-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-voice-chip.has-voice {
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent) 28%, var(--app-border));
+  background: var(--app-accent-soft);
+}
+.asset-voice-chip:hover,
+.asset-voice-chip:focus-visible {
+  border-color: var(--app-accent);
+  color: var(--app-accent);
+}
+.asset-type-meta {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--app-text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .asset-assistant-action > button { flex-shrink: 0; }
-@container creation-workspace (max-width: 1100px) { .manual-workspace { padding: 20px; }.asset-toolbar { gap: 12px; }.asset-summary { width: 100%; }.asset-grid { grid-template-columns: repeat(auto-fill,minmax(min(220px,100%),1fr)); } }
-@container creation-workspace (max-width: 520px) { .manual-workspace { padding: 14px; }.asset-summary > i { display: none; }.manual-stage-footer { padding: 12px 14px; }.manual-stage-footer > span { display: none; }.asset-toolbar nav { gap: 10px; } }
+
+@container manual-left-pane (max-width: 560px) {
+  .manual-workspace { padding: 14px 16px 20px; }
+  .asset-toolbar { gap: 10px; }
+  .asset-summary { width: 100%; }
+  .manual-stage-footer { padding: 10px 16px; }
+  .manual-stage-footer > span { display: none; }
+}
+@container creation-workspace (max-width: 760px) {
+  .manual-split-shell {
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-left-pane {
+    min-width: 0;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-right-pane,
+  .manual-split-shell.is-split-open .manual-right-pane {
+    flex-basis: auto;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-split-shell:not(.is-split-open) .manual-right-pane {
+    height: 0;
+    overflow: hidden;
+  }
+  .manual-right-pane__inner {
+    width: 100%;
+    height: auto;
+    transform: none;
+  }
+  .manual-split-shell.is-split-open .manual-right-pane {
+    border-top: 1px solid var(--app-border);
+  }
+  .manual-split-resizer {
+    display: none;
+  }
+}
 
 .is-spinning { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes generation-shimmer { 55%,100% { transform: translateX(100%); } }
 @keyframes generation-pulse { 70%,100% { box-shadow: 0 0 0 7px rgb(104 106 245 / 0%); } }
 @keyframes merge-hold-progress { from { transform: scaleX(0); } to { transform: scaleX(1); } }
-.manual-dialog-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: rgba(28,31,43,.32); backdrop-filter: blur(4px); }
-.manual-dialog { width: min(460px,100%); padding: 22px; border: 1px solid #e1e3eb; border-radius: 18px; background: #fff; box-shadow: 0 24px 70px rgba(28,31,43,.22); }
-.manual-dialog header { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 20px; }
-.manual-dialog header span { color: #6a6cf4; font-size: 9px; font-weight: 800; letter-spacing: .16em; }
-.manual-dialog h2 { margin: 3px 0 0; font-size: 21px; }
-.manual-dialog header button { display: grid; place-items: center; width: 34px; height: 34px; }
-.manual-dialog label { display: grid; gap: 7px; margin-top: 14px; color: #555c6b; font-size: 12px; font-weight: 700; }
-.manual-dialog input,.manual-dialog textarea { width: 100%; padding: 10px 11px; color: #303442; border: 1px solid #dfe2eb; border-radius: 9px; background: #fff; outline: none; font: inherit; font-weight: 400; resize: vertical; }
-.manual-dialog input:focus,.manual-dialog textarea:focus { border-color: #7779f8; box-shadow: 0 0 0 3px rgba(94,96,245,.1); }
-.manual-dialog footer { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
-.manual-dialog footer button { display: inline-flex; align-items: center; gap: 6px; }
+
 @media (max-width: 900px) {
-  .manual-workspace { padding: 16px 16px 100px; }
+  .manual-split-shell {
+    flex-direction: column;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-left-pane {
+    min-width: 0;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-right-pane,
+  .manual-split-shell.is-split-open .manual-right-pane {
+    flex-basis: auto;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+  .manual-split-shell:not(.is-split-open) .manual-right-pane {
+    height: 0;
+    overflow: hidden;
+  }
+  .manual-right-pane__inner {
+    width: 100%;
+    height: auto;
+    transform: none;
+  }
+  .manual-split-shell.is-split-open .manual-right-pane {
+    border-top: 1px solid var(--app-border);
+  }
+  .manual-split-resizer {
+    display: none;
+  }
+  .manual-workspace { padding: 16px 16px 28px; }
   .asset-toolbar { align-items: flex-start; flex-direction: column; gap: 8px; }
   .asset-toolbar-heading { align-self: stretch; }
   .asset-summary { width: 100%; overflow-x: auto; padding-bottom: 4px; }
@@ -1146,6 +1757,6 @@ onBeforeUnmount(() => {
   .asset-visual.is-generating::before,.asset-generating-placeholder svg,.generating-summary-dot { animation: none; }
   .asset-visual.is-generating::before { opacity: .3; transform: none; }
   .asset-merge-overlay > i { animation-timing-function: steps(4,end); }
-  .asset-card,.asset-card-info,.asset-card-actions,.asset-card-action,.asset-card-action::after,.asset-visual::after { transition-duration: .01ms; }
+  .asset-card,.asset-card-info,.asset-card-actions,.asset-card-action,.asset-card-action::after,.asset-visual::after,.manual-right-pane,.manual-right-pane__inner,.manual-split-resizer { transition-duration: .01ms; }
 }
 </style>

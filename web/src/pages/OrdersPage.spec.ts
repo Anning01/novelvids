@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { Pinia } from 'pinia'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import AppDateRangeFilter from '@/components/AppDateRangeFilter.vue'
 import OrdersPage from './OrdersPage.vue'
 import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
@@ -116,7 +117,7 @@ describe('OrdersPage', () => {
     expect(wrapper.text()).not.toContain('充值用户')
   })
 
-  it('filters by status tab and triggers reload', async () => {
+  it('filters by status dropdown and date range and triggers reload', async () => {
     const listSpy = vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
       data: {
         items: [mockOrders[0]],
@@ -127,9 +128,9 @@ describe('OrdersPage', () => {
     const wrapper = mountPage()
     await flushPromises()
 
-    const pendingTab = wrapper.findAll('.orders-tab-btn').find(btn => btn.text() === '待支付')
-    expect(pendingTab).toBeDefined()
-    await pendingTab?.trigger('click')
+    await wrapper.get('button[aria-label="订单状态筛选"]').trigger('click')
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="订单状态筛选"] [role="option"]')]
+    options.find(option => option.textContent?.trim() === '待支付')!.click()
     await flushPromises()
 
     expect(listSpy).toHaveBeenLastCalledWith({
@@ -137,6 +138,20 @@ describe('OrdersPage', () => {
       page_size: 20,
       status: 'pending',
       search: undefined,
+    })
+
+    const dateFilter = wrapper.findComponent(AppDateRangeFilter)
+    expect(dateFilter.exists()).toBe(true)
+    dateFilter.vm.$emit('update:modelValue', { startDate: '2026-11-01', endDate: '2026-11-07' })
+    await flushPromises()
+
+    expect(listSpy).toHaveBeenLastCalledWith({
+      page: 1,
+      page_size: 20,
+      status: 'pending',
+      search: undefined,
+      start_date: '2026-11-01',
+      end_date: '2026-11-07',
     })
   })
 
@@ -285,5 +300,25 @@ it.each(['light', 'dark'])('keeps a pending refund visible until provider confir
   await flushPromises()
   expect(wrapper.find('.refund-modal-card').exists()).toBe(false)
   expect(wrapper.find('.status-badge').text()).toBe('退款处理中')
+  wrapper.unmount()
+})
+
+it('opens order details modal showing WeChat transaction ID', async () => {
+  vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
+    data: {
+      items: [mockOrders[1]],
+      pagination: { total: 1, page: 1, page_size: 20, pages: 1 },
+    },
+  } as never)
+  const wrapper = mountPage()
+  await flushPromises()
+
+  const detailBtn = wrapper.find('.detail-btn')
+  expect(detailBtn.exists()).toBe(true)
+  await detailBtn.trigger('click')
+  await flushPromises()
+
+  expect(wrapper.text()).toContain('充值订单详情')
+  expect(wrapper.text()).toContain('TXN_WX_998877')
   wrapper.unmount()
 })

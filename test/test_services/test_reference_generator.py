@@ -85,3 +85,105 @@ async def test_removed_reference_is_rejected_before_calling_image_provider():
             await generate_for_sora_consistency({"base_traits":"参考 @{参考图2}"}, base_url="https://example.com/v1",
                 api_key="test", reference_images=["https://example.com/one.png"])
     generated.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_wysiwyg_explicit_mention_and_omitted_flag_prevent_secret_append():
+    generated = AsyncMock(return_value=[])
+    bindings = [{"asset_id": 1, "variant_id": None, "image_number": 1, "name": "薯根"}]
+    with patch("services.reference.generator.generate_images", generated):
+        await generate_for_sora_consistency(
+            {
+                "type": "item",
+                "base_traits": "两块刚掰开的薯根。\n\n道具一致性参考：@{参考图1}：薯根。",
+                "image_reference_bindings": bindings,
+            },
+            base_url="https://example.com/v1",
+            api_key="test",
+            reference_images=["/media/root.png"],
+            prompt_language="zh",
+        )
+        assert generated.await_args.kwargs["prompt"] == "两块刚掰开的薯根。\n\n道具一致性参考：参考图 1：薯根。"
+
+        await generate_for_sora_consistency(
+            {
+                "type": "item",
+                "base_traits": "完全自定义的道具提示词",
+                "metadata": {"identity_reference_omitted": True},
+                "image_reference_bindings": bindings,
+            },
+            base_url="https://example.com/v1",
+            api_key="test",
+            reference_images=["/media/root.png"],
+            prompt_language="zh",
+        )
+        assert generated.await_args.kwargs["prompt"] == "完全自定义的道具提示词"
+
+        await generate_for_sora_consistency(
+            {
+                "type": "item",
+                "base_traits": "未打开编辑器直接批量生成的道具",
+                "image_reference_bindings": bindings,
+            },
+            base_url="https://example.com/v1",
+            api_key="test",
+            reference_images=["/media/root.png"],
+            prompt_language="zh",
+        )
+        sent = generated.await_args.kwargs["prompt"]
+        assert "道具一致性参考：参考图 1：薯根" in sent
+        assert "年龄" not in sent and "装束" not in sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("asset_type", "name", "change_reason", "expected_prefix", "expected_discard"),
+    [
+        (
+            "person",
+            "余白",
+            "回忆中的十四岁少年，年龄体态与装束与成年逃荒期明显不同",
+            "资产一致性参考：参考图 1：余白",
+            "彻底废弃参考图原有的年龄感、身高头身比、体态、旧发型轮廓与旧装束",
+        ),
+        (
+            "scene",
+            "破败山神庙",
+            "右侧屋顶梁柱被剑气劈塌、神像拦腰断成两截",
+            "场景一致性参考：参考图 1：破败山神庙",
+            "严禁照搬参考图原有的完整地形、建筑、陈设轮廓或旧光影状态",
+        ),
+        (
+            "item",
+            "薯根",
+            "半块薯根掰成一大一小两块并露出浅米黄新断面",
+            "道具一致性参考：参考图 1：薯根",
+            "严禁照搬参考图原有的完整几何轮廓、数量或摆放做局部修补",
+        ),
+    ],
+)
+async def test_variant_reference_directive_prepends_with_change_reason_and_redraw_instruction(
+    asset_type, name, change_reason, expected_prefix, expected_discard
+):
+    generated = AsyncMock(return_value=[])
+    bindings = [{"asset_id": 1, "variant_id": None, "image_number": 1, "name": name}]
+    body = "目标形态完整设定正文"
+    with patch("services.reference.generator.generate_images", generated):
+        await generate_for_sora_consistency(
+            {
+                "type": asset_type,
+                "base_traits": body,
+                "metadata": {"change_reason": change_reason},
+                "image_reference_bindings": bindings,
+            },
+            base_url="https://example.com/v1",
+            api_key="test",
+            reference_images=["/media/base.png"],
+            prompt_language="zh",
+        )
+    sent = generated.await_args.kwargs["prompt"]
+    assert sent.startswith(expected_prefix)
+    assert f"本次形态变化：{change_reason}。" in sent
+    assert expected_discard in sent
+    assert "未要求改变的特征保持一致" not in sent
+    assert sent.endswith(body)

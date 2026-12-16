@@ -321,3 +321,83 @@ async def test_admin_deduction_is_audited_once_and_refuses_overdraft(client):
     await TeamMember.create(team=team,user=admin,role="admin")
     denied = await client.post(url, headers=_auth(await _login(client,admin.username)), json=payload)
     assert denied.json()["code"] == 403
+
+
+@pytest.mark.asyncio
+async def test_failed_image_and_video_with_reference_inputs_do_not_charge_balance():
+    from models.config import AiModelConfig
+    from services.billing.recorder import _consume_team_balance, billing_recorder
+    from utils.enums import TaskStatusEnum
+
+    team = await Team.create(name="失败媒体免扣队")
+    member_user = await _create_user("failed_media_user")
+    await TeamMember.create(team=team, user=member_user, role=TeamRoleEnum.creator.value)
+    await balance.top_up(team.id, Decimal("50"))
+    novel = await Novel.create(name="媒体项目", team_id=team.id)
+
+    img_cfg = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.reference_image.value,
+        name="图生图模型",
+        base_url="https://ark.example.com/api/v3",
+        api_key="k",
+        model="img-m",
+        api_protocol="volcengine_ark",
+        image_model_type="seedream_5_pro",
+        pricing={
+            "type": "image",
+            "currency": "CNY",
+            "prices": {"1K": 0.30},
+            "input_image": {"first_free": 0, "price_per_image": 0.05},
+        },
+    )
+    vid_cfg = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.video.value,
+        name="参考视频模型",
+        base_url="https://ark.example.com/api/v3",
+        api_key="k",
+        model="vid-m",
+        api_protocol="volcengine_ark",
+        video_model_type="seedance_2_5",
+        pricing={
+            "type": "video",
+            "currency": "CNY",
+            "billing_unit": "second",
+            "prices": {"720p": 0.20},
+            "input_image": {"first_free": 0, "price_per_image": 0.05},
+        },
+    )
+
+    failed_img = await billing_recorder.record_image(
+        novel_id=novel.id,
+        task_type=AiTaskTypeEnum.reference_image.value,
+        model_config_id=img_cfg.id,
+        image_count=0,
+        clarity="1K",
+        input_image_count=4,
+        status=TaskStatusEnum.failed.value,
+        team_id=team.id,
+        user_id=member_user.id,
+    )
+    await _consume_team_balance(failed_img, team.id, user_id=member_user.id)
+
+    failed_vid = await billing_recorder.record_video(
+        novel_id=novel.id,
+        model_config_id=vid_cfg.id,
+        seconds=0.0,
+        resolution="720p",
+        input_video_seconds=8.0,
+        has_video_reference=True,
+        input_image_count=3,
+        status=TaskStatusEnum.failed.value,
+        team_id=team.id,
+        user_id=member_user.id,
+    )
+    await _consume_team_balance(failed_vid, team.id, user_id=member_user.id)
+
+    assert failed_img.cost == Decimal("0")
+    assert failed_vid.cost == Decimal("0")
+    await team.refresh_from_db()
+    membership = await TeamMember.get(team_id=team.id, user_id=member_user.id)
+    assert team.balance == Decimal("50.000000")
+    assert membership.total_cost == Decimal("0")
+    assert await BalanceTransaction.filter(team=team, type="consume").count() == 0

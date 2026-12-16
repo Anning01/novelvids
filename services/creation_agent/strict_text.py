@@ -1,6 +1,9 @@
 """One JSON model request, with existing task events, receipts and accounting."""
 
+from datetime import datetime, timezone
 import json
+import re
+from time import monotonic
 from uuid import UUID, uuid5
 
 from pydantic_ai.messages import ModelRequest, SystemPromptPart, UserPromptPart, TextPart
@@ -18,6 +21,125 @@ from services.creation_agent.skill_execution import current_execution, require_a
 from services.creation_agent.skill_stream import SkillRunActivity, skill_activity_label
 from services.user_skills import snapshot_method
 from utils.messages import localized_message
+
+
+_STREAMABLE_CREATIVE_KEYS = frozenset({
+    'screenplay',
+    'story_outline',
+    'name',
+    'description',
+    'design',
+    'title',
+    'content_summary',
+    'character_blocking',
+    'environment_lighting',
+    'opening_state',
+    'visual_action',
+    'dialogue_text',
+    'visual_prose',
+    'model_prompt',
+})
+_HEADING_KEYS = frozenset({'name', 'title'})
+_JSON_ESCAPES = {'n': '\n', 'r': '', 't': '\t', '"': '"', '\\': '\\', '/': '/', 'b': '', 'f': ''}
+
+
+class _JsonCreativeStreamProjector:
+    """Extract user-facing creative text incrementally from a streaming JSON payload without buffering."""
+
+    def __init__(self):
+        self.containers: list[str] = []
+        self.expecting_key: list[bool] = []
+        self.in_string = False
+        self.reading_key = False
+        self.current_key = ''
+        self.key_buf: list[str] = []
+        self.escape = False
+        self.unicode_hex: str | None = None
+        self.emit_value = False
+        self.has_emitted_any = False
+        self.emitted_in_string = False
+
+    def feed(self, raw_chunk: str) -> str:
+        out: list[str] = []
+
+        def emit_char(ch: str):
+            if not ch:
+                return
+            if self.reading_key:
+                self.key_buf.append(ch)
+            elif self.emit_value:
+                if not self.emitted_in_string:
+                    self.emitted_in_string = True
+                    if self.current_key in _HEADING_KEYS:
+                        out.append('\n【' if self.has_emitted_any else '【')
+                self.has_emitted_any = True
+                out.append(ch)
+
+        for c in raw_chunk:
+            if self.in_string:
+                if self.unicode_hex is not None:
+                    self.unicode_hex += c
+                    if len(self.unicode_hex) == 4:
+                        try:
+                            emit_char(chr(int(self.unicode_hex, 16)))
+                        except ValueError:
+                            pass
+                        self.unicode_hex = None
+                elif self.escape:
+                    self.escape = False
+                    if c == 'u':
+                        self.unicode_hex = ''
+                    else:
+                        emit_char(_JSON_ESCAPES.get(c, c))
+                elif c == '\\':
+                    self.escape = True
+                elif c == '"':
+                    self.in_string = False
+                    if self.reading_key:
+                        self.current_key = ''.join(self.key_buf)
+                        self.key_buf.clear()
+                    else:
+                        if self.emit_value and self.emitted_in_string:
+                            if self.current_key in _HEADING_KEYS:
+                                out.append('】\n')
+                            elif self.current_key != 'screenplay':
+                                out.append('\n')
+                        self.emit_value = False
+                        self.emitted_in_string = False
+                else:
+                    emit_char(c)
+            else:
+                if c == '{':
+                    self.containers.append('{')
+                    self.expecting_key.append(True)
+                elif c == '[':
+                    self.containers.append('[')
+                    self.expecting_key.append(False)
+                elif c in ('}', ']'):
+                    if self.containers:
+                        self.containers.pop()
+                        self.expecting_key.pop()
+                elif c == ':':
+                    if self.expecting_key:
+                        self.expecting_key[-1] = False
+                elif c == ',':
+                    if self.containers and self.containers[-1] == '{':
+                        self.expecting_key[-1] = True
+                elif c == '"':
+                    self.in_string = True
+                    self.reading_key = bool(self.containers and self.containers[-1] == '{' and self.expecting_key[-1])
+                    if self.reading_key:
+                        self.key_buf.clear()
+                    else:
+                        self.emit_value = self.current_key in _STREAMABLE_CREATIVE_KEYS
+                        self.emitted_in_string = False
+        return ''.join(out)
+
+
+def parse_strict_json(raw: str):
+    text = raw.strip()
+    fenced = re.fullmatch(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.IGNORECASE)
+    return json.loads(fenced[1] if fenced else text)
 
 
 def require_text_execution(params):
@@ -55,16 +177,34 @@ async def prepare_text_workflow(params: dict, task: str, skill_id: int | None = 
                          'aspect_ratio': chapter.novel.aspect_ratio or '16:9'}
         else:
             params = {**params, 'chapter_input_version': fingerprint([chapter.name, chapter.production_text, chapter.episode_pacing])}
-    contract = output_contract(task, asset_specifications=rendering.get('asset_specifications'),
-        duration_range=params.get('shot_duration_range', (1, 30)), blocking_maps=params.get('generate_blocking_maps', False))
+    optimizer = params.get('video_optimizer') if task == 'storyboard' else None
+    has_fused_optimizer = isinstance(optimizer, dict) and optimizer.get('mode') == 'optimize' and bool(optimizer.get('files'))
+    creative_method = await snapshot_method(
+        params.get('user_id') or 0,
+        task,
+        skill_id,
+        blocking_maps=params.get('generate_blocking_maps', False),
+    )
+    from prompts.text_tasks import is_director_1_5_method
+    director_1_5 = task == 'storyboard' and is_director_1_5_method(creative_method)
+    contract = output_contract(
+        task,
+        asset_specifications=rendering.get('asset_specifications'),
+        duration_range=params.get('shot_duration_range', (1, 30)),
+        blocking_maps=params.get('generate_blocking_maps', False),
+        include_model_prompt=has_fused_optimizer,
+        director_1_5=director_1_5,
+    )
     if rendering:
         contract['rendering'] = rendering
+    if has_fused_optimizer:
+        from prompts.video_optimizer import fuse_storyboard_method_with_optimizer
+        creative_method = fuse_storyboard_method_with_optimizer(creative_method, optimizer)
     return {**params, **(submission.get() or {}), **inherited,
             'workflow_version': WORKFLOW_VERSION, 'assistant_model_config_id': chosen.id,
             'agent_configuration': limits.model_dump(),
             'prompt_language': language,
-            'creative_method': await snapshot_method(params.get('user_id') or 0, task, skill_id,
-                                                     blocking_maps=params.get('generate_blocking_maps', False)),
+            'creative_method': creative_method,
             'output_contract': contract}
 
 
@@ -105,18 +245,46 @@ async def generate(execution, facts: dict) -> dict:
         params = {**params, 'output_contract': contract}
     key = f'model:strict:{operation}'
     project = await Novel.get(id=params['novel_id'])
-    project_facts = {'name': project.name, 'setting': project.project_setting,
-                     'style': project.custom_style_prompt or project.style_key}
+    from services.visual_styles import parse_custom_style_id, visual_style_service
+    resolved_custom = (
+        await visual_style_service.resolve_style(project.style_key, team_id=project.team_id, language=execution.language)
+        if parse_custom_style_id(project.style_key) is not None
+        else None
+    )
+    project_facts = {
+        'name': project.name,
+        'setting': project.project_setting,
+        'style': project.custom_style_prompt or (resolved_custom.image_prompt if resolved_custom else project.style_key),
+    }
     if operation in {'assets', 'storyboard'}:
         from prompts.skill_pack import read_skill
         from prompts.project_settings import audiovisual_guidance
         styles = json.loads(read_skill('styles'))
         style_kind = 'image' if operation == 'assets' else 'video'
-        project_facts.update(aspect_ratio=project.aspect_ratio,
-            style=(project.custom_style_prompt or styles.get(project.style_key, {}).get(style_kind, '')),
-            audiovisual_guidance=audiovisual_guidance(project.audiovisual_guidance, execution.language))
+        custom_kind_prompt = (
+            (resolved_custom.image_prompt if style_kind == 'image' else resolved_custom.video_prompt)
+            if resolved_custom is not None
+            else ''
+        )
+        style_entry = styles.get(project.style_key, {}) if project.style_key else {}
+        style_label = (
+            resolved_custom.name
+            if resolved_custom is not None
+            else ('自定义风格' if project.custom_style_prompt else style_entry.get('label', ''))
+        )
+        project_facts.update(
+            aspect_ratio=project.aspect_ratio,
+            style_label=style_label,
+            style=(project.custom_style_prompt or custom_kind_prompt or style_entry.get(style_kind, '')),
+            audiovisual_guidance=audiovisual_guidance(project.audiovisual_guidance, execution.language),
+        )
         if operation == 'storyboard':
             project_facts['storyboard_strategy'] = json.loads(read_skill('strategies'))[params.get('storyboard_strategy') or project.storyboard_strategy or 'cinematic']
+            if contract.get('rendering_profile') == 'director_1_5':
+                from services.storyboard.generator import locked_project_visual_anchor
+                existing_anchor = await locked_project_visual_anchor(project, params.get('chapter_id'))
+                if existing_anchor:
+                    project_facts['visual_style_anchor'] = existing_anchor
     # 原生 response_format 已随请求下发；部分第三方网关不实际执行 strict 约束，
     # 模型仍会自造字段名。这类模型可开启 schema_in_prompt，让字段定义同时进入提示词。
     instructions, content = render_text_task(language=execution.language,
@@ -148,13 +316,57 @@ async def generate(execution, facts: dict) -> dict:
         'model_snapshot': {'id': chosen.id, 'name': chosen.name, 'model': chosen.model, 'scope': chosen.scope, 'pricing': chosen.pricing}})
     model = configured_model(chosen, limits, output_contract=contract)
     model.strict_streaming = True
-    activity = SkillRunActivity(message, params['task_id'])
+    stream_creative = operation in {'story', 'screenplay', 'assets', 'storyboard'}
+    projector = _JsonCreativeStreamProjector() if stream_creative else None
+    active_step: dict | None = None
+    projected_detail = ''
+    pending_detail: list[str] = []
+    last_detail_flush = 0.0
+
+    async def flush_output_detail():
+        nonlocal projected_detail, last_detail_flush
+        if not pending_detail or active_step is None:
+            return
+        delta = ''.join(pending_detail)
+        pending_detail.clear()
+        offset = len(projected_detail.encode('utf-16-le')) // 2
+        projected_detail += delta
+        last_detail_flush = monotonic()
+        await activity.publish_event({
+            'type': 'CUSTOM',
+            'name': 'agent_activity_delta',
+            'timestamp': int(datetime.now(timezone.utc).timestamp() * 1000),
+            'value': {**active_step, 'detail_delta': delta, 'detail_offset': offset},
+        })
+
+    async def on_text_chunk(raw_chunk: str):
+        if projector is None:
+            return
+        piece = projector.feed(raw_chunk)
+        if not piece:
+            return
+        pending_detail.append(piece)
+        if monotonic() - last_detail_flush >= 0.2:
+            await flush_output_detail()
+
+    activity = SkillRunActivity(message, params['task_id'], on_text_delta=on_text_chunk if stream_creative else None)
 
     async def report(call):
-        await activity.publish({'id': f'model:{child.id}:{call["index"]}', 'kind': 'status',
+        nonlocal active_step
+        await flush_output_detail()
+        step_item = {
+            'id': f'model:{child.id}:{call["index"]}',
+            'kind': 'status',
             'label': skill_activity_label(operation, execution.language),
             'status': 'running' if call['status'] == 'in_progress' else call['status'],
-            'started_at': call['started_at'], 'finished_at': call.get('finished_at')})
+            'started_at': call['started_at'],
+            'finished_at': call.get('finished_at'),
+        }
+        if call['status'] == 'in_progress':
+            active_step = dict(step_item)
+        if projected_detail:
+            step_item['detail'] = projected_detail
+        await activity.publish(step_item)
 
     recorded = RecordedAgentModel(model, message=message, before_request=execution.before_request,
         max_characters=limits.context_character_limit(chosen.max_context_characters),
@@ -175,7 +387,7 @@ async def generate(execution, facts: dict) -> dict:
         if response.finish_reason != 'stop':
             raise ValueError(localized_message('模型未完整返回结果，请调整输出上限或模型后重试'))
         # Decode JSON once; field instructions are supplied up front, without output validators or repairs.
-        return json.loads(''.join(part.content for part in response.parts if isinstance(part, TextPart)))
+        return parse_strict_json(''.join(part.content for part in response.parts if isinstance(part, TextPart)))
 
     try:
         payload = await execute_step(params['task_id'], key, invoke, external=True,

@@ -1,9 +1,20 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { resolveAppConfirm } from '@/shared/confirmDialog'
 import SkillsPage from './SkillsPage.vue'
 import { skillsApi, type CreativeSkill } from '@/features/creation-agent/skillsApi'
 
-vi.mock('@/features/creation-agent/skillsApi', () => ({ skillsApi: { list: vi.fn(), setActive: vi.fn(), importArchive: vi.fn(), setDefault: vi.fn() } }))
+vi.mock('@/features/creation-agent/skillsApi', () => ({
+  skillsApi: {
+    list: vi.fn(),
+    detail: vi.fn(),
+    exportArchive: vi.fn(),
+    remove: vi.fn(),
+    setActive: vi.fn(),
+    importArchive: vi.fn(),
+    setDefault: vi.fn(),
+  },
+}))
 vi.mock('@/features/creation-agent/SkillEditorDialog.vue', () => ({ default: { props: ['source', 'task'], template: '<div class="editor-stub">{{ task }} {{ source?.name }}</div>' } }))
 const builtin: CreativeSkill = { id: 0, task: 'story', name: '故事分析', description: '内置方法', instructions: '# 方法', references: [], builtin: true, is_active: true }
 const custom: CreativeSkill = { ...builtin, id: 3, version: 2, name: '悬疑', description: '关注伏笔', builtin: false }
@@ -44,4 +55,19 @@ it('loads each tab separately and does not show an old response after switching'
   await flushPromises()
   expect(skillsApi.list).toHaveBeenLastCalledWith('screenplay')
   expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+})
+
+it('renders Skill 管理 header and deletes a custom skill via confirmation dialog', async () => {
+  vi.mocked(skillsApi.remove).mockResolvedValue({ code: 0, message: '', data: null })
+  wrapper = mount(SkillsPage)
+  await flushPromises()
+  expect(wrapper.get('h1').text()).toBe('Skill 管理')
+  const deleteBtn = wrapper.findAll('button').find(button => button.text() === '删除')
+  expect(deleteBtn).toBeDefined()
+  await deleteBtn!.trigger('click')
+  resolveAppConfirm(true)
+  await flushPromises()
+  expect(skillsApi.remove).toHaveBeenCalledWith(3)
+  expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+  expect(wrapper.get('tbody tr:first-child .default-tag').text()).toBe('默认')
 })

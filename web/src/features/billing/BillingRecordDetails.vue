@@ -52,7 +52,7 @@ onBeforeUnmount(() => { epoch += 1 })
         <tbody><tr v-for="record in records" :key="record.id">
           <td>{{ record.created_at }}</td><td>{{ record.model_name || record.model }}<small>{{ usageLabel(record) }}</small></td>
           <td :title="recordStatusHint(record)">{{ recordStatus(record) }}</td><td v-if="showSource">{{ costSourceLabel(record.cost_source) }}</td>
-          <td class="is-num">{{ recordCost(record) }}<small v-if="record.cost_source === 'platform_key' && record.platform_cost != null">{{ tr('平台成本') }} {{ money(Number(record.platform_cost), record.currency) }}</small><small v-if="record.cost_source === 'platform_key' && record.local_charge != null">{{ tr('本地扣款') }} {{ money(Number(record.local_charge), record.currency) }}</small></td>
+          <td class="is-num">{{ recordCost(record) }}<small v-if="record.balance_after != null">{{ tr('扣后余额') }} {{ money(Number(record.balance_after), record.currency) }}</small></td>
         </tr></tbody>
       </table>
       <footer><span>{{ tr('共') }} {{ total }} {{ tr('条原始记录') }}</span><div v-if="pages > 1">

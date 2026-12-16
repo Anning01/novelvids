@@ -244,6 +244,7 @@ async def consume(
                 if strict:
                     raise ValueError('Billing team is unavailable')
                 return None
+            before_balance = team.balance
             team.balance = _money(team.balance - cost_dec)
             await team.save(update_fields=["balance", "updated_at"])
             await BalanceTransaction.create(
@@ -254,12 +255,81 @@ async def consume(
                 usage_record_id=usage_record_id,
                 note="AI 调用扣费",
             )
+        low_threshold = Decimal("10")
+        if team.balance < low_threshold and before_balance >= low_threshold:
+            try:
+                import asyncio
+                from services.system_settings import notify_balance_low_email
+
+                asyncio.create_task(
+                    notify_balance_low_email(
+                        team_id=team_id,
+                        balance_str=f"{team.balance:.2f}",
+                    )
+                )
+            except Exception:
+                pass
         return team.balance
     except Exception:
         if strict:
             raise
         logger.exception("balance consume failed team_id=%s", team_id)
         return None
+
+
+async def refund_usage_charge(
+    usage_record_id: int,
+    *,
+    user_id: int | None = None,
+    note: str = "AI 调用失败退回扣款",
+    db=None,
+) -> Decimal:
+    """幂等冲正指定 usage_record_id 已发生的 consume 扣款，并回退成员累计消耗。"""
+    if not usage_record_id:
+        return Decimal("0")
+
+    async def _apply(conn) -> Decimal:
+        consumes = await BalanceTransaction.filter(
+            type="consume", usage_record_id=usage_record_id
+        ).using_db(conn)
+        if not consumes:
+            return Decimal("0")
+        refunds = await BalanceTransaction.filter(
+            type="adjust", usage_record_id=usage_record_id, change_amount__gt=0
+        ).using_db(conn)
+        total_consumed = sum((-Decimal(tx.change_amount) for tx in consumes), Decimal("0"))
+        total_refunded = sum((Decimal(tx.change_amount) for tx in refunds), Decimal("0"))
+        net_refund = _money(total_consumed - total_refunded)
+        if net_refund <= 0:
+            return Decimal("0")
+        team_id = consumes[0].team_id
+        team = await Team.filter(id=team_id).using_db(conn).select_for_update().first()
+        if team is None:
+            return Decimal("0")
+        team.balance = _money(team.balance + net_refund)
+        await team.save(using_db=conn, update_fields=["balance", "updated_at"])
+        await BalanceTransaction.create(
+            using_db=conn,
+            team=team,
+            change_amount=net_refund,
+            balance_after=team.balance,
+            type="adjust",
+            usage_record_id=usage_record_id,
+            note=note,
+        )
+        if user_id is not None:
+            member = await TeamMember.filter(team_id=team_id, user_id=user_id).using_db(conn).first()
+            if member is not None:
+                member.total_cost = max(
+                    Decimal("0"), _money(Decimal(member.total_cost or 0) - net_refund)
+                )
+                await member.save(using_db=conn, update_fields=["total_cost", "updated_at"])
+        return net_refund
+
+    if db is not None:
+        return await _apply(db)
+    async with in_transaction() as conn:
+        return await _apply(conn)
 
 
 async def list_transactions(

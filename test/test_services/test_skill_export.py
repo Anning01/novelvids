@@ -54,7 +54,7 @@ def test_stage_exports_without_application_files(tmp_path, name):
                             (exported.parent / exported_url.path).resolve()))
     assert visited | {metadata, package / 'LICENSE'} == {p for p in package.rglob('*') if p.is_file()}
     scripts = {p.name for p in package.rglob("*.py")}
-    expected_scripts = {"draw_blocking.py", "storyboard_sheets.py", "select_video_optimizer.py", "attach_shot_draft.py"} if name == "storyboard" else set()
+    expected_scripts = {"draw_blocking.py", "blocking_geometry.py", "storyboard_sheets.py", "select_video_optimizer.py", "attach_shot_draft.py"} if name == "storyboard" else set()
     assert scripts == expected_scripts
     assert list(tmp_path.iterdir()) == [package]
 

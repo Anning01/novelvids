@@ -23,6 +23,7 @@ from services.billing.pricing import (
     compute_erasure_cost,
     compute_image_cost,
     compute_input_image_cost,
+    compute_seed_audio_cost,
     compute_text_cost,
     compute_video_cost,
     compute_voice_design_cost,
@@ -42,9 +43,9 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 
 def is_platform_model(config):
-    return getattr(config, "api_protocol", None) == "novelvids" or (
-        (getattr(config, "model", None) or "").startswith("nv-")
-        and (getattr(config, "api_key", None) or "").startswith("nv_")
+    return (
+        getattr(config, "api_protocol", None) == "novelvids"
+        or getattr(config, "scope", None) == "studio_platform"
     )
 
 
@@ -83,6 +84,9 @@ def estimate_platform_cost(config, billing_type: str, owner: dict) -> Decimal:
             return compute_image_cost(
                 int(owner.get("image_count") or 1), owner.get("clarity"), pricing,
             ) + compute_input_image_cost(int(owner.get("input_image_count") or 0), pricing)
+        if billing_type in {"audio_enhancement", "drama_dubbing"}:
+            secs = float(owner.get("duration_seconds") or _owner_seconds(owner) or 0)
+            return compute_seed_audio_cost(secs, pricing, expected_type=billing_type) if secs > 0 else Decimal("0")
     except (TypeError, ValueError):
         return Decimal("0")
     return Decimal("0")
@@ -143,13 +147,23 @@ async def capture_platform_response(row, response):
     return None
 
 
-async def begin_platform_image(base_url, model, api_key):
+async def begin_platform_image(base_url, model, api_key, *, group_id=None, config_id=None):
     from services.ai_task_executor import current_task_id
     task_id = current_task_id.get()
     if task_id is None or settings.DEPLOYMENT_ROLE != "studio":
         return None
-    candidates = await AiModelConfig.filter(base_url=base_url, model=model, api_protocol="novelvids")
-    config = next((row for row in candidates if row.api_key == api_key), None)
+    config = None
+    if config_id:
+        config = await AiModelConfig.get_or_none(id=config_id, api_protocol="novelvids")
+    if config is None:
+        filters = dict(base_url=base_url, model=model, api_protocol="novelvids")
+        if group_id is not None:
+            filters["group_id"] = group_id
+        candidates = await AiModelConfig.filter(**filters)
+        config = next((row for row in candidates if row.api_key == api_key), None)
+    if config is None:
+        candidates = await AiModelConfig.filter(base_url=base_url, model=model, api_protocol="novelvids")
+        config = next((row for row in candidates if row.api_key == api_key), None)
     if config is None:
         raise ValueError("Platform image model configuration is unavailable")
     return await begin_platform_call(config, billing_type="image", task_id=task_id)
@@ -158,6 +172,8 @@ async def begin_platform_image(base_url, model, api_key):
 def platform_text_client(config):
     from services.remake.capacity_transport import PlatformCapacityTransport
     async def before_request(request):
+        if getattr(config, "group_id", None):
+            request.headers["X-Cat-Group-Id"] = str(config.group_id)
         if request.method != "POST" or not request.url.path.endswith(("/chat/completions", "/responses")):
             return
         active = active_model_call.get()
@@ -184,6 +200,36 @@ def platform_text_client(config):
         event_hooks={"request": [before_request], "response": [after_response]})
 
 
+async def waive_failed_usage_record(
+    record_id: int,
+    *,
+    status: int = 4,
+    duration_seconds: float | None = None,
+    usage: dict | None = None,
+) -> None:
+    """将失败或取消的计费记录置为 0 元；若因轮询竞态已先扣款，则在同一事务内幂等冲正退回。"""
+    from services.balance import refund_usage_charge
+
+    async with in_transaction() as db:
+        ledger = await ModelUsageRecord.filter(id=record_id).using_db(db).select_for_update().first()
+        if ledger is None:
+            return
+        ledger.status = status
+        ledger.cost = Decimal("0")
+        update_fields = ["status", "cost", "updated_at"]
+        if ledger.local_charge is not None:
+            ledger.local_charge = Decimal("0")
+            update_fields.append("local_charge")
+        if duration_seconds is not None:
+            ledger.duration_seconds = duration_seconds
+            update_fields.append("duration_seconds")
+        if usage is not None and ledger.settlement_status in {"pending", "review"}:
+            ledger.usage = usage
+            update_fields.append("usage")
+        await ledger.save(using_db=db, update_fields=update_fields)
+        await refund_usage_charge(ledger.id, user_id=ledger.user_id, db=db)
+
+
 async def finish_model_call(call, *, completed, usage, duration):
     row_id = call.get("studio_call_id")
     if row_id is None:
@@ -193,8 +239,13 @@ async def finish_model_call(call, *, completed, usage, duration):
     if call.get("phase") == "summary":
         measured.update(summary_requests=1, summary_input_tokens=measured.get("input_tokens", 0),
             summary_output_tokens=measured.get("output_tokens", 0))
-    await ModelUsageRecord.filter(id=row.usage_record_id).update(status=3 if completed else 4, duration_seconds=duration)
-    await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status__in=["pending", "review"]).update(usage=measured)
+    if not completed:
+        await waive_failed_usage_record(
+            row.usage_record_id, status=4, duration_seconds=duration, usage=measured
+        )
+    else:
+        await ModelUsageRecord.filter(id=row.usage_record_id).update(status=3, duration_seconds=duration)
+        await ModelUsageRecord.filter(id=row.usage_record_id, settlement_status__in=["pending", "review"]).update(usage=measured)
     await StudioCall.filter(id=row.id, state="pending").update(next_check_at=datetime.now(timezone.utc))
 
 
@@ -207,7 +258,7 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
             return
         if receipt.id != row.platform_request_id:
             raise ValueError("Settlement request does not match the saved platform request")
-        ledger = await ModelUsageRecord.get(id=row.usage_record_id).using_db(db)
+        ledger = await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).select_for_update().get()
         if ledger.model.startswith("nv-") and receipt.model != ledger.model:
             raise ValueError("Settlement model does not match the saved platform model")
         status = receipt.settlement.status
@@ -218,9 +269,15 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         amount = Decimal(0) if status == "not_charged" else receipt.settlement.amount
         if amount is None or receipt.settlement.currency != "CNY":
             raise ValueError("Platform receipt has no supported settled amount")
+        is_failed = ledger.status in {4, 5} or getattr(receipt, "status", None) in {
+            "failed",
+            "cancelled",
+            "rejected",
+            "waived",
+        }
         pricing = row.local_pricing
         local_cost = Decimal(0)
-        if status == "settled":
+        if status == "settled" and not is_failed:
             usage = receipt.usage or {}
             if pricing is None:
                 # In-flight calls keep the charging rule captured before the switch.
@@ -228,6 +285,9 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
                     local_cost = (amount * row.multiplier).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
             elif ledger.billing_type == "text":
                 local_cost = compute_text_cost(usage, pricing)
+            elif ledger.billing_type == "image" and pricing.get("billing_unit") == "token":
+                from services.billing.pricing import compute_image_token_cost
+                local_cost = compute_image_token_cost(usage, pricing) + compute_input_image_cost(usage.get("input_image_count", 0), pricing)
             elif ledger.billing_type == "image" and pricing.get("billing_unit") == "pixel_tier":
                 try:
                     local_cost = pixel_receipt_cost(usage, pricing)
@@ -245,23 +305,49 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
                 local_cost = compute_voice_design_cost(usage["seconds"], pricing)
             elif ledger.billing_type in {"remove_watermark", "remove_subtitles"}:
                 local_cost = compute_erasure_cost(usage["seconds"], pricing, expected_type=ledger.billing_type)
+            elif ledger.billing_type in {"audio_enhancement", "drama_dubbing"}:
+                raw_ms = usage.get("duration_ms") or usage.get("final_duration_ms")
+                secs = (float(raw_ms) / 1000.0) if raw_ms is not None else float(usage.get("seconds") or 0)
+                local_cost = compute_seed_audio_cost(secs, pricing, expected_type=ledger.billing_type) if secs > 0 else Decimal(0)
             elif ledger.billing_type == "media_processing":
                 from services.video_enhancement.contract import enhancement_cost
                 local_cost = enhancement_cost(usage.get("seconds"), usage.get("short_side"), usage.get("fps"), pricing)
-        charge = local_cost if ledger.team_id is not None else Decimal(0)
+        charge = Decimal(0) if is_failed else (local_cost if ledger.team_id is not None else Decimal(0))
         if charge:
             from services.balance import consume, accumulate_member_cost
             await consume(ledger.team_id, charge, usage_record_id=ledger.id, strict=True)
             await accumulate_member_cost(ledger.team_id, ledger.user_id, charge, strict=True)
-        ledger.cost = amount if pricing is None else local_cost
+        ledger.cost = Decimal(0) if is_failed else (amount if pricing is None else local_cost)
         ledger.platform_cost = amount
         ledger.local_charge = charge
         ledger.pricing_snapshot = receipt.pricing if pricing is None else pricing
         ledger.currency = receipt.settlement.currency
         ledger.settlement_status = "settled"
         ledger.usage = {**ledger.usage, **(receipt.usage or {}), "platform_request_id": str(receipt.id)}
-        await ledger.save(using_db=db, update_fields=["cost", "platform_cost", "local_charge", "pricing_snapshot",
-            "currency", "settlement_status", "usage", "updated_at"])
+        update_fields = [
+            "cost", "platform_cost", "local_charge", "pricing_snapshot",
+            "currency", "settlement_status", "usage", "updated_at",
+        ]
+        if is_failed or status == "not_charged":
+            if ledger.status not in {4, 5}:
+                ledger.status = 4
+                update_fields.append("status")
+        elif ledger.status in {1, 2, 6} and getattr(receipt, "status", None) in {"completed", "succeeded"}:
+            ledger.status = 3
+            update_fields.append("status")
+        if ledger.duration_seconds is None and row.created_at is not None:
+            created_utc = _as_utc(row.created_at)
+            if created_utc is not None:
+                ledger.duration_seconds = round(max(0.0, (datetime.now(timezone.utc) - created_utc).total_seconds()), 3)
+                update_fields.append("duration_seconds")
+        await ledger.save(using_db=db, update_fields=update_fields)
+        if not is_failed and status == "settled" and ledger.ai_task_id is not None:
+            if ledger.billing_type == "drama_dubbing":
+                from models.drama_dubbing import DramaDubbingTask
+                await DramaDubbingTask.filter(ai_task_id=ledger.ai_task_id).using_db(db).update(actual_cost=ledger.cost)
+            elif ledger.billing_type in {"remove_watermark", "remove_subtitles", "media_processing", "audio_enhancement"}:
+                from models.video_erasure import VideoErasureTask
+                await VideoErasureTask.filter(ai_task_id=ledger.ai_task_id).using_db(db).update(actual_cost=ledger.cost)
         await query.update(state="settled" if status == "settled" else "rejected")
 
 
@@ -305,13 +391,16 @@ async def _reject_expired_orphan_404(row: StudioCall, now: datetime) -> bool:
     if created_at is None or now - created_at < ORPHAN_404_GRACE:
         return False
     ledger = await ModelUsageRecord.get_or_none(id=row.usage_record_id)
-    if ledger is None or ledger.status != 4:
+    if ledger is None:
+        return False
+    stale_unacknowledged = now - created_at >= timedelta(hours=1)
+    if ledger.status != 4 and not stale_unacknowledged:
         return False
     async with in_transaction() as db:
         rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
         if rejected:
             await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
-                cost=0, platform_cost=0, local_charge=0, settlement_status="settled",
+                cost=0, platform_cost=0, local_charge=0, settlement_status="settled", status=4,
             )
     return True
 

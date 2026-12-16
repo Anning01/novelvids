@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CheckCircle2, ChevronRight, Clapperboard, Home, LayoutGrid, List, Play, Search, Shield, Star } from 'lucide-vue-next'
+import { CheckCircle2, ChevronRight, Clapperboard, Home, LayoutGrid, List, Play, Shield, Star } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
+import AppPageHeader from '@/components/AppPageHeader.vue'
+import AppSearchInput from '@/components/AppSearchInput.vue'
 import AppSelect from '@/components/AppSelect.vue'
+import AppViewToggle from '@/components/AppViewToggle.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 import WorkCard from '@/features/portfolio/WorkCard.vue'
 import { workApi, workDate, type WorkFilter } from '@/features/portfolio/api'
@@ -94,12 +97,11 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="portfolio-page">
-    <header class="work-header">
-      <div><h1>{{ tr('作品库') }}</h1><p>{{ tr('集中管理已完成的作品，审核后公开展示') }}</p></div>
-      <div class="work-actions">
+    <AppPageHeader :title="tr('作品库')" :subtitle="tr('集中管理已完成的作品，审核后公开展示')">
+      <template #actions>
         <RouterLink to="/" class="work-link"><Home :size="16" aria-hidden="true" />{{ tr('返回首页') }}</RouterLink>
-      </div>
-    </header>
+      </template>
+    </AppPageHeader>
 
     <section class="work-metrics" :aria-label="tr('作品概况')">
       <button v-for="metric in metrics" :key="metric.key" type="button" class="work-panel work-metric" :data-status="metric.key" :aria-pressed="status === metric.key" @click="status = metric.key">
@@ -109,15 +111,19 @@ onBeforeUnmount(() => {
     </section>
 
     <div class="work-filters">
-      <label class="work-search"><Search :size="17" aria-hidden="true" /><input v-model="search" type="search" maxlength="255" :aria-label="tr('搜索作品名称')" :placeholder="tr('搜索作品名称')" /></label>
+      <AppSearchInput v-model="search" :aria-label="tr('搜索作品名称')" :placeholder="tr('搜索作品名称')" />
       <AppSelect v-model="category" :options="categoryOptions" :ariaLabel="tr('作品类型')" density="compact" />
       <AppSelect v-model="sort" :options="sortOptions" :ariaLabel="tr('作品排序')" density="compact" />
       <AppSelect v-model="producer" :options="producerOptions" :ariaLabel="tr('创作者筛选')" density="compact" />
       <AppButton v-if="project" size="sm" @click="router.replace({ query: {} })">{{ tr('清除项目筛选') }}</AppButton>
-      <div class="work-view" role="group" :aria-label="tr('作品视图')">
-        <AppButton size="sm" icon-only :active="layout === 'cards'" :aria-pressed="layout === 'cards'" :aria-label="tr('卡片视图')" @click="layout = 'cards'"><LayoutGrid :size="17" /></AppButton>
-        <AppButton size="sm" icon-only :active="layout === 'list'" :aria-pressed="layout === 'list'" :aria-label="tr('列表视图')" @click="layout = 'list'"><List :size="17" /></AppButton>
-      </div>
+      <AppViewToggle
+        v-model="layout"
+        :aria-label="tr('作品视图')"
+        :options="[
+          { value: 'cards', label: tr('卡片'), ariaLabel: tr('卡片视图'), icon: LayoutGrid },
+          { value: 'list', label: tr('列表'), ariaLabel: tr('列表视图'), icon: List },
+        ]"
+      />
     </div>
 
     <div class="work-management">

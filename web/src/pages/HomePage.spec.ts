@@ -29,7 +29,7 @@ async function render(path = '/') {
     { path: '/create/clip/:projectId', name: 'clip-studio', component: {template:'<div />'} },
   ] })
   await router.push(path); await router.isReady()
-  const wrapper = mount(HomePage, { global: { plugins: [createPinia(), router], stubs: { AppSelect: select, ClipReferencePrompt: {props:['modelValue','references','placeholder'],emits:['update:modelValue','remove'],template:'<div><textarea id="clip-idea" :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" /></div>'} } } })
+  const wrapper = mount(HomePage, { global: { plugins: [createPinia(), router], stubs: { AppSelect: select, ClipReferencePrompt: {props:['modelValue','references','placeholder'],emits:['update:modelValue','remove'],template:'<div><textarea id="clip-idea" :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" /><slot name="inspirations" /><slot name="upload" /></div>'} } } })
   await flushPromises()
   await settleQuote()
   return {wrapper, router}
@@ -364,18 +364,65 @@ it('keeps decorative GIFs looping without a pause control', async () => {
   expect(wrapper.text()).not.toContain('播放动效')
 })
 
-it('keeps multiple named uploads and submits explicit mention binding', async () => {
-  vi.spyOn(api,'uploadVideoReference').mockResolvedValueOnce({type:'image',url:'/media/one.png',name:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.jpg'})
-    .mockResolvedValueOnce({type:'image',url:'/media/two.png',name:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.jpg'})
+it('names uploads sequentially, silently drops unmentioned uploads, and binds both clicked @{...} and hand-typed @图片/@视频 mentions', async () => {
+  vi.spyOn(api,'uploadVideoReference').mockResolvedValueOnce({type:'image',url:'/media/one.png',name:'微信图片_20261211220024_78_11.jpg'})
+    .mockResolvedValueOnce({type:'image',url:'/media/two.png',name:'女主参考图.png'})
+    .mockResolvedValueOnce({type:'video',url:'/media/motion.mp4',name:'打斗动作片段.mp4',duration:4})
   vi.spyOn(clipApi,'create').mockResolvedValue(ok({project_id:90} as ClipSession))
   const {wrapper}=await render()
   const picker=wrapper.get('input[type="file"]')
-  Object.defineProperty(picker.element,'files',{configurable:true,value:[new File(['one'],'one.png',{type:'image/png'}),new File(['two'],'two.png',{type:'image/png'})]})
+  Object.defineProperty(picker.element,'files',{configurable:true,value:[
+    new File(['one'],'微信图片_20261211220024_78_11.jpg',{type:'image/jpeg'}),
+    new File(['two'],'女主参考图.png',{type:'image/png'}),
+    new File(['vid'],'打斗动作片段.mp4',{type:'video/mp4'}),
+  ]})
   await picker.trigger('change');await flushPromises()
-  await wrapper.get('#clip-idea').setValue('按 @{图片2} 生成镜头。')
+  await wrapper.get('#clip-idea').setValue('让画面里的人物慢慢转身微笑。')
   await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(expect.objectContaining({
+    prompt:'',
+    reference_binding:'mentions',
+    reference_media:[
+      expect.objectContaining({name:'图片1',mention_name:'图片1'}),
+      expect.objectContaining({name:'图片2',mention_name:'图片2'}),
+      expect.objectContaining({name:'视频1',mention_name:'视频1'}),
+    ],
+  }),expect.anything())
+
+  await wrapper.get('#clip-idea').setValue('让@图片2中的人物按照@{视频1}的动作转身微笑。')
+  await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(expect.objectContaining({
+    prompt:'@{图片2} @{视频1}',
+    reference_binding:'mentions',
+    reference_media:[
+      expect.objectContaining({name:'图片1',mention_name:'图片1'}),
+      expect.objectContaining({name:'图片2',mention_name:'图片2'}),
+      expect.objectContaining({name:'视频1',mention_name:'视频1'}),
+    ],
+  }),expect.anything())
   await wrapper.get('[aria-label="立即生成"]').trigger('click');await flushPromises()
-  expect(clipApi.create).toHaveBeenCalledWith(expect.objectContaining({prompt:'按 @{图片2} 生成镜头。',reference_binding:'mentions',reference_media:[expect.objectContaining({mention_name:'图片1'}),expect.objectContaining({mention_name:'图片2'})]}))
+  expect(clipApi.create).toHaveBeenCalledWith(expect.objectContaining({
+    prompt:'让@图片2中的人物按照@{视频1}的动作转身微笑。',
+    reference_binding:'mentions',
+    reference_media:[
+      expect.objectContaining({name:'图片1',mention_name:'图片1'}),
+      expect.objectContaining({name:'图片2',mention_name:'图片2'}),
+      expect.objectContaining({name:'视频1',mention_name:'视频1'}),
+    ],
+  }))
+})
+
+it('rejects reference videos clearly when the selected video model does not support video references', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce(ok([{
+    ...video,
+    capabilities:{ ...video.capabilities, max_reference_images:9, max_reference_videos:0 },
+  }]))
+  const {wrapper}=await render()
+  const picker=wrapper.get('input[type="file"]')
+  expect(picker.attributes('accept')).toBe('image/*')
+  Object.defineProperty(picker.element,'files',{configurable:true,value:[new File(['vid'],'clip.mp4',{type:'video/mp4'})]})
+  await picker.trigger('change');await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('当前模型不支持参考视频')
 })
 
 

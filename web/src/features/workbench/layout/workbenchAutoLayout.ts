@@ -51,8 +51,16 @@ const BARYCENTRIC_SWEEPS = 4;
 const HEADER_BAND_ORDER: Record<string, number> = {};
 const ASSET_PRELUDE_ORDER: Record<string, number> = {
   character: 0,
+  人物: 0,
+  Character: 0,
   object: 1,
+  场景: 1,
+  Scene: 1,
+  Location: 1,
   scene: 2,
+  物品: 2,
+  Item: 2,
+  Prop: 2,
 };
 
 function stringData(node: WorkbenchNode, ...keys: string[]) {
