@@ -67,6 +67,7 @@ interface ModelCategory {
 interface GroupSummary {
   key: string
   groupId: number
+  multiplier: number
   name: string
   shortName: string
   rateBadge: string
@@ -376,6 +377,10 @@ const selectedCategory = computed(() => categories.find(item => item.id === sele
 const isEditing = computed(() => editingConfigId.value !== null)
 const selectedConfigs = computed(() => configs.value.filter(item => configTaskTypes(item).some(value => selectedCategory.value.taskTypes.includes(value))))
 
+function groupMultiplierRank(value?: number | null): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : Number.POSITIVE_INFINITY
+}
+
 const categoryGroups = computed<GroupSummary[]>(() => {
   const map = new Map<string, GroupSummary>()
   for (const item of selectedConfigs.value) {
@@ -383,15 +388,18 @@ const categoryGroups = computed<GroupSummary[]>(() => {
     const rawName = (item.group_name || '').trim()
     if (!key && !rawName) continue
     const effectiveKey = key || rawName
+    const multiplier = groupMultiplierRank(item.group_multiplier)
     const existing = map.get(effectiveKey)
     if (existing) {
       existing.totalCount += 1
       if (item.is_active) existing.activeCount += 1
+      if (multiplier < existing.multiplier) existing.multiplier = multiplier
       if (!existing.description && item.group_description) existing.description = item.group_description
     } else {
       map.set(effectiveKey, {
         key: effectiveKey,
         groupId: item.group_id ?? 9999,
+        multiplier,
         name: rawName || effectiveKey,
         shortName: formatGroupShortName(rawName) || rawName || effectiveKey,
         rateBadge: formatGroupRateBadge(rawName, item.group_multiplier),
@@ -401,7 +409,7 @@ const categoryGroups = computed<GroupSummary[]>(() => {
       })
     }
   }
-  return [...map.values()].sort((a, b) => a.groupId - b.groupId || a.name.localeCompare(b.name, 'zh-CN'))
+  return [...map.values()].sort((a, b) => a.multiplier - b.multiplier || a.groupId - b.groupId || a.name.localeCompare(b.name, 'zh-CN'))
 })
 
 const customCategoryConfigs = computed(() => selectedConfigs.value.filter(item => !itemGroupKey(item) && !(item.group_name || '').trim()))
@@ -444,6 +452,7 @@ const filteredConfigs = computed(() => {
   return [...list].sort((a, b) => (
     Number(Boolean(b.is_default)) - Number(Boolean(a.is_default))
     || Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
+    || groupMultiplierRank(a.group_multiplier) - groupMultiplierRank(b.group_multiplier)
     || (a.group_id ?? 9999) - (b.group_id ?? 9999)
     || a.name.localeCompare(b.name, 'zh-CN')
   ))

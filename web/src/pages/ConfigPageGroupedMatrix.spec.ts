@@ -481,4 +481,93 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
 
     wrapper.unmount()
   })
+
+  it('sorts channel groups and models by group_multiplier ascending before group_id', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 1, label: '对话' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 201,
+            name: '高倍率老分组模型',
+            model: 'high-rate-model',
+            scope: 'studio_platform',
+            task_type: 1,
+            task_types: [1],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: false,
+            concurrency: 2,
+            group_id: 12,
+            group_key: 'grp-12',
+            group_name: '官方直转高稳',
+            group_multiplier: 0.33,
+          },
+          {
+            id: 202,
+            name: '无倍率分组模型',
+            model: 'no-rate-model',
+            scope: 'studio_platform',
+            task_type: 1,
+            task_types: [1],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: false,
+            concurrency: 2,
+            group_id: 5,
+            group_key: 'grp-5',
+            group_name: '默认常规分组',
+            group_multiplier: null,
+          },
+          {
+            id: 203,
+            name: '福利低倍率新分组模型',
+            model: 'welfare-model',
+            scope: 'studio_platform',
+            task_type: 1,
+            task_types: [1],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: false,
+            concurrency: 2,
+            group_id: 43,
+            group_key: 'grp-43',
+            group_name: '猫影福利分组',
+            group_multiplier: 0.05,
+          },
+        ],
+      },
+    } as never)
+
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: ConfigPage }] })
+    const wrapper = mount(ConfigPage, { global: { plugins: [pinia, router], components: { AppButton } } })
+    await flushPromises()
+
+    const navTexts = wrapper.findAll('.group-nav-item').map(btn => btn.text())
+    expect(navTexts).toHaveLength(4) // 全部 + 3 groups
+    expect(navTexts[1]).toContain('猫影福利分组')
+    expect(navTexts[2]).toContain('官方直转高稳')
+    expect(navTexts[3]).toContain('默认常规分组')
+
+    const cardTexts = wrapper.findAll('.model-config-card').map(card => card.text())
+    expect(cardTexts[0]).toContain('福利低倍率新分组模型')
+    expect(cardTexts[1]).toContain('高倍率老分组模型')
+    expect(cardTexts[2]).toContain('无倍率分组模型')
+
+    wrapper.unmount()
+  })
 })

@@ -125,9 +125,9 @@ class _JsonCreativeStreamProjector:
                 elif c == ',':
                     if self.containers and self.containers[-1] == '{':
                         self.expecting_key[-1] = True
-                elif c == '"':
+                elif c == '"' and self.containers:
                     self.in_string = True
-                    self.reading_key = bool(self.containers and self.containers[-1] == '{' and self.expecting_key[-1])
+                    self.reading_key = bool(self.containers[-1] == '{' and self.expecting_key[-1])
                     if self.reading_key:
                         self.key_buf.clear()
                     else:
@@ -140,6 +140,25 @@ def parse_strict_json(raw: str):
     text = raw.strip()
     fenced = re.fullmatch(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.IGNORECASE)
     return json.loads(fenced[1] if fenced else text)
+
+
+def parse_strict_json_parts(parts) -> dict:
+    """Decode strict JSON from model TextParts, tolerating leading Responses commentary items."""
+    text_parts = [part.content for part in parts if isinstance(part, TextPart) and part.content and part.content.strip()]
+    joined = ''.join(text_parts)
+    try:
+        return parse_strict_json(joined)
+    except json.JSONDecodeError:
+        if len(text_parts) > 1:
+            # OpenAI Responses models may emit a leading `commentary` message TextPart before the final JSON message TextPart.
+            for candidate in reversed(text_parts):
+                try:
+                    parsed = parse_strict_json(candidate)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(parsed, dict):
+                    return parsed
+        raise
 
 
 def require_text_execution(params):
@@ -387,7 +406,7 @@ async def generate(execution, facts: dict) -> dict:
         if response.finish_reason != 'stop':
             raise ValueError(localized_message('模型未完整返回结果，请调整输出上限或模型后重试'))
         # Decode JSON once; field instructions are supplied up front, without output validators or repairs.
-        return parse_strict_json(''.join(part.content for part in response.parts if isinstance(part, TextPart)))
+        return parse_strict_json_parts(response.parts)
 
     try:
         payload = await execute_step(params['task_id'], key, invoke, external=True,
