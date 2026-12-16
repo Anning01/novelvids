@@ -862,13 +862,14 @@ async function resumeActiveGenerations() {
   } finally { discoveringGenerations = false }
 }
 
-async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: number[]; modelConfigId: number; concurrency: number; clarity: string; ratio: string; outputFormat: string; generationCount: number; sceneReferenceLayout?: 'scene_four_view' | 'scene_single_view' }) {
+async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: number[]; modelConfigId: number; concurrency: number; clarity: string; ratio: string; outputFormat: string; generationCount: number; sceneReferenceLayout?: 'scene_four_view' | 'scene_single_view'; regenerateExisting?: boolean }) {
   if (batchGenerating.value) return
+  const allowExisting = Boolean(options.regenerateExisting)
   const selected = new Set(options.assetIds)
-  const targets = assets.value.filter(asset => selected.has(asset.id) && !asset.main_image && !generatingTargets.value.has(`asset:${asset.id}`))
+  const targets = assets.value.filter(asset => selected.has(asset.id) && (allowExisting || !asset.main_image) && !generatingTargets.value.has(`asset:${asset.id}`))
   const selectedVariants = new Set(options.variantIds || [])
   const variants = assets.value.flatMap(asset => (asset.variants || []).filter(variant => selectedVariants.has(variant.id)
-    && !variant.images.length && !generatingTargets.value.has(`variant:${variant.id}`)))
+    && (allowExisting || !variant.images.length) && !generatingTargets.value.has(`variant:${variant.id}`)))
   if (!targets.length && !variants.length) return
   const targetAssetIds = new Set([...targets.map(asset => asset.id), ...variants.map(variant => variant.asset_id)])
 
@@ -884,6 +885,7 @@ async function batchGenerateAssets(options: { assetIds: number[]; variantIds?: n
       asset_ids: targets.map(asset => asset.id),
       ...(variants.length ? { variant_ids: variants.map(variant => variant.id) } : {}),
       ...(options.sceneReferenceLayout ? { scene_reference_layout: options.sceneReferenceLayout } : {}),
+      ...(allowExisting ? { regenerate_existing: true } : {}),
       model_config_id: options.modelConfigId,
       clarity: options.clarity,
       aspect_ratio: options.ratio,

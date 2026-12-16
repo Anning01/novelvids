@@ -104,12 +104,12 @@ async def rasterize(vector: Path, image: Path):
 
 async def provider_image(scene, source):
     if source == f"/api/scene/{scene.id}/blocking-map.svg":
-        from prompts.skills.scripts.draw_blocking import draw
+        from services.storyboard.blocking_staging import render_scene_svg
         plan = drawable_plan(scene.prompt_params)
         if plan is None:
             raise HTTPException(422, localized_message("空间定位图数据无效，请重新生成空间定位图"))
         try:
-            svg = draw(plan.model_dump(exclude_none=True)).encode()
+            svg = render_scene_svg(scene, plan).encode()
         except (KeyError, TypeError, ValueError) as error:
             raise HTTPException(422, localized_message("空间定位图无法转为视频参考图，请提供 PNG 定位图")) from error
     else:

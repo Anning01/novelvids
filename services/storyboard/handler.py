@@ -221,6 +221,7 @@ class StoryboardTaskHandler(BaseTaskHandler):
         await chapter.refresh_from_db(fields=["episode_pacing"])
         objects = CreationObjects(chapter.novel_id)
         scenes_created = []
+        layouts = {}
         strategy = storyboard_strategy_factory.resolve(storyboard_strategy)
         await chapter.fetch_related("novel")
         from services.story_memory.context import saved_binding
@@ -267,8 +268,6 @@ class StoryboardTaskHandler(BaseTaskHandler):
                 prompt_params["source_scene_number"] = source_numbers[shot.sequence - 1]
             if shot.duration_split_part is not None:
                 prompt_params["duration_split_part"] = shot.duration_split_part
-            if shot.blocking_map:
-                prompt_params["blocking_map"] = shot.blocking_map.model_dump(exclude_none=True)
             if shot.segments:
                 prompt_params["segments"] = [segment.model_dump() for segment in shot.segments]
             if shot.visible_asset_names is not None:
@@ -333,6 +332,15 @@ class StoryboardTaskHandler(BaseTaskHandler):
                     opt_model_type: {"prompt": opt_text, "input": ""},
                 }
                 prompt = opt_text
+            if shot.blocking_map:
+                from services.storyboard.blocking_staging import prompt_signature, stage
+                source = shot.blocking_map
+                if source.layout:
+                    key = (source.layout.id, source.layout.name, source.orientation)
+                    source = source.model_copy(update={'layout': layouts.setdefault(key, source.layout)})
+                plan = stage(source, prompt, entities or [])
+                prompt_params['blocking_map'] = plan.model_dump(exclude_none=True)
+                prompt_params['blocking_prompt_signature'] = prompt_signature(prompt)
             if chapter.novel.storyboard_enabled:
                 import json
                 from prompts.skills.scripts.storyboard_sheets import prepare
@@ -340,6 +348,8 @@ class StoryboardTaskHandler(BaseTaskHandler):
                 templates = json.loads(read_skill("storyboard_sheet_templates"))[normalize_prompt_language(prompt_language)]
                 data = shot.model_dump()
                 data["prompt"] = generic_prompt
+                if shot.blocking_map:
+                    data["blocking_map"] = prompt_params["blocking_map"]
                 prompt_params["storyboard_sheet"] = prepare({"shots": [data]}, templates)[0]
             # 镜头实际引用的资产 ID，持久化到 scene.assets（与画布工作流共用同一份引用数据）
             referenced_asset_ids = list(dict.fromkeys(

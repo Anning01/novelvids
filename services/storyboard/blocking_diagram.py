@@ -11,8 +11,8 @@ from pydantic import ValidationError
 
 from schemas.scene import BlockingMap
 
-ASSET_KINDS = {'person', 'animal', 'prop', 'anchor'}
-MINIMUM_POINTS = {'wall': 2, 'opening': 2, 'path': 3, 'footprint': 3}
+ASSET_KINDS = {'person', 'animal', 'prop', 'anchor', 'light'}
+MINIMUM_POINTS = {'wall': 2, 'opening': 2, 'path': 3, 'footprint': 3, 'solid': 3, 'ground': 3, 'dimension': 2}
 
 
 def _rounded_number(value):
@@ -69,6 +69,7 @@ def _assets(values):
             'kind': kind if kind in ASSET_KINDS else 'anchor',
             'heading': _heading(value.get('heading')),
             'route': _points(value.get('route')),
+            'move_camera': max(0, _rounded_number(value.get('move_camera')) or 0) or None,
         })
     return assets
 
@@ -127,7 +128,13 @@ def _cameras(values, names):
         if not target:
             # Dropping a camera would change the numbering used by the shot prompt.
             return []
+        subjects = [_match_subject(_text(s), names) for s in _items(value.get('subjects'))]
+        order = [_match_subject(_text(s), names) for s in _items(value.get('screen_order'))]
         cameras.append({
+            'screen_order': list(dict.fromkeys(s for s in order if s)),
+            'subjects': [s for s in subjects if s and s != target],
+            'phase': value.get('phase') if value.get('phase') in ('move', 'end') else 'start',
+            'cross_axis': value.get('cross_axis') is True,
             **origin, 'target': target, 'frame': _frame(value.get('frame'), origin),
             'framing': _text(value.get('framing')), 'beat': _text(value.get('beat')),
         })

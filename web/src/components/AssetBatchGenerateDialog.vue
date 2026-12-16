@@ -26,6 +26,7 @@ interface BatchGenerateOptions {
   outputFormat: string
   generationCount: number
   sceneReferenceLayout: SceneReferenceLayout
+  regenerateExisting?: boolean
 }
 
 const props = defineProps<{
@@ -44,6 +45,7 @@ const models = ref<ImageGenerationModel[]>([])
 const modelId = ref('')
 const imageParameters = ref<ImageGenerationParameters>({ clarity: '1.5K', aspectRatio: '16:9', outputFormat: 'png', generationCount: 1 })
 const sceneReferenceLayout = ref<SceneReferenceLayout>(SCENE_FOUR_VIEW)
+const includeCompleted = ref(false)
 const selectedIds = ref<string[]>([])
 const loadingModels = ref(false)
 
@@ -69,7 +71,9 @@ const isGenerating = (target: GenerationTarget) => props.generatingTargets
   ? props.generatingTargets.has(target.key) : props.generatingIds.has(target.assetId)
 const hasFailed = (target: GenerationTarget) => props.failedTargets
   ? props.failedTargets.has(target.key) : props.failedIds.has(target.assetId)
-const eligibleAssets = computed(() => targets.value.filter(target => !target.image && !isGenerating(target)))
+const missingAssets = computed(() => targets.value.filter(target => !target.image && !isGenerating(target)))
+const eligibleAssets = computed(() => targets.value.filter(target => !isGenerating(target)))
+const bulkSelectableAssets = computed(() => (includeCompleted.value ? eligibleAssets.value : missingAssets.value))
 const selectedTargets = computed(() => {
   const selected = new Set(selectedIds.value.filter(key => eligibleAssets.value.some(target => target.key === key)))
   for (const key of selected) {
@@ -78,7 +82,7 @@ const selectedTargets = computed(() => {
     if (!asset || !target) continue
     const variant = asset.variants?.find(item => item.id === target.variantId)
     for (const dependency of imageDependencyKeys(asset, variant)) {
-      if (eligibleAssets.value.some(item => item.key === dependency)) selected.add(dependency)
+      if (missingAssets.value.some(item => item.key === dependency)) selected.add(dependency)
     }
   }
   return eligibleAssets.value.filter(target => selected.has(target.key))
@@ -99,11 +103,12 @@ const estimatedCost = computed(() => selectedTargets.value.reduce((sum, target) 
   const variant = asset.variants?.find(item => item.id === target.variantId)
   return sum + estimateAssetImageCost(selectedModel.value, imageParameters.value, imageReferenceCount(asset, variant, props.assets))
 }, 0))
-const allSelected = computed(() => Boolean(eligibleAssets.value.length) && eligibleAssets.value.every(asset => selectedIds.value.includes(asset.key)))
+const allSelected = computed(() => Boolean(bulkSelectableAssets.value.length) && bulkSelectableAssets.value.every(asset => selectedIds.value.includes(asset.key)))
 const canGenerate = computed(() => selectedTargets.value.length > 0 && Boolean(modelId.value) && !props.submitting)
 
 function reset() {
   selectedIds.value = []
+  includeCompleted.value = false
   imageParameters.value = { clarity: '1.5K', aspectRatio: '16:9', outputFormat: 'png', generationCount: 1 }
   sceneReferenceLayout.value = SCENE_FOUR_VIEW
 }
@@ -126,7 +131,11 @@ async function loadModels() {
 }
 
 function toggleAll() {
-  selectedIds.value = allSelected.value ? [] : eligibleAssets.value.map(asset => asset.key)
+  const bulkIds = new Set(bulkSelectableAssets.value.map(asset => asset.key))
+  if (!bulkIds.size) return
+  selectedIds.value = allSelected.value
+    ? selectedIds.value.filter(id => !bulkIds.has(id))
+    : [...new Set([...selectedIds.value, ...bulkIds])]
 }
 
 function assetsForType(type: AssetTypeEnum) {
@@ -134,7 +143,7 @@ function assetsForType(type: AssetTypeEnum) {
 }
 
 function eligibleAssetsForType(type: AssetTypeEnum) {
-  return eligibleAssets.value.filter(asset => asset.asset_type === type)
+  return bulkSelectableAssets.value.filter(asset => asset.asset_type === type)
 }
 
 function selectedCountForType(type: AssetTypeEnum) {
@@ -166,6 +175,7 @@ function assetTypeLabel(type: AssetTypeEnum) {
 function submit() {
   if (!canGenerate.value) return
   const model = selectedModel.value
+  const hasExistingSelection = selectedTargets.value.some(target => Boolean(target.image))
   emit('generate', {
     assetIds: selectedTargets.value.filter(target => selectedIds.value.includes(target.key) && target.variantId === undefined).map(target => target.assetId),
     variantIds: selectedTargets.value.flatMap(target => !selectedIds.value.includes(target.key) || target.variantId === undefined ? [] : [target.variantId]),
@@ -176,6 +186,7 @@ function submit() {
     outputFormat: imageParameters.value.outputFormat,
     generationCount: 1,
     sceneReferenceLayout: sceneReferenceLayout.value,
+    ...(hasExistingSelection ? { regenerateExisting: true } : {}),
   })
 }
 
@@ -208,8 +219,14 @@ watch(selectedModel, model => {
         </header>
 
         <div class="batch-dialog__body">
-          <p>{{ tr('可一次选择角色、场景、道具的基础形象和衍生形态；已有图片或正在生成的项目会自动跳过。') }}</p>
-          <p>{{ tr('先生成主形象，再自动引用主形象生成衍生形态。缺少的引用图会加入本批次；引用图失败时，后续形态保持等待。') }}</p>
+          <p>{{ tr('可一次选择角色、场景、道具的基础形象和衍生形态；已生成项目也可勾选重新生成，正在生成的项目会自动跳过。') }}</p>
+          <div class="batch-guide-row">
+            <p>{{ tr('先生成主形象，再自动引用主形象生成衍生形态。缺少的引用图会加入本批次；引用图失败时，后续形态保持等待。') }}</p>
+            <label class="batch-include-toggle" :class="{ 'is-active': includeCompleted }">
+              <input v-model="includeCompleted" type="checkbox" class="batch-checkbox" data-test="batch-include-completed" />
+              <span>{{ tr('批量选择包含已生成') }}</span>
+            </label>
+          </div>
           <div class="batch-types" role="group" :aria-label="tr('按资产类型选择')">
             <label
               v-for="type in assetTypes"
@@ -225,7 +242,7 @@ watch(selectedModel, model => {
                 :disabled="!eligibleAssetsForType(type.value).length"
                 @change="toggleType(type.value)"
               />
-              <span><strong>{{ type.label }}</strong><small>{{ selectedCountForType(type.value) }}/{{ eligibleAssetsForType(type.value).length }} {{ tr('待生成') }}</small></span>
+              <span><strong>{{ type.label }}</strong><small>{{ selectedCountForType(type.value) }}/{{ eligibleAssetsForType(type.value).length }} {{ includeCompleted ? tr('可选生成') : tr('待生成') }}</small></span>
               <AppBadge tone="neutral" size="sm">{{ tr('共') }} {{ assetsForType(type.value).length }} {{ tr('个') }}</AppBadge>
             </label>
           </div>
@@ -235,7 +252,7 @@ watch(selectedModel, model => {
               v-for="target in targets"
               :key="target.key"
               class="batch-asset"
-              :class="{ 'is-selected': selectedTargets.some(item => item.key === target.key), 'is-disabled': target.image || isGenerating(target) }"
+              :class="{ 'is-selected': selectedTargets.some(item => item.key === target.key), 'is-disabled': isGenerating(target) }"
             >
               <input
                 type="checkbox"
@@ -243,14 +260,15 @@ watch(selectedModel, model => {
                 @change="toggleTarget(target.key, $event)"
                 class="batch-checkbox"
                 :value="target.key"
-                :disabled="Boolean(target.image) || isGenerating(target) || automaticTarget(target.key)"
+                :disabled="isGenerating(target) || automaticTarget(target.key)"
               />
               <span class="batch-thumb"><img v-if="target.image" :src="target.thumbnail || target.image" alt="" /><ImageIcon v-else :size="18" /></span>
               <span class="batch-copy"><strong :title="target.name">{{ target.name }}</strong><small>{{ assetTypeLabel(target.asset_type) }} · {{ target.form }} · {{ target.description || tr('尚未填写描述') }}</small></span>
-              <AppBadge v-if="target.image" class="batch-status" tone="warning" size="sm">{{ tr('已完成，不重复生成') }}</AppBadge>
-              <AppBadge v-else-if="isGenerating(target)" class="batch-status is-running" tone="accent" size="sm"><LoaderCircle :size="12" />{{ waitingTargets?.has(target.key) ? tr('等待参考图') : tr('生成中') }}</AppBadge>
+              <AppBadge v-if="isGenerating(target)" class="batch-status is-running" tone="accent" size="sm"><LoaderCircle :size="12" />{{ waitingTargets?.has(target.key) ? tr('等待参考图') : tr('生成中') }}</AppBadge>
               <AppBadge v-else-if="automaticTarget(target.key)" class="batch-status" tone="neutral" size="sm">{{ tr('自动加入的参考图') }}</AppBadge>
               <AppBadge v-else-if="hasFailed(target)" class="batch-status" tone="danger" size="sm">{{ tr('上次失败，可重试') }}</AppBadge>
+              <AppBadge v-else-if="target.image && selectedTargets.some(item => item.key === target.key)" class="batch-status" tone="warning" size="sm">{{ tr('将重新生成') }}</AppBadge>
+              <AppBadge v-else-if="target.image" class="batch-status" tone="success" size="sm">{{ tr('已生成') }}</AppBadge>
               <AppBadge v-else class="batch-status" tone="accent" size="sm">{{ tr('待生成') }}</AppBadge>
             </label>
           </div>
@@ -283,7 +301,7 @@ watch(selectedModel, model => {
             </div>
           </div>
           <div class="batch-actions">
-            <AppButton type="button" variant="soft" :disabled="!eligibleAssets.length" @click="toggleAll">{{ allSelected ? tr('取消全选') : tr('全选') }}</AppButton>
+            <AppButton type="button" variant="soft" :disabled="!bulkSelectableAssets.length" @click="toggleAll">{{ allSelected ? tr('取消全选') : tr('全选') }}</AppButton>
             <AppButton type="button" variant="secondary" @click="emit('close')">{{ tr('取消') }}</AppButton>
             <AppButton type="button" variant="primary" :disabled="!canGenerate" :loading="submitting" @click="submit"><Sparkles v-if="!submitting" :size="15" />{{ tr('生成') }} {{ selectedTargets.length }} {{ tr('个') }}<BillingPriceTag v-if="!submitting" :cost="estimatedCost" :pricing="selectedModel?.pricing" /></AppButton>
           </div>
@@ -300,7 +318,14 @@ watch(selectedModel, model => {
 .batch-dialog__header > span { display: grid; width: 44px; height: 44px; place-items: center; border-radius: 14px; color: var(--app-accent); background: var(--app-surface); box-shadow: 0 8px 22px rgb(73 75 159 / 10%); }
 .batch-dialog__header h2 { margin: 2px 0 0; color: var(--app-text); font-size: 19px; }
 .batch-dialog__body { min-height: 0; overflow: auto; padding: 16px 22px 18px; }
-.batch-dialog__body > p { margin: 0 0 12px; color: var(--app-text-secondary); font-size: 12px; line-height: 1.6; }
+.batch-dialog__body > p { margin: 0 0 8px; color: var(--app-text-secondary); font-size: 12px; line-height: 1.6; }
+.batch-guide-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.batch-guide-row > p { margin: 0; color: var(--app-text-secondary); font-size: 12px; line-height: 1.6; }
+.batch-include-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 10px; border-radius: 9px; color: var(--app-text-secondary); background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); font-size: 12px; font-weight: 550; cursor: pointer; user-select: none; white-space: nowrap; }
+.batch-include-toggle:hover { color: var(--app-text); }
+.batch-include-toggle.is-active { color: var(--app-accent); background: var(--app-accent-soft); box-shadow: inset 0 0 0 1px var(--app-accent); }
+.batch-include-toggle:focus-within { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.batch-include-toggle .batch-checkbox { width: 15px; height: 15px; }
 .batch-types { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 9px; margin-bottom: 14px; }
 .batch-type { display: grid; min-height: 58px; grid-template-columns: 22px minmax(0,1fr) auto; align-items: center; gap: 9px; padding: 9px 11px; border-radius: 13px; color: var(--app-text-secondary); background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); cursor: pointer; text-align: left; }
 .batch-type > span:nth-child(2) { display: grid; min-width: 0; gap: 3px; }

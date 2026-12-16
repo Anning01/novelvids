@@ -148,6 +148,7 @@ class AssetReferenceBatchCreate(BaseModel):
     aspect_ratio: str = Field(min_length=1)
     output_format: str = Field(min_length=1)
     scene_reference_layout: Optional[Literal['scene_four_view', 'scene_single_view']] = None
+    regenerate_existing: bool = False
 
     @model_validator(mode='after')
     def require_targets(self):
@@ -176,6 +177,8 @@ class AssetGenerationRecordOut(BaseModel):
     clarity: Optional[str] = None
     aspect_ratio: Optional[str] = None
     output_format: Optional[str] = None
+    reference_images: list[str] = Field(default_factory=list)
+    image_reference_bindings: list[dict] = Field(default_factory=list)
     created_at: datetime
     finished_at: Optional[datetime] = None
 
@@ -185,6 +188,11 @@ class AssetGenerationRecordOut(BaseModel):
         self.images = [original for original, _thumbnail, _preview in resolved if original]
         self.image_thumbnails = [thumbnail for _original, thumbnail, _preview in resolved]
         self.image_previews = [preview for _original, _thumbnail, preview in resolved]
+        self.reference_images = [
+            resolved_ref
+            for image in self.reference_images or []
+            if (resolved_ref := _image_urls(image)[0])
+        ]
         return self
 
 

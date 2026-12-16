@@ -57,19 +57,20 @@ class PlanAsset(PlanPoint):
 
 
     asset_name: str | None = Field(None, description="多个实体实例共享的登记资产名")
-    kind: Literal["person", "animal", "prop", "anchor"] = "anchor"
+    kind: Literal["person", "animal", "prop", "anchor", "light"] = "anchor"
     heading: int | None = Field(None, ge=0, lt=360)
     route: list[PlanPoint] = Field(default_factory=list)
+    move_camera: int | None = Field(None, ge=1, description="走位发生在哪个机位，按 1 起算")
 
 
 class PlanFeature(BaseModel):
     name: str = Field(min_length=1)
-    kind: Literal["wall", "opening", "path", "footprint"]
+    kind: Literal["wall", "opening", "path", "footprint", "solid", "ground", "dimension"]
     points: list[PlanPoint] = Field(min_length=2)
 
     @model_validator(mode="after")
     def polygon_has_area(self):
-        if self.kind in {"path", "footprint"} and len(self.points) < 3:
+        if self.kind in {"path", "footprint", "solid", "ground"} and len(self.points) < 3:
             raise ValueError("An area needs at least three points")
         return self
 
@@ -88,6 +89,10 @@ class PlanCamera(PlanPoint):
     frame: tuple[PlanPoint, PlanPoint] | None = None
     framing: str = ""
     beat: str = ""
+    subjects: list[str] = Field(default_factory=list, description="除 target 外需同框的图上主体")
+    screen_order: list[str] = Field(default_factory=list, description="明确指定的画面从左到右主体顺序")
+    phase: Literal["start", "move", "end"] = "start"
+    cross_axis: bool = Field(False, description="分镜明确要求越轴或重建动作轴")
 
 
 class BlockingMap(BaseModel):
@@ -113,7 +118,10 @@ class BlockingMap(BaseModel):
                 a, b = camera.frame
                 if (a.x-camera.x)*(b.y-camera.y) == (b.x-camera.x)*(a.y-camera.y):
                     raise ValueError("Camera field of view needs three non-collinear points")
-        if len(names) != len(self.assets) or any(camera.target not in names for camera in self.cameras):
+        if len(names) != len(self.assets) or any(
+            camera.target not in names or not set(camera.subjects + camera.screen_order) <= names
+            for camera in self.cameras
+        ):
             raise ValueError(localized_message("空间定位图的标注名须唯一，每个机位须指向图中已标记的目标"))
         return self
 

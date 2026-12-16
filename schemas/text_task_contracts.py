@@ -57,15 +57,18 @@ def _blocking_schema(blocking_maps: bool):
     point = _object(point_fields)
     layout = _object({'id': _STRING, 'name': _STRING, 'orientation': _STRING,
         'features': _array(_object({'name': _STRING,
-            'kind': {'type': 'string', 'enum': ['wall', 'opening', 'path', 'footprint']}, 'points': _array(point)}))})
+            'kind': {'type': 'string', 'enum': ['wall', 'opening', 'path', 'footprint', 'ground', 'solid', 'dimension']}, 'points': _array(point)}))})
     return _object({'orientation': _STRING, 'layout': _nullable(layout),
         'axis': _nullable(_object({'first': _STRING, 'second': _STRING})),
         'assets': _array(_object({**point_fields, 'name': _STRING, 'asset_name': {'type': ['string', 'null']},
             'end': _nullable(point), 'facing': _STRING,
-            'kind': {'type': 'string', 'enum': ['person', 'animal', 'prop', 'anchor']},
-            'heading': {'type': ['integer', 'null'], 'minimum': 0, 'maximum': 359}, 'route': _array(point)})),
+            'kind': {'type': 'string', 'enum': ['person', 'animal', 'prop', 'anchor', 'light']},
+            'heading': {'type': ['integer', 'null'], 'minimum': 0, 'maximum': 359}, 'route': _array(point),
+            'move_camera': {'type': ['integer', 'null'], 'minimum': 1}})),
         'cameras': _array(_object({**point_fields, 'target': _STRING,
-            'frame': _nullable(_object({'left': point, 'right': point})), 'framing': _STRING, 'beat': _STRING}))})
+            'frame': _nullable(_object({'left': point, 'right': point})), 'framing': _STRING, 'beat': _STRING,
+            'subjects': _STRINGS, 'screen_order': _STRINGS, 'phase': {'type': 'string', 'enum': ['start', 'move', 'end']},
+            'cross_axis': {'type': 'boolean'}}))})
 
 
 def storyboard_contract(duration_range, blocking_maps, *, include_model_prompt=False):
@@ -88,12 +91,12 @@ def storyboard_contract(duration_range, blocking_maps, *, include_model_prompt=F
         'source_scene_number': {'type': ['string', 'null']},
         'duration_split_part': {'type': ['integer', 'null'], 'minimum': 2},
         'segments': {**_array(segment), 'description': '同一次生成内的机位序列。观看重点改变并切机位时，依次写全各机位与切点动机，秒数合计为本段时长；连续单机位留空。'},
-        'blocking_map': blocking,
         **({'model_prompt': {
             'type': 'string',
             'minLength': 1,
             'description': '按所附目标视频模型专项优化 Skill 完整规范直出的本镜最终视频提示词正文；必须保留本镜全部 @{资产名} / @{资产名#形态名} 身份引用标记。',
         }} if include_model_prompt else {}),
+        'blocking_map': blocking,
     })
     return _object({'shots': {'type': 'array', 'items': shot, 'minItems': 1, 'maxItems': 200}})
 
@@ -201,12 +204,12 @@ def storyboard_director_1_5_contract(duration_range, blocking_maps, *, include_m
             'description': '导演级连续子镜头序列，按剧情节奏编排多景别、俯仰/过肩机位与微表情动作。',
         },
         'transition': {'type': 'string', 'description': '本分镜末镜落幅姿态与下一分镜的接戏锚点。'},
-        'blocking_map': _blocking_schema(blocking_maps),
         **({'model_prompt': {
             'type': 'string',
             'minLength': 1,
             'description': '按所附目标视频模型专项优化 Skill 完整规范，将本分镜全部子镜头（cuts）无损编译出的最终视频提示词正文；必须保留本分镜全部 @{资产名} / @{资产名#形态名} 身份引用标记。',
         }} if include_model_prompt else {}),
+        'blocking_map': _blocking_schema(blocking_maps),
     })
     return _object({
         'visual_style_anchor': {

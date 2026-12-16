@@ -242,6 +242,8 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
             ).using_db(connection)
             for t in active_tasks:
                 if t.request_params.get("chapter_id") == chapter_id:
+                    if t.request_params.get("operation") == "blocking_maps":
+                        raise HTTPException(409, localized_message("请等待空间定位图任务完成后再生成分镜"))
                     # 已有进行中的任务：直接返回该任务，前端继续轮询，
                     # 避免离开页面再返回时重复提交被 400 拒绝
                     if t.request_params.get("sheet_model_config_id") != sheet_model_config_id:

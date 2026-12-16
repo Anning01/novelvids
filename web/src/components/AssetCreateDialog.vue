@@ -78,6 +78,7 @@ type AssetEditorFormSnapshot = {
   reference_layout: string
   generation_reference_images: string[]
   model_config_id: number | null
+  identity_reference_omitted?: boolean
   image_parameters: {
     clarity: string
     aspect_ratio: string
@@ -231,26 +232,182 @@ const projectPages = ref(0)
 let previousBodyOverflow = ''
 let generationController: AbortController | null = null
 const formDrafts = new Map<string, AssetEditorFormSnapshot>()
+const initializedVariantRefs = new Map<string, string>()
+const EXPLICIT_REFERENCE_MENTION_RE = /@\{?(?:参考图\s*|图片\s*)\d+\}?(?![0-9])/
 const isEditing = computed(() => Boolean(props.asset))
 const referenceImagePreviews = computed(() => [
   ...referenceImages.value.map((url, index) => ({ key: `persisted:${url}:${index}`, url })),
   ...pendingReferenceImages.value.map((item, index) => ({ key: `pending:${item.file.name}:${index}`, url: item.previewUrl })),
 ])
-const referenceMentions = computed<MaterialMention[]>(() => referenceImagePreviews.value.map((image, index) => ({
+interface AutoReferenceEntry {
+  key: string
+  name: string
+  shortRole: string
+  url: string
+  thumbnail?: string | null
+}
+const autoReferenceEntries = computed<AutoReferenceEntry[]>(() => {
+  const entries: AutoReferenceEntry[] = []
+  const seenKeys = new Set<string>()
+  const base = promptSourceAsset.value || props.asset
+  const baseImage = recoveredLibraryImage.value || base?.main_image || ''
+  if (variantDraft.value && base) {
+    const key = `asset:${base.id}`
+    seenKeys.add(key)
+    entries.push({
+      key,
+      name: base.canonical_name || tr('主形象'),
+      shortRole: tr('主形象'),
+      url: baseImage,
+      thumbnail: recoveredLibraryImage.value ? null : base.main_image_thumbnail,
+    })
+  }
+  const metadata = selectedVariant.value ? asRecord(selectedVariant.value.metadata) : asRecord(base?.metadata)
+  const deps = metadata.generation_reference_assets
+  if (Array.isArray(deps)) {
+    const knownAssets = [
+      ...(base ? [base] : []),
+      ...props.previewAssets.filter(item => item.id !== base?.id),
+    ]
+    for (const raw of deps) {
+      if (!raw || typeof raw !== 'object') continue
+      const refAssetId = Number((raw as Record<string, unknown>).asset_id)
+      const rawVariantId = (raw as Record<string, unknown>).variant_id
+      const refVariantId = typeof rawVariantId === 'number' ? rawVariantId : null
+      if (!Number.isFinite(refAssetId) || refAssetId <= 0) continue
+      const key = refVariantId !== null ? `variant:${refVariantId}` : `asset:${refAssetId}`
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      const targetAsset = knownAssets.find(item => item.id === refAssetId)
+      if (refVariantId !== null) {
+        const targetVariants = refAssetId === base?.id ? ownVariants.value : (targetAsset?.variants || [])
+        const targetVariant = targetVariants.find(item => item.id === refVariantId)
+        entries.push({
+          key,
+          name: targetVariant?.name || targetAsset?.canonical_name || tr('参考形态'),
+          shortRole: targetVariant?.name || tr('参考形态'),
+          url: targetVariant?.images?.[0] || '',
+          thumbnail: targetVariant?.image_thumbnails?.[0],
+        })
+      } else {
+        entries.push({
+          key,
+          name: targetAsset?.canonical_name || tr('参考资产'),
+          shortRole: targetAsset?.canonical_name || tr('参考资产'),
+          url: targetAsset?.main_image || '',
+          thumbnail: targetAsset?.main_image_thumbnail,
+        })
+      }
+    }
+  }
+  return entries
+})
+const resolvedReferenceSlots = computed(() => {
+  const manual = referenceImagePreviews.value.map((image, index) => ({
+    key: image.key,
+    url: image.url,
+    thumbnail: imageDerivativeUrl(image.url),
+    label: tr('参考图 {p0}', { p0: index + 1 }),
+    shortRole: '',
+    auto: false,
+  }))
+  const manualUrls = new Set(manual.map(item => item.url))
+  const slots = [...manual]
+  for (const entry of autoReferenceEntries.value) {
+    if (entry.url && manualUrls.has(entry.url)) continue
+    const slotNumber = slots.length + 1
+    slots.push({
+      key: `auto:${entry.key}`,
+      url: entry.url,
+      thumbnail: entry.thumbnail || (entry.url ? imageDerivativeUrl(entry.url) : ''),
+      label: tr('参考图 {p0} · {p1}', { p0: slotNumber, p1: entry.shortRole }),
+      shortRole: entry.shortRole,
+      auto: true,
+    })
+  }
+  return slots
+})
+const referenceMentions = computed<MaterialMention[]>(() => resolvedReferenceSlots.value.map((slot, index) => ({
   nodeKey: `asset-reference-${index}`, edgeKey: `asset-reference-${index}`,
-  name: tr('参考图 {p0}', { p0: index + 1 }), syntax: `@{参考图${index + 1}}`,
-  prompt: '', previewUrl: mediaUrl(image.url), hasImage: true, mediaKind: 'image', mode: 'reference_image',
+  name: slot.auto ? `${tr('参考图 {p0}', { p0: index + 1 })} · ${slot.shortRole}` : tr('参考图 {p0}', { p0: index + 1 }),
+  syntax: `@{参考图${index + 1}}`,
+  prompt: '',
+  previewUrl: slot.url ? mediaUrl(slot.url) : '',
+  hasImage: Boolean(slot.url),
+  mediaKind: 'image',
+  mode: 'reference_image',
 })))
-const referenceStripItems = computed<ReferenceMediaStripItem[]>(() => referenceImagePreviews.value.map((image, index) => ({
-  key: image.key,
+const referenceStripItems = computed<ReferenceMediaStripItem[]>(() => resolvedReferenceSlots.value.map((slot, index) => ({
+  key: slot.key,
   kind: 'image',
-  label: tr('参考图 {p0}', { p0: index + 1 }),
-  url: mediaUrl(image.url),
-  thumbnailUrl: mediaUrl(imageDerivativeUrl(image.url)),
-  fallbackUrl: mediaUrl(image.url),
+  label: slot.label,
+  url: slot.url ? mediaUrl(slot.url) : '',
+  thumbnailUrl: slot.thumbnail ? mediaUrl(slot.thumbnail) : '',
+  fallbackUrl: slot.url ? mediaUrl(slot.url) : '',
+  removable: !slot.auto,
+  unavailable: !slot.url,
+  unavailableLabel: slot.auto ? tr('待生成') : undefined,
+  unavailableTitle: slot.auto ? tr('依赖的参考图尚未生成，生成后将自动引入') : undefined,
   actionLabel: tr('引用参考图 {p0}', { p0: index + 1 }),
-  removeLabel: tr('移除图生图参考图片 {p0}', { p0: index + 1 }),
+  removeLabel: slot.auto ? undefined : tr('移除图生图参考图片 {p0}', { p0: index + 1 }),
 })))
+function buildEditableAutoReferencePrompt(): string {
+  if (!autoReferenceEntries.value.length) return ''
+  const manualUrls = referenceImagePreviews.value.map(item => item.url)
+  const bindings = autoReferenceEntries.value.map(entry => {
+    const manualIdx = entry.url ? manualUrls.indexOf(entry.url) : -1
+    const slotIdx = manualIdx >= 0
+      ? manualIdx
+      : resolvedReferenceSlots.value.findIndex(slot => slot.key === `auto:${entry.key}`)
+    return {
+      imageNumber: (slotIdx >= 0 ? slotIdx : 0) + 1,
+      name: entry.name,
+    }
+  })
+  const variantMeta = selectedVariant.value ? asRecord(selectedVariant.value.metadata) : {}
+  const changeReason = typeof variantMeta.change_reason === 'string'
+    ? variantMeta.change_reason.trim().replace(/[。.]+$/, '')
+    : ''
+  if (promptLanguage.value === 'zh') {
+    const labels = bindings.map(item => `@{参考图${item.imageNumber}}：${item.name}`).join('；')
+    const reasonClause = changeReason ? `本次形态变化：${changeReason}。` : ''
+    if (props.kind === 'scene') {
+      return `场景一致性参考：${labels}。沿用参考图未受损区域的地理方位、建筑材质风格与整体空间朝向以确认同一地点；严禁照搬参考图原有的完整地形、建筑、陈设轮廓或旧光影状态。${reasonClause}必须按下方目标设定彻底重绘地形削平、建筑坍塌、损毁残骸、年代沧桑或环境光影变化。`
+    }
+    if (props.kind === 'prop') {
+      return `道具一致性参考：${labels}。仅保留参考图同一器物的核心材质纹理、配色与工艺识别特征；严禁照搬参考图原有的完整几何轮廓、数量或摆放做局部修补。${reasonClause}必须按下方目标设定重新绘制改变后的外形轮廓、数量、断裂/开合或状态。`
+    }
+    return `资产一致性参考：${labels}。仅从参考图提取核心五官骨相与面部辨识特征以保持同一人物身份；严禁在参考图原像素上做局部修补，彻底废弃参考图原有的年龄感、身高头身比、体态、旧发型轮廓与旧装束，参考图中的旧年龄与装束不能覆盖当前目标形态设定。${reasonClause}必须按下方目标设定从头重新绘制该年龄与形态下的完整角色形象。`
+  }
+  const labels = bindings.map(item => `@{参考图${item.imageNumber}}: ${item.name}`).join('; ')
+  const reasonClause = changeReason ? ` Target change: ${changeReason}.` : ''
+  if (props.kind === 'scene') {
+    return `Location consistency references: ${labels}. Retain the geography, architectural material style and spatial orientation of undamaged areas from the reference image so this remains the same place. Do not copy the reference image's intact terrain, buildings, furnishings or old lighting; reference geometry or condition must not override the target form.${reasonClause} Redraw any terrain alteration, collapse, structural destruction, aging or lighting change fully according to the target design below.`
+  }
+  if (props.kind === 'prop') {
+    return `Prop consistency references: ${labels}. Preserve only the same prop's core material texture, palette and craftsmanship cues. Discard the reference image's original intact silhouette, count and arrangement; do not merely inpaint over the original shape, and reference condition or count must not override the target form.${reasonClause} Redraw the updated geometry, count, fracture, open/closed state or wear fully according to the target design below.`
+  }
+  return `Asset identity references: ${labels}. Extract only the core facial bone structure and recognizable identity landmarks from the reference image so this remains the same person. Do not locally inpaint over the reference image's pixels; discard the reference image's original age, height, head-to-body ratio, posture, hairstyle silhouette and outfit. Reference age and clothing must not override the target form.${reasonClause} Redraw the character's age, proportions, hairstyle and full attire fresh according to the target design below.`
+}
+
+function maybeInjectEditableAutoReference(draft: AssetVariantDraft | null) {
+  if (!draft || !props.asset) return
+  const formKey = draft.is_new ? 'variant:new' : `variant:${draft.id}`
+  if (initializedVariantRefs.has(formKey)) return
+  initializedVariantRefs.set(formKey, '')
+  if (EXPLICIT_REFERENCE_MENTION_RE.test(prompt.value)) return
+  const variantMetadata = selectedVariant.value ? asRecord(selectedVariant.value.metadata) : {}
+  const storedForm = asRecord(variantMetadata[VARIANT_EDITOR_FORM_KEY])
+  if (Object.keys(storedForm).length > 0 || Boolean(variantMetadata.identity_reference_omitted)) return
+  const line = buildEditableAutoReferencePrompt()
+  if (!line) return
+  initializedVariantRefs.set(formKey, line)
+  prompt.value = prompt.value.trim() ? `${line}\n\n${prompt.value.trimStart()}` : line
+  const cached = formDrafts.get(formKey)
+  if (cached) {
+    formDrafts.set(formKey, { ...cached, base_traits: prompt.value })
+  }
+}
 const availableLibraryItems = computed(() => libraryProjectId.value ? projectLibraryItems.value : libraryItems.value)
 const libraryProjectOptions = computed(() => [
   { value: '', label: tr('全部项目') },
@@ -421,6 +578,7 @@ function reset() {
   generationController?.abort()
   generationController = null
   formDrafts.clear()
+  initializedVariantRefs.clear()
   mode.value = props.initialMode
   name.value = ''
   description.value = ''
@@ -538,6 +696,9 @@ function captureFormSnapshot(): AssetEditorFormSnapshot {
     reference_layout: referenceLayout.value,
     generation_reference_images: [...referenceImages.value],
     model_config_id: Number(modelId.value) || null,
+    identity_reference_omitted: variantDraft.value
+      ? (autoReferenceEntries.value.length > 0 && !EXPLICIT_REFERENCE_MENTION_RE.test(prompt.value))
+      : false,
     image_parameters: {
       clarity: imageParameters.value.clarity,
       aspect_ratio: imageParameters.value.aspectRatio,
@@ -755,10 +916,20 @@ function selectVariantPreview(variant: AssetVariant | null) {
   }
   applyFormSnapshot(snapshot, Boolean(variant))
   closeImageLightbox()
+  void loadGenerationHistory()
 }
 
 function updateVariantDraft(draft: AssetVariantDraft | null) {
+  const wasNew = Boolean(variantDraft.value?.is_new)
   variantDraft.value = draft
+  if (draft) {
+    maybeInjectEditableAutoReference(draft)
+  }
+  if (draft?.is_new) {
+    generationHistory.value = []
+  } else if (wasNew && !draft) {
+    void loadGenerationHistory()
+  }
 }
 
 async function deleteFailedGeneration(record: AssetGenerationRecord) {
@@ -811,18 +982,30 @@ function formatHistoryTime(value: string) {
 }
 
 async function loadGenerationHistory() {
-  if (!props.asset) {
+  if (!props.asset || variantDraft.value?.is_new) {
     generationHistory.value = []
     return
   }
   loadingHistory.value = true
   try {
-    generationHistory.value = (await api.assetGenerationHistory(props.asset.id)).data
+    generationHistory.value = (await api.assetGenerationHistory(props.asset.id, selectedVariant.value?.id)).data
   } catch (error) {
     notice.error(tr('生成记录加载失败：{p0}', { p0: (error as Error).message }))
   } finally {
     loadingHistory.value = false
   }
+}
+
+function recordReferenceSummary(record: AssetGenerationRecord): string {
+  const bindings = record.image_reference_bindings || []
+  if (bindings.length) {
+    const labels = bindings
+      .map(item => `${tr('参考图')} ${item.image_number}${item.name ? `（${item.name}）` : ''}`)
+      .join('、')
+    return tr('已引用：{p0}', { p0: labels })
+  }
+  const count = record.reference_images?.length || 0
+  return count ? tr('已引用：{p0} 张参考图', { p0: count }) : ''
 }
 
 async function refreshGeneratedResult(assetId: number, variantId?: number) {
@@ -899,7 +1082,7 @@ async function generateAndTrack(assetId: number, variantId?: number, references:
 }
 
 async function loadReferencePrompt() {
-  if (!props.asset || selectedVariant.value || promptTouched.value) return
+  if (!props.asset) return
   try {
     const source = (await api.asset(props.asset.id)).data
     if (!props.open || props.asset?.id !== source.id) return
@@ -916,9 +1099,11 @@ async function loadReferencePrompt() {
         libraryOriginal.value = { thumbnail: source.main_image, original: libraryAsset.main_image }
       }
     }
-    const characterMetadata = resolveCharacterFormMetadata(source)
-    if (!gender.value) gender.value = characterMetadata.gender
-    if (!age.value) age.value = characterMetadata.ageGroup
+    if (!selectedVariant.value && !promptTouched.value) {
+      const characterMetadata = resolveCharacterFormMetadata(source)
+      if (!gender.value) gender.value = characterMetadata.gender
+      if (!age.value) age.value = characterMetadata.ageGroup
+    }
     const preview = await api.referencePromptPreview({
       asset_type: source.asset_type,
       canonical_name: source.canonical_name,
@@ -931,9 +1116,20 @@ async function loadReferencePrompt() {
       aspect_ratio: imageParameters.value.aspectRatio,
     })
     if (props.open && props.asset?.id === source.id) {
+      const previousLanguage = promptLanguage.value
       promptLanguage.value = preview.data.prompt_language
       if (!variantDraft.value && !promptTouched.value) {
         prompt.value = preview.data.prompt
+      } else if (variantDraft.value && previousLanguage !== preview.data.prompt_language) {
+        const formKey = activeFormKey()
+        const previousLine = initializedVariantRefs.get(formKey)
+        const nextLine = buildEditableAutoReferencePrompt()
+        if (previousLine && nextLine && prompt.value.includes(previousLine)) {
+          prompt.value = prompt.value.replace(previousLine, nextLine)
+          initializedVariantRefs.set(formKey, nextLine)
+          const cached = formDrafts.get(formKey)
+          if (cached) formDrafts.set(formKey, { ...cached, base_traits: prompt.value })
+        }
       }
     }
   } catch (error) {
@@ -1435,6 +1631,7 @@ async function submit(regenerate = false) {
         voice_reference_id: snapshot.voice_reference_id,
         reference_layout: snapshot.reference_layout,
         generation_reference_images: generationReferenceImages,
+        identity_reference_omitted: snapshot.identity_reference_omitted ?? false,
         [VARIANT_EDITOR_FORM_KEY]: snapshot,
       }
       let images = variant?.images || []
@@ -1825,7 +2022,7 @@ onUnmounted(() => {
                 :allow-add="effectiveReferenceCount < 10"
                 add-input-accept="image/jpeg,image/png"
                 :add-label="tr('添加参考图')"
-                @select="index => promptEditor?.insertMaterial(referenceMentions[index]!)"
+                @select="index => { const mention = referenceMentions[index]; if (mention?.hasImage) promptEditor?.insertMaterial(mention) }"
                 @remove="removeReferenceImage"
                 @upload-files="acceptReferenceFiles"
               />
@@ -1879,7 +2076,7 @@ onUnmounted(() => {
                   <small v-if="isEditing">{{ tr('最终发送 ·') }} {{ promptLanguage === 'zh' ? tr('中文') : 'English' }}</small>
                 </span>
               </span>
-              <MaterialMentionInput :key="`${activeFormKey()}:${referenceRevision}`" ref="promptEditor" :model-value="prompt" :materials="referenceMentions" :mentions="referenceMentions" :label="tr('提示词')" :placeholder="promptPlaceholder" :image-limit="10" :video-limit="0" :audio-limit="0" :show-reference-counts="false" :hint="tr('输入 @ 引用参考图，也可以点击上方图片插入。')" @update:model-value="updatePrompt" @add="(_material, text) => updatePrompt(text)" />
+              <MaterialMentionInput :key="`${activeFormKey()}:${referenceRevision}`" ref="promptEditor" :model-value="prompt" :materials="referenceMentions.filter(item => item.hasImage)" :mentions="referenceMentions" :label="tr('提示词')" :placeholder="promptPlaceholder" :image-limit="10" :video-limit="0" :audio-limit="0" :show-reference-counts="false" :hint="tr('输入 @ 引用参考图，也可以点击上方图片插入。')" @update:model-value="updatePrompt" @add="(_material, text) => updatePrompt(text)" />
             </div>
           </template>
 
@@ -1934,6 +2131,7 @@ onUnmounted(() => {
                   <strong>{{ historyStatus(record.status) }}</strong>
                   <small>{{ formatHistoryTime(record.created_at) }}</small>
                   <p>{{ [record.model, record.aspect_ratio, record.clarity, record.output_format?.toUpperCase()].filter(Boolean).join(' / ') || tr('使用当前模型配置') }}</p>
+                  <small v-if="recordReferenceSummary(record)" class="asset-generation-history__refs" data-test="asset-history-refs">{{ recordReferenceSummary(record) }}</small>
                   <div v-if="record.error_message" class="asset-generation-history__error">
                     <span>{{ summarizedError(record.error_message) }}</span>
                     <button
@@ -1945,13 +2143,13 @@ onUnmounted(() => {
                     > {{ tr('查看详情') }}<ChevronDown :size="12" />
                     </button>
                   </div>
-                  <AppButton v-if="record.status === TaskStatusEnum.FAILED" type="button" variant="ghost" size="xs"
+                  <AppButton v-if="!selectedVariant && record.status === TaskStatusEnum.FAILED" type="button" variant="ghost" size="xs"
                     :disabled="Boolean(deletingRecordId)" :loading="deletingRecordId === record.id"
                     :aria-label="tr('删除失败记录')" @click="deleteFailedGeneration(record)">
                     <Trash2 v-if="deletingRecordId !== record.id" :size="12" />{{ tr('删除记录') }}
                   </AppButton>
                   <AppButton
-                    v-if="record.status === TaskStatusEnum.COMPLETED && record.images[0]"
+                    v-if="!selectedVariant && record.status === TaskStatusEnum.COMPLETED && record.images[0]"
                     type="button"
                     class="asset-generation-history__restore"
                     variant="ghost"
@@ -2176,6 +2374,7 @@ onUnmounted(() => {
 .asset-generation-history__list small { color: var(--app-text-secondary); font-size: 9px; }
 .asset-generation-history__list p { grid-column: 1/-1; overflow: hidden; margin: 0; font-size: 9px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
 .asset-generation-history__list p { color: var(--app-text-secondary); }
+.asset-generation-history__list article .asset-generation-history__refs { grid-column: 1/-1; color: var(--app-accent); font-size: 9px; font-weight: 550; line-height: 1.45; }
 .asset-generation-history__list article .asset-generation-history__error { display: flex !important; min-width: 0; overflow: hidden; grid-column: 1/-1; align-items: center; gap: 5px; color: var(--creation-danger); font-size: 8px; line-height: 1.3; }
 .asset-generation-history__list article .asset-generation-history__error > span { min-width: 0; overflow: hidden; flex: 1; color: var(--creation-danger); font-size: 8px; font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
 .asset-generation-history__list article .asset-generation-history__error > button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 1px; padding: 0; border: 0; color: var(--creation-danger); background: transparent; font-family: inherit; font-size: 8px; font-weight: 700; line-height: 1.3; cursor: pointer; }

@@ -18,6 +18,7 @@ import {
   Boxes,
   Bot,
   Clapperboard,
+  Compass,
   Copy,
   GripVertical,
   ImageIcon,
@@ -44,8 +45,9 @@ import StoryboardAssetCard from '@/components/StoryboardAssetCard.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import SceneAssetVariantPicker, { type SceneAssetVariantSelection } from '@/components/SceneAssetVariantPicker.vue'
 import { boundPrompt, cachedModelPrompt, genericPrompt, modelPromptTexts, plainPrompt, resolveModelPrompt } from '@/shared/sceneModelPrompt'
-import { unbindBlocking, withBlockingReference } from '@/shared/sceneBlockingReference'
+import { bindBlocking, unbindBlocking, withBlockingReference } from '@/shared/sceneBlockingReference'
 import { bindSheet, unbindSheet, includeSheet, sheetReference, SHEET_ID } from '@/shared/storyboardSheetReference'
+import SceneBlockingMapAction from '@/components/SceneBlockingMapAction.vue'
 import StoryboardSheetCard from '@/components/StoryboardSheetCard.vue'
 import { storyboardGallery, storyboardGalleryKey, type PreviewImage } from '@/shared/imageGallery'
 import { modelImageMentions } from '@/shared/modelImageMentions'
@@ -174,6 +176,8 @@ const regenerateSetupOpen = ref(false)
 const storyboardExtraOptions = ref<{ videoModelConfigId?: number; shotDurationMax?: number; autoOptimizeVideoPrompts?: boolean }>({})
 const updatingSheetOptions = ref(false)
 const submittingSheets = ref(false)
+const submittingBlockingMaps = ref(false)
+let blockingMapsController: AbortController | null = null
 const missingGenerationOptions = computed(() => !stageModelId.value || updatingSheetOptions.value ||
   (project.value?.storyboard_enabled && !sheetModelId.value))
 
@@ -198,6 +202,47 @@ async function fillChapterSheets() {
     notice.success(data.length ? tr('已排队生成 {p0} 张故事版', {p0: data.length}) : tr('本集故事版已齐全'))
   } catch (error) { notice.error((error as Error).message) }
   finally { submittingSheets.value = false }
+}
+
+async function fillChapterBlockingMaps() {
+  const chapterId = activeChapterId.value
+  if (!chapterId || submittingBlockingMaps.value) return
+  submittingBlockingMaps.value = true
+  const current = new AbortController()
+  blockingMapsController?.abort()
+  blockingMapsController = current
+  try {
+    await flushPendingSceneSaves()
+    const { data: task } = await api.generateChapterBlockingMaps(
+      chapterId,
+      stageModelId.value ? Number(stageModelId.value) : undefined,
+    )
+    if (!task) {
+      notice.success(tr('本集空间定位图已齐全'))
+      return
+    }
+    for (;;) {
+      const latest = (await api.task(task.id, current.signal)).data
+      if ([3, 4, 5].includes(latest.status)) {
+        if (latest.status !== 3) {
+          throw new Error(latest.error_message || tr('空间定位图未完成，可重新生成。'))
+        }
+        const rows = await fetchChapterScenes(chapterId)
+        if (activeChapterId.value === chapterId) {
+          for (const updated of rows.scenes) replaceBlockingScene(updated)
+        }
+        const count = Number(latest.response_data?.blocking_maps ?? (Array.isArray(latest.response_data?.scene_ids) ? latest.response_data.scene_ids.length : 0))
+        notice.success(count ? tr('已补齐 {p0} 个分镜的空间定位图', { p0: count }) : tr('本集空间定位图已齐全'))
+        break
+      }
+      await sleep(1500)
+      if (current.signal.aborted) return
+    }
+  } catch (error) {
+    if (!current.signal.aborted) notice.error((error as Error).message)
+  } finally {
+    if (blockingMapsController === current) submittingBlockingMaps.value = false
+  }
 }
 const projectId = computed(() => Number(route.params.projectId))
 const project = ref<ProjectView | null>(null)
@@ -1278,6 +1323,12 @@ function selectedAssetReferenceImageCount(scene: Scene) {
     .filter(reference => reference.source === 'asset' && !uploaded.has(mediaUrl(reference.url))).length
 }
 
+function referencePreview(scene: Scene, url: string) {
+  if (url.startsWith('/api/')) return { blockingPreview: url === scene.blocking_reference?.url }
+  const previewUrl = mediaUrl(url)
+  return { previewUrl, thumbnailUrl: previewUrl }
+}
+
 function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
   const assetOptions = assetGroups.value
     .filter(group => [AssetTypeEnum.PERSON, AssetTypeEnum.SCENE, AssetTypeEnum.ITEM].includes(group.type))
@@ -1307,8 +1358,7 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
       syntax: videoReferenceMentionSyntax(reference),
       aliases: !draft.promptModel && !isSystemReferenceMedia(reference) ? [label] : undefined,
       group: reference.type === 'image' ? tr('参考图片') : tr('参考视频'),
-      previewUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
-      thumbnailUrl: reference.url.startsWith('/api/') ? undefined : mediaUrl(reference.url),
+      ...referencePreview(scene, reference.url),
       description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
     }
   })
@@ -1329,8 +1379,7 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
     ? modelImageMentions(draft.prompt, videoInputImageReferences(scene)).map(({syntax, image}) => ({
         id: `numbered-${syntax}`, kind: 'image', syntax, label: `${syntax.startsWith('<') ? syntax.slice(1, -1) : syntax} · ${image.label}`,
         group: tr('参考图片'), displayOnly: true,
-        previewUrl: image.url.startsWith('/api/') ? undefined : mediaUrl(image.url),
-        blockingPreview: image.url === scene.blocking_reference?.url && image.url.startsWith('/api/'),
+        ...referencePreview(scene, image.url),
       }))
     : []
   return [
@@ -1904,6 +1953,7 @@ async function confirmStoryboardGenerate(payload: StoryboardGenerateConfirmPaylo
 async function loadChapter(chapterId: number) {
   cancelPromptOptimizations()
   batchMonitor?.abort()
+  blockingMapsController?.abort()
   batchGeneratingVideos.value = false
   const loadVersion = ++chapterLoadVersion
   stopVideoPolling()
@@ -2142,6 +2192,24 @@ function replaceSheetScene(updated: Scene) {
   const excluded = draftFor(updated).sheetExcluded
   scenes.value = scenes.value.map(scene => scene.id === updated.id ? updated : scene)
   if (!excluded) restoreSheet(updated)
+}
+
+function replaceBlockingScene(updated: Scene) {
+  scenes.value = scenes.value.map(scene => scene.id === updated.id ? updated : scene)
+  const draft = draftFor(updated)
+  if (draft.videoGenerationMode === 'reference' && updated.blocking_reference) {
+    draft.prompt = bindBlocking(draft.prompt, updated, draft.promptModel)
+  }
+}
+
+async function flushSceneBeforeAuxGenerate(scene: Scene) {
+  if (sceneAutoSaveTimers.has(scene.id)) {
+    clearTimeout(sceneAutoSaveTimers.get(scene.id))
+    sceneAutoSaveTimers.delete(scene.id)
+    await saveScene(scene, false)
+  } else if (sceneSaveQueues.has(scene.id)) {
+    await sceneSaveQueues.get(scene.id)
+  }
 }
 const agentStore = useCreationAgentStore()
 const sheetReceipts = computed(() => agentStore.projectId === projectId.value
@@ -2976,6 +3044,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelPromptOptimizations()
   batchMonitor?.abort()
+  blockingMapsController?.abort()
   void flushPendingSceneSaves()
   alive = false
   stopVideoPolling()
@@ -3046,6 +3115,7 @@ onBeforeUnmount(() => {
               :disabled="loading || generatingStoryboard || waitingAnalysis || !selectedVideoModelConfig || !pendingModelPrompts.length || Boolean(promptOptimizations.size)"
               @click="optimizeChapterPrompts"><WandSparkles v-if="!batchPromptProgress?.running" :size="15" aria-hidden="true" />{{ tr('一键 Skills 优化') }}</AppButton>
             <AppButton v-if="isAgent && scenes.length" variant="secondary" size="sm" :active="regenerateSetupOpen" :loading="generatingStoryboard || waitingAnalysis" @click="toggleRegenerateSetup"><Sparkles v-if="!generatingStoryboard" :size="15" />{{ generatingStoryboard ? tr('Agent 生成中') : canReconnectStoryboard ? tr('重新连接') : tr('重新生成分镜') }}</AppButton>
+            <AppButton v-if="scenes.length" variant="secondary" size="sm" :aria-label="tr('补齐本集空间定位图')" :disabled="loading || generatingStoryboard || waitingAnalysis" :loading="submittingBlockingMaps" @click="fillChapterBlockingMaps"><Compass v-if="!submittingBlockingMaps" :size="15" aria-hidden="true" />{{ submittingBlockingMaps ? tr('定位图生成中') : tr('补齐本集定位图') }}</AppButton>
             <ImageModelSelect v-if="isAgent && scenes.length && project?.storyboard_enabled" v-model="sheetModelId" :label="tr('线稿生图模型')" :empty-label="tr('选择故事版生图模型')" :disabled="updatingSheetOptions || generatingStoryboard || waitingAnalysis || submittingSheets" />
             <AppButton v-if="isAgent && scenes.length && project?.storyboard_enabled" variant="secondary" size="sm" :disabled="!sheetModelId || generatingStoryboard || waitingAnalysis || updatingSheetOptions" :loading="submittingSheets" @click="fillChapterSheets">{{ tr('补齐本集故事版') }}</AppButton>
             <AppButton variant="secondary" size="sm" type="button" :disabled="loading || generatingStoryboard || waitingAnalysis" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" aria-hidden="true" />{{ creatingManualScene ? tr('创建中') : tr('创建分镜') }}</AppButton>
@@ -3147,8 +3217,16 @@ onBeforeUnmount(() => {
                 <header>
                   <div><span><strong>{{ tr('分镜视频生成') }}</strong><small>{{ tr('组合角色、场景和动作，生成连续镜头') }}</small></span></div>
                   <div class="prompt-header-actions">
+                    <SceneBlockingMapAction
+                      :scene="scene"
+                      :assistant-model-config-id="stageModelId ? Number(stageModelId) : undefined"
+                      :disabled="generatingStoryboard || waitingAnalysis || submittingBlockingMaps"
+                      :before-generate="() => flushSceneBeforeAuxGenerate(scene)"
+                      @updated="replaceBlockingScene"
+                    />
                     <StoryboardSheetCard v-if="project?.storyboard_enabled || scene.metadata?.storyboard_sheet" :scene="scene"
                       :enabled="project?.storyboard_enabled ?? false" :can-use="draftFor(scene).sheetExcluded"
+                      :before-generate="() => flushSceneBeforeAuxGenerate(scene)"
                       @updated="replaceSheetScene" @use="useSavedSheet(scene)" />
                   <AppButton
                     variant="ghost"

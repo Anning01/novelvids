@@ -205,4 +205,3 @@ async def test_assets_extraction_streams_structured_entities_readably_without_js
     assert '"persons"' not in rendered
     assert 'visual_fields' not in rendered
     assert '小凡' not in rendered
-

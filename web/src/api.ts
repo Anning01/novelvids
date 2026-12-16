@@ -409,7 +409,7 @@ export const api = {
   publicAssetLibrary: (assetType: number, page = 1, search = '', pageSize = 24) => request<PaginationResponse<Asset>>(`/resource-library/catalog/project-assets${qs({ asset_type: assetType, page, page_size: pageSize, search })}`),
   asset: (id: number) => request<SingleResponse<Asset>>(`/asset/${id}`),
   deleteFailedAssetGeneration: (assetId: number, taskId: string) => request<SingleResponse<null>>(`/asset/${assetId}/generation-history/${taskId}`, { method: 'DELETE' }),
-  assetGenerationHistory: (id: number) => request<SingleResponse<AssetGenerationRecord[]>>(`/asset/${id}/generation-history`),
+  assetGenerationHistory: (id: number, variantId?: number) => request<SingleResponse<AssetGenerationRecord[]>>(`/asset/${id}/generation-history${variantId !== undefined ? qs({ variant_id: variantId }) : ''}`),
   recordAssetImageEdit: (id: number, data: { image_url: string; source_image_url?: string; output_format?: string }) => request<SingleResponse<Asset>>(`/asset/${id}/generation-history/edit`, { method: 'POST', body: JSON.stringify(data) }),
   restoreAssetGeneration: (assetId: number, taskId: string) => request<SingleResponse<Asset>>(`/asset/${assetId}/generation-history/${taskId}/restore`, { method: 'POST' }),
   assetLibrary: (assetType: number, page = 1, pageSize = 24) => request<PaginationResponse<Asset>>(`/asset${qs({ asset_type: assetType, page, page_size: pageSize, sort: '-id' })}`),
@@ -432,7 +432,7 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ variant_id: variantId, reference_images: referenceImages }),
   }),
-  generateAssetBatch: (payload: { novel_id: number; asset_ids: number[]; variant_ids?: number[]; model_config_id: number; clarity: string; aspect_ratio: string; output_format: string; scene_reference_layout?: 'scene_four_view' | 'scene_single_view' }) => request<SingleResponse<{ tasks: AiTask[]; skipped_asset_ids: number[]; skipped_variant_ids?: number[] }>>('/asset/reference-batch', { method: 'POST', body: JSON.stringify(payload) }),
+  generateAssetBatch: (payload: { novel_id: number; asset_ids: number[]; variant_ids?: number[]; model_config_id: number; clarity: string; aspect_ratio: string; output_format: string; scene_reference_layout?: 'scene_four_view' | 'scene_single_view'; regenerate_existing?: boolean }) => request<SingleResponse<{ tasks: AiTask[]; skipped_asset_ids: number[]; skipped_variant_ids?: number[] }>>('/asset/reference-batch', { method: 'POST', body: JSON.stringify(payload) }),
   activeAssetGenerations: (novelId: number) => request<SingleResponse<AssetActiveGeneration[]>>(`/asset/active-generations${qs({ novel_id: novelId })}`),
   scenes: (chapterId: number, page = 1) => request<PaginationResponse<Scene>>(`/scene${qs({ chapter_id: chapterId, page, page_size: 100, sort: 'sequence' })}`),
   scene: (id: number) => request<SingleResponse<Scene>>(`/scene/${id}`),
@@ -457,6 +457,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   generateChapterSheets: (chapterId: number, modelConfigId: number) => request<SingleResponse<string[]>>(`/scene/chapter/${chapterId}/storyboard-sheets${qs({model_config_id: modelConfigId})}`, {method: 'POST'}),
+  generateBlockingMap: async (sceneId: number, assistantModelConfigId?: number, restart = false) => {
+    const url = `/scene/${sceneId}/blocking-map${qs({ assistant_model_config_id: assistantModelConfigId })}`
+    if (restart) await resetGenerationRequest(url)
+    return request<SingleResponse<AiTask>>(url, { method: 'POST' })
+  },
+  generateChapterBlockingMaps: async (chapterId: number, assistantModelConfigId?: number, restart = false) => {
+    const url = `/scene/chapter/${chapterId}/blocking-maps${qs({ assistant_model_config_id: assistantModelConfigId })}`
+    if (restart) await resetGenerationRequest(url)
+    return request<SingleResponse<AiTask | null>>(url, { method: 'POST' })
+  },
   generateScenes: (
     chapterId: number,
     replaceExisting = false,

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v2.0-6864e8" alt="Release v2.0"></a>
+  <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v3.0-6864e8" alt="Release v3.0"></a>
   <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/online-Cat%20Shadow%20Studio-5b57e6" alt="Hosted Studio"></a>
   <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20Tutorial-fb7299" alt="2.0 Video Tutorial"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
@@ -29,11 +29,18 @@
   <a href="#support-the-project">Support</a>
 </p>
 
+## What's new in 3.0
+
+- **Keep a consistent look.** Pick a visual style for the project, regenerate selected characters, locations, props and variants in batches, and review the reference images used for each generation.
+- **Check blocking and camera positions.** Generate an overhead map for one shot or fill in missing maps across an episode. Click the map in the prompt to inspect actor and camera positions at full size.
+- **Refine individual shots.** Select a shot in the Creation Assistant, adjust its content or generation settings, and follow progress as the task runs.
+- **Localize episodes.** Choose target languages for dubbing and bilingual subtitles, or import an existing SRT translation to use for dubbing.
+
 ## Join the WeChat Community
 
 <p align="center">
   <strong>Scan to join the NovelVids · 猫影短剧 WeChat Group</strong><br>
-  Get 2.0 tutorials and updates, share AI drama & remake tips, and get direct help with your creations 👇
+  Get tutorials and 3.0 updates, share AI drama & remake tips, and get direct help with your creations 👇
 </p>
 
 <p align="center">
@@ -49,7 +56,7 @@
 ### 🎬 NovelVids 2.0 Full Tutorial
 
 - **[Watch the NovelVids 2.0 Complete Tutorial on Bilibili →](https://www.bilibili.com/video/BV1GWyczQEFn/)**<br>
-  Step-by-step walkthrough of the new 2.0 interface, novel-to-drama production, Remake Workshop cast swapping, Infinite Canvas and timeline editing.
+  Step-by-step walkthrough of the 2.0 interface, novel-to-drama production, Remake Workshop cast swapping, Infinite Canvas and timeline editing.
 
 ### 🎞️ Example Productions
 

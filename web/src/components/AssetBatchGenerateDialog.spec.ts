@@ -99,8 +99,10 @@ describe('AssetBatchGenerateDialog', () => {
     expect(wrapper.emitted('generate')?.[0]?.[0]).toMatchObject({ assetIds: [1], variantIds: [41] })
     const base = wrapper.findAll('.batch-asset').find(row => row.text().includes('已完成角色') && row.text().includes('基础形象'))!
     const completed = wrapper.findAll('.batch-asset').find(row => row.text().includes('已完成角色 · 成年'))!
-    expect(base.find('input').attributes('disabled')).toBeDefined()
-    expect(completed.find('input').attributes('disabled')).toBeDefined()
+    expect(base.find('input').attributes('disabled')).toBeUndefined()
+    expect(completed.find('input').attributes('disabled')).toBeUndefined()
+    expect(base.text()).toContain('已生成')
+    expect(completed.text()).toContain('已生成')
   })
 
   it('全选包含所有缺图形态，并允许取消单个形态', async () => {
@@ -175,6 +177,50 @@ describe('AssetBatchGenerateDialog', () => {
       expect(wrapper.emitted('generate')?.[0]?.[0]).toMatchObject({
         assetIds: [2],
         sceneReferenceLayout: 'scene_single_view',
+      })
+    } finally {
+      wrapper.unmount()
+      delete document.documentElement.dataset.appTheme
+    }
+  })
+
+  it.each(['light', 'dark'])('支持单选已生成项目及开启包含已生成后全选或按类重新生成 (%s)', async theme => {
+    document.documentElement.dataset.appTheme = theme
+    const wrapper = await mountDialog()
+    try {
+      await wrapper.setProps({
+        assets: [
+          { ...assets[3]!, variants: [{ id: 42, asset_id: 4, name: '成年', images: ['/adult.png'], created_at: '', updated_at: '' }] },
+          { id: 5, novel_id: 9, asset_type: AssetTypeEnum.SCENE, canonical_name: '已完成场景', main_image: '/scene.png', created_at: '', updated_at: '' },
+          { id: 6, novel_id: 9, asset_type: AssetTypeEnum.ITEM, canonical_name: '生成中已出图道具', main_image: '/item.png', created_at: '', updated_at: '' },
+        ],
+        generatingIds: new Set([6]),
+        generatingTargets: new Set(['asset:6']),
+      })
+
+      const rows = wrapper.findAll('.batch-asset')
+      // 生成中即使已有旧图，仍然不可选且优先显示生成中
+      expect(rows[3]!.text()).toContain('生成中')
+      expect(rows[3]!.get('input').attributes('disabled')).toBeDefined()
+
+      // 未开启「批量选择包含已生成」时，也可以直接单选已完成项目重新生成，且不牵连未选中的基础形象
+      await wrapper.findAll('.batch-asset input')[1]!.setValue(true)
+      expect(wrapper.findAll('.batch-asset')[1]!.text()).toContain('将重新生成')
+      expect(wrapper.findAll('.batch-asset input')[0]!.element).toHaveProperty('checked', false)
+
+      // 此时按类型（场景）原本不可用，勾选「批量选择包含已生成」后可整类及全选
+      expect(wrapper.findAll('.batch-type')[1]!.get('input').attributes('disabled')).toBeDefined()
+      await wrapper.get('[data-test="batch-include-completed"]').setValue(true)
+      expect(wrapper.findAll('.batch-type')[1]!.get('input').attributes('disabled')).toBeUndefined()
+
+      await wrapper.findAll('button').find(button => button.text() === '全选')!.trigger('click')
+      expect(wrapper.findAll('.batch-asset.is-selected')).toHaveLength(3)
+
+      await wrapper.findAll('button').find(button => button.text().includes('生成 3 个'))!.trigger('click')
+      expect(wrapper.emitted('generate')?.[0]?.[0]).toMatchObject({
+        assetIds: [4, 5],
+        variantIds: [42],
+        regenerateExisting: true,
       })
     } finally {
       wrapper.unmount()

@@ -72,11 +72,11 @@ const DURATION_MENTION_PATTERN = new RegExp(DURATION_MENTION_SOURCE, 'g')
 const { image: blockingImage } = useSceneBlockingMap(() =>
   props.options.some(option => option.blockingPreview) ? props.scene : undefined)
 const renderedOptions = computed(() => props.options.map(option => option.blockingPreview && blockingImage.value
-  ? { ...option, previewUrl: blockingImage.value } : option))
+  ? { ...option, previewUrl: blockingImage.value, thumbnailUrl: blockingImage.value } : option))
 
 const filteredOptions = computed(() => {
   const normalized = query.value.trim().toLocaleLowerCase()
-  return props.options.filter(option => !option.displayOnly).filter(option => !normalized
+  return renderedOptions.value.filter(option => !option.displayOnly).filter(option => !normalized
     || option.label.toLocaleLowerCase().includes(normalized)
     || option.group.toLocaleLowerCase().includes(normalized))
 })

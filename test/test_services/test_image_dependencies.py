@@ -39,6 +39,29 @@ async def test_variant_waits_then_binds_current_main_image_without_changing_manu
     assert len(params['reference_images']) == 2
 
 
+async def test_variant_waits_while_base_asset_is_regenerating():
+    novel, asset, variant = await family()
+    asset.main_image = '/media/old-master.png'
+    await asset.save()
+    parent_task = await AiTask.create(
+        task_type=2,
+        status=1,
+        request_params={'novel_id': novel.id, 'asset_id': asset.id, 'variant_id': None},
+    )
+    params = {'novel_id': novel.id, 'asset_id': asset.id, 'variant_id': variant.id}
+    assert not await image_dependencies_ready(params)
+    with pytest.raises(WaitingForDependencies):
+        await bind_image_dependencies(params)
+
+    asset.main_image = '/media/new-master.png'
+    await asset.save()
+    parent_task.status = 3
+    await parent_task.save()
+    assert await image_dependencies_ready(params)
+    await bind_image_dependencies(params)
+    assert params['reference_images'] == ['/media/new-master.png']
+
+
 async def test_dependency_graph_orders_all_sources_and_rejects_cycles_and_cross_project():
     novel, asset, variant = await family()
     prop = await Asset.create(novel=novel, canonical_name='剑', asset_type=3,
@@ -99,6 +122,11 @@ async def test_waiting_does_not_call_handler_or_create_external_receipts_and_sur
     monkeypatch.setattr(executor, '_complete', AsyncMock())
     await executor._run_once(task)
     assert handler.execute.await_args.args[0]['reference_images'] == [asset.main_image]
+    await task.refresh_from_db()
+    assert task.request_params['reference_images'] == [asset.main_image]
+    assert task.request_params['image_reference_bindings'] == [
+        {'asset_id': asset.id, 'variant_id': None, 'image_number': 1, 'name': asset.canonical_name},
+    ]
 
 
 def test_mcp_dependency_contract_accepts_forward_references_and_rejects_invalid_graphs():
@@ -117,11 +145,18 @@ def test_mcp_dependency_contract_accepts_forward_references_and_rejects_invalid_
 
 
 def test_identity_prompt_preserves_target_age_and_uses_actual_image_index():
+    import re
     from prompts.image_references import render_identity_references
     for language in ('zh', 'en'):
         text = render_identity_references([{'name': '赵无垢', 'image_number': 2}], language)
         assert '2' in text and '赵无垢' in text
         assert ('不能覆盖当前目标形态' in text) if language == 'zh' else ('must not override' in text)
+        scene_text = render_identity_references([{'name': '古寺', 'image_number': 1}], language, asset_type='scene', use_mentions=True)
+        assert '@{参考图1}' in scene_text and '古寺' in scene_text
+        assert ('年龄' not in scene_text and '装束' not in scene_text) if language == 'zh' else (not re.search(r'\bage\b|\bclothing\b', scene_text, re.I))
+        item_text = render_identity_references([{'name': '薯根', 'image_number': 1}], language, asset_type='item', use_mentions=True)
+        assert '@{参考图1}' in item_text and '薯根' in item_text
+        assert ('年龄' not in item_text and '装束' not in item_text) if language == 'zh' else (not re.search(r'\bage\b|\bclothing\b', item_text, re.I))
 
 
 async def test_confirmed_plan_keeps_variant_pending_after_base_failure_then_uses_uploaded_base(monkeypatch):

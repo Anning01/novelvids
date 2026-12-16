@@ -184,7 +184,7 @@ async def optimize_scene_prompt(scene_id: int, body: ScenePromptOptimization, bg
 @router.get("/{scene_id}/blocking-map.svg", summary="查看分镜空间定位图", response_class=Response,
             responses={200: {"content": {"image/svg+xml": {}}}})
 async def scene_blocking_map(scene_id: int, _: AuthContext = Depends(require_scene_access)):
-    from prompts.skills.scripts.draw_blocking import draw
+    from services.storyboard.blocking_staging import render_scene_svg
     scene = await Scene.get_or_none(id=scene_id)
     params = (scene.prompt_params or {}) if scene else {}
     from services.storyboard.blocking_reference import drawable_plan, has_drawable_plan
@@ -193,7 +193,48 @@ async def scene_blocking_map(scene_id: int, _: AuthContext = Depends(require_sce
     plan = drawable_plan(params)
     if plan is None:
         raise HTTPException(422, detail=localized_message("空间定位图数据无效"))
-    return Response(draw(plan.model_dump(exclude_none=True)), media_type="image/svg+xml")
+    return Response(render_scene_svg(scene, plan), media_type="image/svg+xml")
+
+
+@router.post("/{scene_id}/blocking-map", summary="生成本镜空间定位图", response_model=ResponseSchema[AiTaskOut])
+async def generate_scene_blocking_map(
+    scene_id: int,
+    background_tasks: BackgroundTasks,
+    assistant_model_config_id: int | None = Query(default=None, gt=0),
+    ctx: AuthContext = Depends(get_auth_context),
+    _: AuthContext = Depends(require_scene_access),
+    __: AuthContext = _EDITOR,
+):
+    from services.storyboard.blocking_plans import submit_blocking_map
+    task = await submit_blocking_map(
+        scene_id,
+        assistant_model_config_id=assistant_model_config_id,
+        team_id=ctx.team_id,
+        user_id=ctx.user.id if ctx.user else None,
+    )
+    background_tasks.add_task(ai_task_executor.run, task)
+    return ResponseSchema(data=task)
+
+
+@router.post("/chapter/{chapter_id}/blocking-maps", summary="整集补齐空间定位图", response_model=ResponseSchema[AiTaskOut | None])
+async def generate_chapter_blocking_maps(
+    chapter_id: int,
+    background_tasks: BackgroundTasks,
+    assistant_model_config_id: int | None = Query(default=None, gt=0),
+    ctx: AuthContext = Depends(get_auth_context),
+    _: AuthContext = _EDITOR,
+):
+    from services.storyboard.blocking_plans import submit_chapter_blocking_maps
+    await _ensure_chapter_team_access(chapter_id, ctx)
+    task = await submit_chapter_blocking_maps(
+        chapter_id,
+        assistant_model_config_id=assistant_model_config_id,
+        team_id=ctx.team_id,
+        user_id=ctx.user.id if ctx.user else None,
+    )
+    if task is not None:
+        background_tasks.add_task(ai_task_executor.run, task)
+    return ResponseSchema(data=task)
 
 
 @router.get(

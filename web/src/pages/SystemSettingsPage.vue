@@ -1622,7 +1622,7 @@ onMounted(() => {
             <article class="sys-version-panel">
               <div class="sys-version-panel__eyebrow">{{ tr('当前运行版本') }}</div>
               <div class="sys-version-panel__hero">
-                <strong class="sys-version-number">v{{ releaseStatusData?.installed || '2.2.0' }}</strong>
+                <strong class="sys-version-number">v{{ releaseStatusData?.installed || '3.0.0' }}</strong>
                 <span class="sys-badge is-accent">
                   {{ releaseStatusData?.runtime?.mode === 'source' ? tr('源码 / Git 模式') : tr('正式发布包') }}
                 </span>

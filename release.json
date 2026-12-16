@@ -1,9 +1,9 @@
 {
-  "version": "2.2.0",
+  "version": "3.0.0",
   "minimum": {
     "pixel_tier_images": "1.1.0"
   },
-  "summary": "工作台 2.2.0，包含在途余额防透支、平台渠道分组同步、系统设置与多模态本地定价增强。",
-  "summary_en": "Studio 2.2.0, including pending-balance guard, grouped channel sync, system settings, and local pricing overrides.",
+  "summary": "工作台 3.0.0，新增视觉风格库、分镜空间定位图和短剧出海译制，支持批量重绘资产与按镜头编辑分镜。",
+  "summary_en": "Studio 3.0.0 adds a visual style library, shot blocking maps, multilingual dubbing and subtitles, batch asset regeneration, and shot-level editing.",
   "update_format": 1
 }

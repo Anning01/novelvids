@@ -5,6 +5,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { api, ApiRequestError } from '@/api'
 import ShortDramaStoryboardPage from './ShortDramaStoryboardPage.vue'
 import ScenePromptEditor from '@/components/ScenePromptEditor.vue'
+import ImageLightbox from '@/components/ImageLightbox.vue'
+import * as downloads from '@/shared/downloadFile'
 import { injectLastFrameContinuityInstruction } from '@/shared/lastFrameContinuity'
 import type { Scene, VideoGenerationModel } from '@/types'
 import SceneVideoParameterPicker from '@/components/SceneVideoParameterPicker.vue'
@@ -69,6 +71,28 @@ async function render() {
   wrappers.push(wrapper); await flushPromises()
   return { wrapper, router }
 }
+
+it.each(['light', 'dark'])('previews the generated blocking map from the general prompt in %s', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const url = '/api/scene/109/blocking-map.svg'
+  const shot = { ...scene, prompt_params: { blocking_map: {} },
+    blocking_reference: { type: 'image' as const, url, mention_url: 'novelvids:blocking-map',
+      name: '空间定位图', rules: { general: { line: '{image} 是本镜的俯视定位图。', headings: [] } } } }
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({ data: { chapter, scenes: [shot], assets: [], videos: {} } } as never)
+  const fetchMap = vi.spyOn(downloads, 'fetchFileBlob').mockResolvedValue(new Blob(['<svg/>'], { type: 'image/svg+xml' }))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:map')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const { wrapper } = await render()
+  const editor = wrapper.getComponent(ScenePromptEditor)
+  const mention = editor.get('[data-mention-kind="image"]')
+  expect(mention.text()).toBe('空间定位图')
+  expect(mention.attributes('role')).toBe('button')
+  expect(mention.get('img').attributes('src')).toBe('blob:map')
+  expect(fetchMap).toHaveBeenCalledExactlyOnceWith(url, expect.any(Object))
+  await mention.trigger('click')
+  expect(editor.getComponent(ImageLightbox).props()).toMatchObject({ open: true, src: 'blob:map', alt: '空间定位图' })
+  expect(editor.emitted('update:modelValue')).toBeUndefined()
+})
 
 it.each([false, true])('hands every selected scene to one persistent batch (continuity=%s)', async continuity => {
   vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)

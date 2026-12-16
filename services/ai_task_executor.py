@@ -254,6 +254,7 @@ class AiTaskExecutor:
             if task_type == AiTaskTypeEnum.reference_image and task.request_params.get('asset_id'):
                 from services.reference.dependencies import bind_image_dependencies
                 await bind_image_dependencies(task.request_params)
+                await AiTask.filter(id=task.id).update(request_params=task.request_params)
             if timeout is None:
                 result = await self._execute_cancellable(task, handler)
             else:

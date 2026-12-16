@@ -35,7 +35,10 @@ def export_skill(name: str, destination: Path) -> Path:
             if url.scheme or url.netloc or not url.path:
                 return match[0]
             source = (document.parent / url.path).resolve(strict=True)
-            if source in {SKILLS / "scripts/draw_blocking.py", SKILLS / "scripts/storyboard_sheets.py", SKILLS / "scripts/select_video_optimizer.py", SKILLS / "scripts/attach_shot_draft.py"}:
+            if source.parent == SKILLS / "scripts" and source.name in {
+                "draw_blocking.py", "blocking_geometry.py", "storyboard_sheets.py",
+                "select_video_optimizer.py", "attach_shot_draft.py",
+            }:
                 relative = f"scripts/{source.name}"
             elif (source.is_relative_to(SKILLS) and source.parent.name == "references"
                   and source.suffix in {".md", ".json"} and source.is_file()):

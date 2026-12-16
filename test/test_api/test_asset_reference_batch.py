@@ -299,3 +299,52 @@ async def test_batch_applies_scene_reference_layout_only_to_scene_assets_and_var
     assert '四宫格' not in scene_variant.base_traits
     assert '殿门破碎与烛台倾倒' in scene_variant.base_traits
     assert scene_variant.metadata['editor_form']['base_traits'] == scene_variant.base_traits
+
+
+@pytest.mark.asyncio
+async def test_batch_regenerates_existing_assets_and_variants_when_requested(client, configured_creation_agent):
+    assets, payload = await batch_fixture()
+    base = assets[0]
+    other_done = assets[1]
+    base.main_image = '/media/old-base.png'
+    other_done.main_image = '/media/other-done.png'
+    await base.save()
+    await other_done.save()
+    form = await AssetVariant.create(asset=base, name='战损态', images=['/media/old-form.png'])
+    active_done = assets[2]
+    active_done.main_image = '/media/active-done.png'
+    await active_done.save()
+    await AiTask.create(
+        task_type=2,
+        status=2,
+        request_params={'novel_id': payload['novel_id'], 'asset_id': active_done.id, 'variant_id': None},
+    )
+
+    # Selecting only the completed variant with an existing base does not regenerate the unrequested base.
+    only_form = await client.post('/api/asset/reference-batch', json={
+        **payload,
+        'asset_ids': [],
+        'variant_ids': [form.id],
+        'regenerate_existing': True,
+    }, headers={'X-Creation-Request-Id': str(uuid4())})
+    assert only_form.json()['code'] == 0, only_form.text
+    assert len(only_form.json()['data']['tasks']) == 1
+    assert only_form.json()['data']['tasks'][0]['request_params']['variant_id'] == form.id
+
+    await AiTask.filter(task_type=2, status=1).delete()
+
+    # Selecting completed base + variant + active asset orders base before variant and still skips active targets.
+    response = await client.post('/api/asset/reference-batch', json={
+        **payload,
+        'asset_ids': [base.id, active_done.id],
+        'variant_ids': [form.id],
+        'regenerate_existing': True,
+    }, headers={'X-Creation-Request-Id': str(uuid4())})
+    assert response.json()['code'] == 0, response.text
+    data = response.json()['data']
+    assert [(t['request_params']['asset_id'], t['request_params'].get('variant_id')) for t in data['tasks']] == [
+        (base.id, None),
+        (base.id, form.id),
+    ]
+    assert data['skipped_asset_ids'] == [active_done.id]
+    assert data['skipped_variant_ids'] == []

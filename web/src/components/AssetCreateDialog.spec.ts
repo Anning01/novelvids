@@ -1176,7 +1176,8 @@ it('opens the requested variant with its own prompt without requiring a manual s
   vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: '', data: { prompt: '', prompt_language: 'zh' } })
   const wrapper = mount(AssetCreateDialog, { props: { open: true, kind: 'character', novelId: 9, asset: editedAsset, initialVariantId: 31 }, global: { stubs: { Teleport: true } } })
   await flushPromises()
-  expect(wrapper.getComponent(MaterialMentionInput).props('modelValue')).toBe(variant.base_traits)
+  expect(wrapper.getComponent(MaterialMentionInput).props('modelValue')).toContain(variant.base_traits)
+  expect(wrapper.getComponent(MaterialMentionInput).props('modelValue')).toContain('@{参考图1}')
   expect(wrapper.get('.asset-variant-item.is-selected').text()).toContain('雨衣形态')
   wrapper.unmount()
 })
@@ -1543,5 +1544,145 @@ it.each(['light', 'dark'] as const)('renders inline in panel mode without backdr
   } finally {
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each(['light', 'dark'])('shows auto-referenced base image, prompt guidance, and reference history for variants (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  vi.clearAllMocks()
+  const baseAsset: Asset = {
+    ...editedAsset,
+    id: 915,
+    canonical_name: '余白',
+    main_image: '/media/assets/yubai.png',
+  }
+  const youngVariant: AssetVariant = {
+    id: 30,
+    asset_id: 915,
+    name: '少年余白',
+    base_traits: '十五岁少年余白角色设定',
+    images: [],
+    created_at: editedAsset.created_at,
+    updated_at: editedAsset.updated_at,
+  }
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: 'ok', data: { items: [], pagination: { total: 0, page: 1, page_size: 24, pages: 0 } } })
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: 'ok', data: [imageModel(12, '版本模型')] })
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: 'ok', data: baseAsset })
+  vi.mocked(api.assetVariants).mockResolvedValue({ code: 0, message: 'ok', data: [youngVariant] })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: 'ok', data: { prompt: editedAsset.base_traits || '', prompt_language: 'zh' } })
+  vi.mocked(api.assetGenerationHistory).mockImplementation(async (_id, variantId) => ({
+    code: 0,
+    message: 'ok',
+    data: variantId === 30
+      ? [{
+          id: 'variant-run-1',
+          status: TaskStatusEnum.FAILED,
+          images: [],
+          error_message: '单张参考图不能超过 8 MB。',
+          model: 'gpt-image-2.5-sunburst',
+          clarity: '2K',
+          aspect_ratio: '16:9',
+          output_format: 'png',
+          reference_images: ['/media/assets/yubai.png'],
+          image_reference_bindings: [{ asset_id: 915, variant_id: null, image_number: 1, name: '余白' }],
+          created_at: '2026-12-15T17:05:25.000Z',
+        }]
+      : [],
+  }))
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: { open: true, kind: 'character', novelId: 9, asset: baseAsset },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get('button[aria-label="切换到少年余白"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.asset-reference-input > header span').text()).toBe('1/10')
+    expect(wrapper.get('.asset-reference-input__grid').text()).toContain('参考图 1 · 主形象')
+    expect(wrapper.get<HTMLImageElement>('.asset-reference-input__grid img').attributes('src')).toBe('/media/assets/derivatives/yubai-thumbnail.webp')
+    expect(wrapper.find('.asset-reference-input__grid .reference-media-strip__card-remove').exists()).toBe(false)
+
+    expect(wrapper.find('[data-test="asset-prompt-auto-ref"]').exists()).toBe(false)
+    const promptEditor = wrapper.getComponent(MaterialMentionInput)
+    expect(promptEditor.props('modelValue')).toContain('十五岁少年余白角色设定')
+    expect(promptEditor.props('modelValue')).toContain('资产一致性参考：@{参考图1}：余白')
+    expect(promptEditor.props('mentions')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ syntax: '@{参考图1}', hasImage: true }),
+    ]))
+
+    // 用户可以直接编辑或删掉 @ 引用，保存时记录 identity_reference_omitted
+    vi.mocked(api.updateAssetVariant).mockResolvedValue({ code: 0, message: 'ok', data: youngVariant })
+    promptEditor.vm.$emit('update:modelValue', '用户手动改写后的纯文本提示词')
+    await flushPromises()
+    await wrapper.get('.asset-dialog').trigger('submit')
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledWith(
+      915,
+      30,
+      expect.objectContaining({
+        base_traits: '用户手动改写后的纯文本提示词',
+        metadata: expect.objectContaining({
+          identity_reference_omitted: true,
+        }),
+      }),
+      '十五岁少年余白角色设定',
+    )
+
+    expect(api.assetGenerationHistory).toHaveBeenCalledWith(915, 30)
+    expect(wrapper.get('[data-test="asset-history-refs"]').text()).toContain('已引用：参考图 1（余白）')
+
+    // When the base asset does not have a main image yet, show a pending placeholder card instead of an empty strip.
+    await wrapper.setProps({ asset: { ...baseAsset, main_image: undefined } })
+    await flushPromises()
+    expect(wrapper.get('.asset-reference-input__grid').text()).toContain('参考图 1 · 主形象')
+    expect(wrapper.get('.asset-reference-input__grid').text()).toContain('待生成')
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each([
+  ['prop', AssetTypeEnum.ITEM, '薯根', '掰开的两块薯根', '道具一致性参考：@{参考图1}：薯根'],
+  ['scene', AssetTypeEnum.SCENE, '破败山神庙', '暴雨夜破败山神庙', '场景一致性参考：@{参考图1}：破败山神庙'],
+] as const)('injects %s-specific @ reference syntax directly into editable prompt', async (kind, assetType, baseName, variantName, expectedPrefix) => {
+  vi.clearAllMocks()
+  const baseAsset: Asset = {
+    ...editedAsset,
+    id: 932,
+    asset_type: assetType,
+    canonical_name: baseName,
+    main_image: '/media/assets/base.png',
+  }
+  const variant: AssetVariant = {
+    id: 32,
+    asset_id: 932,
+    name: variantName,
+    base_traits: `${variantName}设计描述`,
+    images: [],
+    created_at: editedAsset.created_at,
+    updated_at: editedAsset.updated_at,
+  }
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: 'ok', data: { items: [], pagination: { total: 0, page: 1, page_size: 24, pages: 0 } } })
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: 'ok', data: [] })
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: 'ok', data: baseAsset })
+  vi.mocked(api.assetVariants).mockResolvedValue({ code: 0, message: 'ok', data: [variant] })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: 'ok', data: { prompt: '', prompt_language: 'zh' } })
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: { open: true, kind, novelId: 9, asset: baseAsset, initialVariantId: 32 },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    const promptValue = wrapper.getComponent(MaterialMentionInput).props('modelValue') as string
+    expect(promptValue).toContain(expectedPrefix)
+    expect(promptValue).not.toContain('年龄')
+    expect(promptValue).not.toContain('装束')
+  } finally {
+    wrapper.unmount()
   }
 })

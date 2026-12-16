@@ -16,6 +16,7 @@ export interface ReferenceMediaStripItem {
   fallbackUrl?: string
   removable?: boolean
   unavailable?: boolean
+  unavailableLabel?: string
   unavailableTitle?: string
   highlighted?: boolean
   mediaIndex?: number
@@ -163,9 +164,16 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
       <span
         v-if="item.unavailable"
         class="reference-media-strip__invalid"
+        :class="{ 'is-pending-card': variant === 'card' && item.unavailableLabel }"
         role="alert"
         :title="item.unavailableTitle || tr('资源视频已删除或不可用，请移除后重新选择')"
-      >{{ tr('已失效') }}</span>
+      >
+        <template v-if="variant === 'card' && item.unavailableLabel">
+          <strong>{{ item.label }}</strong>
+          <small>{{ item.unavailableLabel }}</small>
+        </template>
+        <template v-else>{{ item.unavailableLabel || tr('已失效') }}</template>
+      </span>
       <button
         v-else
         type="button"
@@ -626,6 +634,35 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
 .reference-media-strip__invalid {
   font-size: 9px;
   color: var(--creation-danger, #d94f5f);
+}
+
+.reference-media-strip__invalid.is-pending-card {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  align-content: center;
+  gap: 4px;
+  padding: 6px;
+  border: 1px dashed var(--app-border-strong);
+  border-radius: inherit;
+  color: var(--app-text-secondary);
+  background: var(--app-surface);
+  text-align: center;
+}
+
+.reference-media-strip__invalid.is-pending-card strong {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 10px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reference-media-strip__invalid.is-pending-card small {
+  font-size: 9px;
+  color: var(--app-text-muted);
 }
 
 .reference-media-strip button:focus-visible,
