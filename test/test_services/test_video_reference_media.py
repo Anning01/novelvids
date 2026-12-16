@@ -136,3 +136,41 @@ def test_sequential_mention_name_and_bracket_sanitization_preserve_video_referen
 
     assert render_image_reference_mentions("结合 @{图片1} 与 @{参考图2}", 2, "zh") == "结合 参考图 1 与 参考图 2"
     assert render_image_reference_mentions("Combine @{图片1} and @{参考图2}", 2, "en") == "Combine reference image 1 and reference image 2"
+
+
+def test_video_generate_request_accepts_previous_scene_last_frame_source_fields():
+    from pydantic import ValidationError
+    from schemas.video import VideoGenerateRequest
+
+    req = VideoGenerateRequest(
+        scene_id=3,
+        model_config_id=12,
+        reference_media=[
+            {
+                "type": "image",
+                "url": "/media/videos/last_frame_2.png",
+                "mention_url": "/media/videos/last_frame_2.png",
+                "name": "分镜2生成尾帧.png",
+                "content_type": "image/png",
+                "source": "previous_scene_last_frame",
+                "source_scene_id": 2,
+                "source_video_id": 99,
+            }
+        ],
+    )
+    assert req.reference_media[0].source == "previous_scene_last_frame"
+    assert req.reference_media[0].source_scene_id == 2
+    assert req.reference_media[0].source_video_id == 99
+
+    with pytest.raises(ValidationError):
+        VideoGenerateRequest(
+            scene_id=3,
+            model_config_id=12,
+            reference_media=[
+                {
+                    "type": "image",
+                    "url": "/media/videos/last_frame_2.png",
+                    "unexpected_field": "boom",
+                }
+            ],
+        )

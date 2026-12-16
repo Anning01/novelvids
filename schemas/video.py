@@ -75,6 +75,9 @@ class VideoReferenceMedia(BaseModel):
     duration: Optional[float] = Field(None, ge=0)
     fps: Optional[float] = Field(None, ge=0)
     codec: Optional[str] = Field(None, max_length=50)
+    source: Optional[str] = Field(None, max_length=64)
+    source_scene_id: Optional[int] = Field(None, ge=1)
+    source_video_id: Optional[int] = Field(None, ge=1)
 
 
 class VideoGenerationOptions(BaseModel):
