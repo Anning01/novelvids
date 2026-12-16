@@ -455,3 +455,20 @@ async def test_strict_generation_decodes_outer_markdown_json_fence_from_proxied_
     assert len(requests) == 1 and task.status == 3, task.error_message
     assert 'output_schema=' in json.dumps(requests[0], ensure_ascii=False)
     assert chapter.screenplay == '1-1 宫殿 内 夜\n△ 烛火通明。'
+
+
+def test_parse_strict_json_parts_ignores_leading_responses_commentary_message():
+    from pydantic_ai.messages import TextPart
+    from services.creation_agent.strict_text import parse_strict_json_parts, _JsonCreativeStreamProjector
+
+    parts = [
+        TextPart('我会按你提供的"猫影剧本改编"方法分场，保留原文线索。'),
+        TextPart(json.dumps({'screenplay': '1-1 停云别墅 内 日\n△ 键盘声密集响起。'}, ensure_ascii=False)),
+    ]
+    parsed = parse_strict_json_parts(parts)
+    assert parsed == {'screenplay': '1-1 停云别墅 内 日\n△ 键盘声密集响起。'}
+
+    projector = _JsonCreativeStreamProjector()
+    streamed = ''.join(projector.feed(part.content) for part in parts)
+    assert '1-1 停云别墅 内 日' in streamed
+    assert '我会按你提供' not in streamed
