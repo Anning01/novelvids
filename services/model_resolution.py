@@ -45,6 +45,11 @@ async def resolve_scope_configs(
     ]
     if capability_filter is not None:
         team_configs = [c for c in team_configs if capability_filter(c)]
+    # Explicitly supplemental models stay selectable without displacing the existing default.
+    extras = [c for c in team_configs if (c.processing_options or {}).get("supplemental") is True]
+    if extras:
+        primary = [c for c in team_configs if c not in extras] or official
+        return sorted(primary + extras, key=lambda c: not c.is_default)
     return team_configs or official
 
 

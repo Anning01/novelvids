@@ -111,6 +111,7 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
             return await Video.get(id=previous.request_params["video_id"]).using_db(
                 connection
             )
+        # 进行中的旧视频不再复用：用户可立即换渠道再次生成，旧任务照常收口结算。
         for video in (
             await Video.filter(scene_id=scene.id).using_db(connection).order_by("-id")
         ):
@@ -120,11 +121,6 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
                     raise HTTPException(
                         409, localized_message("同一请求标识不能对应不同内容")
                     )
-                await bind_submission(
-                    await AiTask.get(id=metadata["agent_run_id"]), params
-                )
-                return video
-            if video.status in {1, 2, 6} and metadata.get("agent_run_id"):
                 await bind_submission(
                     await AiTask.get(id=metadata["agent_run_id"]), params
                 )
@@ -147,6 +143,11 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
                     "video_request": params["video_request"],
                     "novel_id": scene.chapter.novel_id,
                     "model_config_id": config.id,
+                    "model_name": config.name,
+                    "model": config.model,
+                    "video_model_type": config.video_model_type,
+                    "api_protocol": config.api_protocol,
+                    "group_name": config.group_name,
                     "team_id": team_id,
                     "user_id": user_id,
                 },

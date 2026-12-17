@@ -119,7 +119,10 @@ async def _describe_voice(config, *, project, user_id, facts, language) -> Voice
     system, prompt = render_voice_design(facts, language)
 
     async def execute(client):
-        model = configured_model(config, AgentConfiguration(), http_client=client)
+        # The prompt already requires a JSON object and the reply is validated locally.
+        # Do not attach json_object output: Responses only checks input messages for
+        # "json", while the instruction text is sent separately and is not counted.
+        model = configured_model(config, AgentConfiguration(), http_client=client, structured_output=False)
         result = await Agent(model, instructions=system, retries=0).run(prompt)
         usage = result.usage()
         return result.output, {

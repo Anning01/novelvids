@@ -169,6 +169,8 @@ async def test_生成视频_提交成功():
     assert video.metadata["model_name"] == config.name
     assert video.metadata["model"] == config.model
     assert video.metadata["video_model_type"] == "seedance_2"
+    assert video.metadata["api_protocol"] == config.api_protocol
+    assert video.metadata["group_name"] == config.group_name
     assert video.external_task_id == "ext-task-001"
     assert video.status == TaskStatusEnum.pending.value
     await scene.refresh_from_db()
@@ -278,6 +280,45 @@ async def test_failed_video_submission_is_preserved_and_user_can_start_a_new_att
     await video.refresh_from_db()
     assert video.status == TaskStatusEnum.failed.value and video.metadata['submission_uncertain'] is True
     generator.submit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_进行中的视频不会阻止用户立即提交新的生成():
+    from models.ai_task import AiTask
+    from services.creation_agent.video_jobs import submit_video
+    from test.test_services.test_skill_workflow import enabled_project
+
+    await enabled_project()
+    scene, config = await _create_scene_with_config()
+    request = VideoGenerateRequest(scene_id=scene.id, model_config_id=config.id)
+
+    first = await submit_video(request)
+    second = await submit_video(request)
+
+    assert first.id != second.id
+    assert first.metadata["agent_run_id"] != second.metadata["agent_run_id"]
+    assert first.metadata["model_name"] == config.name
+    assert first.metadata["api_protocol"] == config.api_protocol
+    assert await Video.filter(id__in=[first.id, second.id], status=TaskStatusEnum.queued.value).count() == 2
+    assert await AiTask.filter(id__in=[first.metadata["agent_run_id"], second.metadata["agent_run_id"]]).count() == 2
+
+
+@pytest.mark.asyncio
+async def test_同一请求标识仍复用进行中的视频():
+    from uuid import uuid4
+    from models.ai_task import AiTask
+    from services.creation_agent.video_jobs import submit_video
+    from test.test_services.test_skill_workflow import enabled_project
+
+    await enabled_project()
+    scene, config = await _create_scene_with_config()
+    request = VideoGenerateRequest(scene_id=scene.id, model_config_id=config.id, request_id=uuid4())
+
+    first = await submit_video(request)
+    repeat = await submit_video(request)
+
+    assert repeat.id == first.id
+    assert await AiTask.all().count() == 1
 
 
 @pytest.mark.asyncio

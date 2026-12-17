@@ -141,6 +141,40 @@ async def test_designs_variant_uses_real_wav_and_bills_both_calls(monkeypatch, t
 
 
 @pytest.mark.asyncio
+async def test_voice_description_uses_responses_api_without_json_object_format(monkeypatch):
+    ctx, team = await make_context(monkeypatch, "responses")
+    project, asset, _ = await make_project(team.id)
+    text = await config("text", AiTaskTypeEnum.project_analysis, pricing=TEXT_PRICE)
+    await AiModelConfig.filter(id=text.id).update(text_api="responses", supports_json_output=True)
+    text = await AiModelConfig.get(id=text.id)
+    seen = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        seen.append(body)
+        if (body.get("text") or {}).get("format", {}).get("type") == "json_object":
+            return httpx.Response(400, json={"error": {"message":
+                "Response input messages must contain the word 'json' in some form to use 'text.format' of type 'json_object'."}})
+        draft = {"voice_description": "平和低沉", "sample_text": "我们慢慢谈。", "gender": "male"}
+        return httpx.Response(200, json={
+            "id": "resp-voice-text", "object": "response", "created_at": 1, "model": text.model,
+            "status": "completed",
+            "output": [{"id": "msg-voice-text", "type": "message", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": json.dumps(draft, ensure_ascii=False), "annotations": []}]}],
+            "usage": {"input_tokens": 100, "output_tokens": 30, "total_tokens": 130},
+        })
+
+    mock_provider(monkeypatch, respond)
+    draft = await voice_design._describe_voice(text, project=project, user_id=ctx.user.id,
+        facts={"name": "角色", "gender": "男"}, language="zh")
+    assert draft.voice_description == "平和低沉"
+    assert len(seen) == 1
+    assert "JSON" in seen[0]["instructions"]
+    assert "format" not in seen[0].get("text", {})
+    assert "response_format" not in seen[0]
+
+
+@pytest.mark.asyncio
 async def test_voice_change_during_upload_keeps_latest_binding_and_cleans_sample(monkeypatch, tmp_path):
     ctx, team = await make_context(monkeypatch, "race")
     project, asset, form = await make_project(team.id)

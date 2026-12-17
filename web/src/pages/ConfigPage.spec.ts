@@ -1155,6 +1155,40 @@ it.each([['dark', 'minimax_h3'], ['light', 'minimax_h3'], ['light', 'future_vide
   }
 })
 
+it.each(['light', 'dark'])('keeps video routing options when editing a local channel (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  baseMocks()
+  vi.mocked(api.enums).mockResolvedValue({ data: {
+    ai_task_type: [{ value: 4, label: '视频生成' }],
+    image_model_type: [],
+    video_model_type: [{ value: 'seedance_2_5', name: 'seedance_2_5', label: 'Seedance 2.5' }],
+  } } as never)
+  vi.mocked(api.generationCapabilities).mockResolvedValue({ data: {
+    image: {}, video: { seedance_2_5: ['720p'] },
+  } } as never)
+  const processingOptions = { supplemental: true, request_model: 'gy-model-146',
+    video_limits: { resolutions: ['720p', '1080p'], aspect_ratios: ['16:9', '9:16'], duration_min: 4 } }
+  const current = { id: 406, scope: 'team', team_id: 9, task_type: 4, task_types: [4], name: '本地余额 B2',
+    base_url: 'https://api.guangying.store/v1', api_key: 'test-only', model: 'local-sd25-b2',
+    api_protocol: 'guangying', video_model_type: 'seedance_2_5', concurrency: 1, is_active: true,
+    pricing: { type: 'video', currency: 'CNY', billing_unit: 'per_video', prices: { '720p': 6.5 }, discount: 1 },
+    processing_options: processingOptions }
+  vi.spyOn(api, 'configs').mockResolvedValue({ data: { items: [current] } } as never)
+  const update = vi.spyOn(api, 'updateConfig').mockResolvedValue({ data: current } as never)
+  const wrapper = mountPage(teamAdminStore())
+  try {
+    await flushPromises()
+    await wrapper.get('.model-category-card.is-video').trigger('click')
+    await wrapper.get('[aria-label="编辑配置"]').trigger('click')
+    await wrapper.get('form.model-modal').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(406, expect.objectContaining({ processing_options: processingOptions }))
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
 it.each(['dark', 'light'])('edits only the published fixed-price tier for a synced channel (%s)', async theme => {
   document.documentElement.dataset.appTheme = theme
   baseMocks()

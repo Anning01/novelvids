@@ -784,3 +784,41 @@ it('injects an extracted tail frame directly into next shot firstFrameUrl when n
   expect(shot2El.find('.keyframe-inputs').text()).toContain('首帧 · 上镜尾帧')
   expect(wrapper.findAllComponents(ScenePromptEditor)[1]!.props('modelValue')).toBe('下一镜已经在首尾帧模式')
 })
+
+it.each(['light', 'dark'])('keeps generating available while the previous video is still running (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)
+  vi.mocked(api.updateScene).mockImplementation(async (_, update) => ({ data: { ...scene, ...update } }) as never)
+  vi.mocked(api.queryVideo).mockImplementation(async videoId => ({ data: { ...pending, id: videoId } }) as never)
+  vi.mocked(api.generateVideo).mockResolvedValue({ data: { ...pending, id: 38 } } as never)
+  const { wrapper } = await render()
+
+  const button = wrapper.get('button[aria-label="生成视频"]')
+  expect(wrapper.text()).toContain('视频生成中')
+  expect(button.attributes('disabled')).toBeUndefined()
+  expect(button.attributes('aria-busy')).toBeUndefined()
+  expect(wrapper.getComponent(ShortDramaBatchVideoDialog).props('scenes')[0].disabled).toBe(false)
+
+  await button.trigger('click'); await flushPromises()
+
+  expect(api.generateVideo).toHaveBeenCalledTimes(1)
+  expect(wrapper.findAll('.video-history__version')).toHaveLength(2)
+  expect(wrapper.get('button[aria-label="生成视频"]').attributes('disabled')).toBeUndefined()
+})
+
+it('locks the generate button only while the new submission request is in flight', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValue({ data: [model] } as never)
+  vi.mocked(api.updateScene).mockImplementation(async (_, update) => ({ data: { ...scene, ...update } }) as never)
+  vi.mocked(api.queryVideo).mockImplementation(async videoId => ({ data: { ...pending, id: videoId } }) as never)
+  let resolveGenerate!: (value: unknown) => void
+  vi.mocked(api.generateVideo).mockImplementationOnce(() => new Promise(resolve => { resolveGenerate = resolve }) as never)
+  const { wrapper } = await render()
+
+  await wrapper.get('button[aria-label="生成视频"]').trigger('click'); await flushPromises()
+  expect(wrapper.get('button[aria-label="生成视频"]').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('button[aria-label="生成视频"]').text()).toContain('提交中')
+
+  resolveGenerate({ data: { ...pending, id: 38 } }); await flushPromises()
+  expect(wrapper.get('button[aria-label="生成视频"]').attributes('disabled')).toBeUndefined()
+  expect(wrapper.get('button[aria-label="生成视频"]').text()).not.toContain('提交中')
+})

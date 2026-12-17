@@ -96,7 +96,8 @@ def _validate_video_pricing(pricing: dict, model_type, instance=None) -> None:
     if not isinstance(prices, dict):
         raise HTTPException(status_code=400, detail=localized_message('视频费用需要 prices 档位对象'))
     is_synced = bool(instance and instance.scope == SYNC_SCOPE)
-    caps = configured_video_capabilities(instance) if is_synced else video_capabilities_for(model_type)
+    has_limits = instance and instance.video_model_type == model_type and (instance.processing_options or {}).get("video_limits")
+    caps = configured_video_capabilities(instance) if is_synced or has_limits else video_capabilities_for(model_type)
     allowed = set(caps.resolutions)
     if is_synced:
         allowed |= set(((instance.pricing or {}).get("prices") or {}).keys())

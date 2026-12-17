@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import { LoaderCircle, RotateCcw, Sparkles, Trash2, TriangleAlert, Video as VideoIcon, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import VideoThumbnail from '@/components/VideoThumbnail.vue'
+import VideoTaskIdentity from '@/components/VideoTaskIdentity.vue'
 import { api } from '@/api'
 import { confirmVideoDeletion } from '@/shared/confirmCreativeDeletion'
 import { notice } from '@/shared/notice'
@@ -177,6 +178,7 @@ async function remove(record: Video, position: number) {
             <button type="button" :aria-label="tr('关闭失败原因')" @click="closeError"><X :size="16" /></button>
           </header>
           <p class="video-history-error-message">{{ errorDetails.message }}</p>
+          <VideoTaskIdentity :video="errorRecord" />
           <p v-if="errorDetails.errorCode || errorDetails.httpStatus || errorDetails.requestId || errorDetails.param" class="video-history-error-fields">
             <span v-if="errorDetails.errorCode">{{ tr('错误码') }} {{ errorDetails.errorCode }}</span>
             <span v-if="errorDetails.param">{{ tr('参数') }} {{ errorDetails.param }}</span>

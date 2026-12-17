@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Clock3, LoaderCircle, RefreshCw } from 'lucide-vue-next'
 import { dateLocale, tr } from '@/i18n'
-import { TaskStatusEnum, type Video } from '@/types'
+import { TaskStatusEnum, type Video, type VideoGenerationModel } from '@/types'
 import AppButton from '@/components/AppButton.vue'
+import VideoTaskIdentity from '@/components/VideoTaskIdentity.vue'
 
-const props = defineProps<{ video?: Video; syncDelayed?: boolean; retrying?: boolean }>()
+const props = defineProps<{ video?: Video; models?: VideoGenerationModel[]; syncDelayed?: boolean; retrying?: boolean }>()
 const emit = defineEmits<{ retry: [] }>()
 const now = ref(Date.now())
 const submittedLocallyAt = Date.now()
@@ -46,6 +47,7 @@ const title = computed(() => syncing.value ? tr('云端已生成，正在同步'
     </div>
     <p>{{ syncing ? tr('正在保存原视频，不会重新生成') : checking ? tr('提交结果待确认，请勿重复生成') : syncDelayed ? tr('可刷新视频状态，不必重新生成') : video ? tr('从提交起计时，完成后将在这里自动播放') : tr('正在保存任务，请稍候') }}</p>
     <p v-if="video?.metadata?.recovery_deadline_at">{{ tr('自动恢复截止') }}：<time :datetime="String(video.metadata.recovery_deadline_at)">{{ new Date(String(video.metadata.recovery_deadline_at)).toLocaleString(dateLocale) }}</time></p>
+    <VideoTaskIdentity :video="video" :models="models" />
     <AppButton v-if="syncing && active" type="button" size="sm" variant="soft" :loading="retrying" :disabled="retrying" @click="emit('retry')">{{ tr('重试同步') }}</AppButton>
   </div>
 </template>

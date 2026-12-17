@@ -24,6 +24,7 @@ from utils.image_protocol import is_cat_media_model
 from services.video.provider_http import (
     http_provider_error,
     last_frame_url as provider_last_frame_url,
+    network_error_detail,
     provider_error,
     request_id,
     safe_endpoint,
@@ -234,7 +235,10 @@ class Wan3Generator(BaseVideoGenerator):
                 response = await client.post(url, headers=headers, json=payload)
             except httpx.HTTPError as exc:
                 logger.warning("wan3_network_error endpoint=%s error_type=%s", safe_url, type(exc).__name__)
-                raise Wan3GenerationError("Wan 3 视频供应商网络请求失败") from exc
+                raise Wan3GenerationError(
+                    "Wan 3 视频供应商网络请求失败："
+                    + network_error_detail(exc, secrets=(self.config.api_key,))
+                ) from exc
         response_request_id = request_id(response)
         check_upstream_response(response)
         if response.status_code >= 400:
@@ -266,7 +270,10 @@ class Wan3Generator(BaseVideoGenerator):
                 response = await client.get(url, headers=headers)
             except httpx.HTTPError as exc:
                 logger.warning("wan3_query_network_error endpoint=%s error_type=%s", safe_url, type(exc).__name__)
-                raise Wan3GenerationError("查询 Wan 3 视频任务时网络请求失败") from exc
+                raise Wan3GenerationError(
+                    "查询 Wan 3 视频任务时网络请求失败："
+                    + network_error_detail(exc, secrets=(self.config.api_key,))
+                ) from exc
         response_request_id = request_id(response)
         check_upstream_response(response)
         if response.status_code >= 400:
