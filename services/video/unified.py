@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, ValidationError
 from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for_config, validate_selection
 from services.video.content import prepare_video_content, render_reference_prompt
-from services.video.provider_http import public_provider_error, request_id
+from services.video.provider_http import network_error_detail, public_provider_error, request_id
 from services.video.public_media import PublicMediaResolver, public_media_url
 from utils.enums import TaskStatusEnum
 from utils.messages import localized_message
@@ -66,9 +66,10 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             headers["Idempotency-Key"] = str(platform_call.request_key)
         from services.remake.capacity_transport import PlatformCapacityTransport
         transport = {"transport": PlatformCapacityTransport()} if self.config.api_protocol == "novelvids" else {}
+        endpoint = _endpoint(self.config.base_url, task_id)
         async with httpx.AsyncClient(timeout=600, **transport) as client:
             try:
-                response = await client.request(method, _endpoint(self.config.base_url, task_id),
+                response = await client.request(method, endpoint,
                     headers=headers,
                     **({"params":{"refresh":"true"}} if refresh else {}),
                     **({"json": payload} if payload is not None else {}))
@@ -78,8 +79,11 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             except httpx.HTTPError as exc:
                 not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
                 logger.warning("video_api_network_error operation=%s error_type=%s", method, type(exc).__name__)
-                raise VideoProviderError(localized_message('视频接口网络请求失败'),
-                    submission_uncertain=submitting and not not_sent) from None
+                raise VideoProviderError(
+                    localized_message('视频接口网络请求失败') + '：'
+                    + network_error_detail(exc, secrets=(self.config.api_key,)),
+                    submission_uncertain=submitting and not not_sent,
+                ) from None
         logger.info("video_api_response operation=%s status=%s request_id=%s", method, response.status_code, request_id(response) or "-")
         try:
             data = response.json()

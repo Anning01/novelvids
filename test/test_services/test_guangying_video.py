@@ -138,6 +138,35 @@ async def test_submit_errors(monkeypatch, config, status, data, uncertain):
     assert config.api_key not in str(error.value)
 
 
+async def test_network_error_explains_the_cause_without_exposing_the_provider_address(monkeypatch, config):
+    def fail(request):
+        raise httpx.ConnectTimeout("timed out", request=request)
+
+    mock_provider(monkeypatch, fail)
+    with pytest.raises(VideoProviderError) as error:
+        await get_generator(config).submit("测试")
+    message = str(error.value)
+    assert message.startswith("接口网络请求失败：")
+    assert "连接接口超时" in message and "ConnectTimeout" in message
+    assert "timed out" in message
+    assert "api.guangying.store" not in message
+    assert "http" not in message
+    assert error.value.submission_uncertain is False
+
+
+async def test_network_error_redacts_credentials_from_the_transport_message(monkeypatch, config):
+    def fail(request):
+        raise httpx.ConnectError(f"failed with {config.api_key}", request=request)
+
+    mock_provider(monkeypatch, fail)
+    with pytest.raises(VideoProviderError) as error:
+        await get_generator(config).submit("测试")
+    message = str(error.value)
+    assert "无法连接接口" in message
+    assert "[已隐去]" in message
+    assert config.api_key not in message
+
+
 @pytest.mark.parametrize(("state", "expected"), [("succeeded", 5), ("failed", 0)])
 async def test_manual_generation_records_once(monkeypatch, config, state, expected):
     from unittest.mock import AsyncMock

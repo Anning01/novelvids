@@ -8,7 +8,7 @@ import { appConfirm } from '@/shared/confirmDialog'
 import { isNewerReleaseVersion } from '@/shared/releaseVersion'
 
 interface Latest { online: boolean; version: string; required: string[]; summary: string; summary_en: string }
-interface Status { installed: string; latest: Latest | null; updater: {phase: string; version?: string} | null; has_update?: boolean }
+interface Status { installed: string; latest: Latest | null; updater: {phase: string; version?: string} | null; has_update?: boolean; runtime?: { mode?: string } }
 const auth = useAuthStore()
 const status = ref<Status>()
 const stale = ref(false)
@@ -24,8 +24,9 @@ const newer = computed(() => {
 })
 const required = computed(() => Boolean(latest.value?.required.length))
 const failure = computed(() => ['rolled_back','failed','recovery_needed'].includes(status.value?.updater?.phase ?? ''))
+const isSourceRuntime = computed(() => status.value?.runtime?.mode === 'source')
 const bannerEnabled = computed(() => siteSettings.data?.release_banner_enabled !== false)
-const visible = computed(() => pending.value || stale.value || (newer.value && (required.value || bannerEnabled.value)))
+const visible = computed(() => pending.value || stale.value || (!isSourceRuntime.value && newer.value && (required.value || bannerEnabled.value)))
 const collapsible = computed(() => newer.value && !pending.value && !stale.value && !required.value)
 const collapsed = computed(() => collapsible.value && dismissed.value === latest.value?.version)
 let timer: ReturnType<typeof setTimeout>

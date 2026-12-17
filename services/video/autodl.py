@@ -14,7 +14,13 @@ from services.video.base import BaseVideoGenerator, VideoProviderError
 from services.video.capabilities import capabilities_for, validate_selection
 from services.video.content import prepare_video_content
 from services.video.public_media import native_video_content
-from services.video.provider_http import public_provider_error, request_id, safe_endpoint, structured_video_error
+from services.video.provider_http import (
+    network_error_detail,
+    public_provider_error,
+    request_id,
+    safe_endpoint,
+    structured_video_error,
+)
 from utils.enums import TaskStatusEnum
 
 logger = logging.getLogger(__name__)
@@ -40,7 +46,10 @@ class AutoDLVideoGenerator(BaseVideoGenerator):
             async with httpx.AsyncClient(timeout=30, **client_options) as client:
                 response = await client.request(method, url, headers=headers, json=payload)
         except httpx.HTTPError as exc:
-            raise AutoDLGenerationError("AutoDL 视频接口网络请求失败") from exc
+            raise AutoDLGenerationError(
+                "AutoDL 视频接口网络请求失败："
+                + network_error_detail(exc, secrets=(self.config.api_key,))
+            ) from exc
         # 仅记录结构与状态，Token、提示词、参考素材和结果签名 URL 均不入日志。
         logger.info("autodl_response endpoint=%s http_status=%s", safe_endpoint(url), response.status_code)
         check_upstream_response(response)

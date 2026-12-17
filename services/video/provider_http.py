@@ -13,6 +13,39 @@ import httpx
 REFERENCE_MEDIA_SIZE_ERROR = "ReferenceMediaTotalSizeExceeded"
 REFERENCE_MEDIA_SIZE_MESSAGE = "参考素材总大小不能超过 50 MB"
 
+_NETWORK_ERROR_LABELS = {
+    "ConnectTimeout": "连接接口超时",
+    "ReadTimeout": "等待接口响应超时",
+    "WriteTimeout": "发送请求超时",
+    "PoolTimeout": "等待连接池超时",
+    "ConnectError": "无法连接接口",
+    "ReadError": "读取接口响应失败",
+    "WriteError": "发送请求失败",
+    "CloseError": "关闭接口连接失败",
+    "RemoteProtocolError": "接口提前断开了连接",
+    "LocalProtocolError": "发送给接口的请求格式有误",
+    "ProxyError": "通过代理连接接口失败",
+    "UnsupportedProtocol": "接口地址协议不受支持",
+    "TooManyRedirects": "接口重定向次数过多",
+    "DecodingError": "接口响应解码失败",
+}
+
+
+def network_error_detail(exc: httpx.HTTPError, *, secrets: tuple[str, ...] = ()) -> str:
+    """Explain an upstream transport failure without exposing the provider address or credentials."""
+    name = type(exc).__name__
+    parts = [f"{_NETWORK_ERROR_LABELS.get(name, '接口连接异常')}（{name}）"]
+    reason = " ".join(str(exc).split())
+    for secret in secrets:
+        if secret:
+            reason = reason.replace(secret, "[已隐去]")
+    reason = re.sub(r"https?://[^\s，。；）)]+", "[地址已隐去]", reason)
+    reason = re.sub(r"\b(?:Bearer\s+|(?:sk|ark|secret)[-_])[\w.-]+", "[已隐去]", reason, flags=re.I)
+    reason = "".join(char for char in reason if char.isprintable()).strip()[:200]
+    if reason:
+        parts.append(reason)
+    return "；".join(parts)
+
 
 def safe_endpoint(value: str) -> str:
     parsed = urlsplit(value)

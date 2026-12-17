@@ -19,6 +19,7 @@ from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error as _http_provider_error,
     last_frame_url as _last_frame_url,
+    network_error_detail,
     provider_error as _provider_error,
     request_id as _request_id,
     safe_endpoint as _safe_endpoint,
@@ -147,8 +148,11 @@ class SeedanceGenerator(BaseVideoGenerator):
                     type(exc).__name__,
                 )
                 not_sent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
-                raise SeedanceGenerationError(localized_message('视频供应商网络请求失败'),
-                    submission_uncertain=not not_sent) from exc
+                raise SeedanceGenerationError(
+                    localized_message('视频供应商网络请求失败') + '：'
+                    + network_error_detail(exc, secrets=(self.config.api_key,)),
+                    submission_uncertain=not not_sent,
+                ) from exc
 
         request_id = _request_id(resp)
         check_upstream_response(resp)
@@ -200,7 +204,10 @@ class SeedanceGenerator(BaseVideoGenerator):
                     safe_url,
                     type(exc).__name__,
                 )
-                raise SeedanceGenerationError(localized_message('查询视频任务时网络请求失败')) from exc
+                raise SeedanceGenerationError(
+                    localized_message('查询视频任务时网络请求失败') + '：'
+                    + network_error_detail(exc, secrets=(self.config.api_key,))
+                ) from exc
         request_id = _request_id(resp)
         check_upstream_response(resp)
         if resp.status_code >= 400:

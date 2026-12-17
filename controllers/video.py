@@ -100,7 +100,7 @@ async def _upload_generated_file(key: str, path: Path, content_type: str) -> Non
             await oss.put_bytes(key, source.read(), content_type)
 
 
-async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -> tuple[str, dict[str, str | float]]:
+async def _download_video(remote_url: str, video_id: int, *, keep_local=False, download_headers=None) -> tuple[str, dict[str, str | float]]:
     """将远程视频支持断点续传地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
     video_dir = os.path.join(settings.MEDIA_PATH, "videos")
     os.makedirs(video_dir, exist_ok=True)
@@ -122,6 +122,7 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False) -
                     if attempt_range and existing_bytes > 0
                     else {}
                 )
+                req_headers.update(download_headers or {})
                 async with client.stream("GET", remote_url, headers=req_headers) as resp:
                     if resp.status_code == 416 and existing_bytes > 0 and attempt_range:
                         part_path.unlink(missing_ok=True)
@@ -666,6 +667,8 @@ class VideoController(CRUDBase[Video, dict, dict]):
             "model_name": config.name,
             "model": config.model,
             "video_model_type": config.video_model_type,
+            "api_protocol": config.api_protocol,
+            "group_name": config.group_name,
             "resolution": selection.resolution,
             "aspect_ratio": selection.aspect_ratio,
             "duration": selection.duration,
@@ -687,7 +690,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
         if is_cat_media_model(config):
             video_metadata["platform_request_key"] = str(uuid4())
             video_metadata["platform_base_url"] = cat_api_root(config.base_url)
-        elif config.api_protocol == "guangying":
+        elif config.api_protocol in ("guangying", "video_tasks"):
             video_metadata["provider_request_key"] = str(uuid4())
         if team_id is not None:
             video_metadata["team_id"] = team_id
@@ -918,7 +921,10 @@ class VideoController(CRUDBase[Video, dict, dict]):
         remote_url = result.get("url")
         if remote_url:
             try:
-                downloaded = await _download_video(remote_url, video.id, keep_local=True) if is_cat_media_model(config) else await _download_video(remote_url, video.id)
+                options = {"keep_local": True} if is_cat_media_model(config) else {}
+                if config.api_protocol == "video_tasks":
+                    remote_url, options["download_headers"] = generator.download(remote_url)
+                downloaded = await _download_video(remote_url, video.id, **options)
                 if isinstance(downloaded, tuple):
                     media_url, posters = downloaded
                     video.metadata = {**(video.metadata or {}), **posters}

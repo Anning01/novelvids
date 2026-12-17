@@ -5,13 +5,16 @@ import { computed } from 'vue'
 import { LocateFixed, RefreshCw, TriangleAlert } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import { formatVideoGenerationError } from '@/shared/videoGenerationError'
-import type { VideoInputImageReference } from '@/types'
+import VideoTaskIdentity from '@/components/VideoTaskIdentity.vue'
+import type { Video, VideoGenerationModel, VideoInputImageReference } from '@/types'
 
 const props = defineProps<{
   error: string
   busy?: boolean
   recoveryExpired?: boolean
   reference?: VideoInputImageReference
+  video?: Video | null
+  models?: VideoGenerationModel[]
 }>()
 
 const emit = defineEmits<{
@@ -39,6 +42,8 @@ const details = computed(() => formatVideoGenerationError(props.error))
       <span><small>{{ tr('问题素材') }}</small><strong>{{ reference.label }}</strong></span>
       <LocateFixed :size="14" />
     </button>
+
+    <VideoTaskIdentity :video="video" :models="models" />
 
     <details v-if="details.errorCode || details.requestId || details.httpStatus || details.param" class="video-generation-error__technical">
       <summary>{{ tr('技术详情') }}</summary>

@@ -10,6 +10,7 @@ from models.ai_task import AiTask
 from models.studio_call import StudioCall
 from models.usage_record import ModelUsageRecord
 from models.agent_operation import AgentOperation
+from services.oss.upload_diagnostics import public_upload
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 LIMIT = 100
@@ -29,6 +30,7 @@ def exception_site(error):
 def failure_category(message):
     text = (message or '').lower()
     for terms, reason in [
+        (('本地参考素材直传失败', '参考素材直传失败', '平台未签发本地素材上传凭证'), 'media_upload'),
         (('insufficient_quota','可用额度不足','余额不足','insufficient credit'), 'insufficient_credit'),
         (('authentication_error','invalid_api_key','鉴权失败'), 'authentication'),
         (('output limit','输出达到上限','output_length'), 'output_length'),
@@ -55,8 +57,11 @@ async def recent_tasks(ctx):
     ids = [row['id'] for row in await db.execute_query_dict(sql,[user_id,ctx.team_id])]
     tasks = await AiTask.filter(id__in=ids).order_by('-updated_at','-id').only(
         'id','updated_at','started_at','finished_at','task_type','status','stage','request_params','error_message')
-    records = await AgentOperation.filter(task_id__in=ids,key__in=['diagnostic:failure','recovery:failure']).values('task_id','key','result')
+    records = await AgentOperation.filter(
+        task_id__in=ids, key__in=['diagnostic:failure', 'recovery:failure', 'diagnostic:upload']
+    ).values('task_id', 'key', 'result', 'updated_at')
     details = {(str(r['task_id']),r['key']):r['result'] for r in records}
+    uploads = {str(r['task_id']): r for r in records if r['key'] == 'diagnostic:upload'}
     usage = await ModelUsageRecord.filter(ai_task_id__in=ids).values("id", "ai_task_id")
     owners = {u["id"]: str(u["ai_task_id"]) for u in usage}
     calls = await StudioCall.filter(usage_record_id__in=list(owners)).order_by("-id").values(
@@ -99,9 +104,15 @@ async def recent_tasks(ctx):
             pass
         if task.started_at and task.finished_at:
             row['duration_ms'] = round((task.finished_at-task.started_at).total_seconds()*1000)
+        upload = uploads.get(identifier)
+        if upload and (not task.started_at or upload['updated_at'] >= task.started_at):
+            if projected := public_upload(upload['result']):
+                row['upload'] = projected
         if task.status == TaskStatusEnum.failed:
             issues = details.get((identifier,'recovery:failure'),{}).get('issues',[])
             row['reason'] = 'output_length' if any(i.get('code')=='output_length' for i in issues) else failure_category(task.error_message)
+            if row.get('upload', {}).get('outcome') == 'failed':
+                row['reason'] = 'media_upload'
             if task.stage == 'needs_review':
                 row['receipt_status'] = 'uncertain'
             site = details.get((identifier,'diagnostic:failure'),{})

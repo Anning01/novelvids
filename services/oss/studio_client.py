@@ -21,6 +21,7 @@ from config import settings
 from utils.image_protocol import cat_api_root
 from services.video.base import VideoProviderError
 from services.oss.temporary import suppress_signed_queries
+from services.oss.upload_diagnostics import TicketError, UploadTrace
 
 _locks = WeakValueDictionary()
 BLOCK = 1024 * 1024
@@ -219,57 +220,97 @@ class StudioMediaClient:
     async def resolve(self, source):
         if self.private_ref(source):
             return source
+        trace = UploadTrace()
+        try:
+            ref = await self._resolve(source, trace)
+        except VideoProviderError:
+            await trace.record("failed")
+            raise
+        await trace.record("recovered")
+        return ref
+
+    async def _resolve(self, source, trace):
         originals = self.directory / "originals"
         if isinstance(source, str) and source.startswith(("https://", "http://")):
-            try:
-                obj = await retain_remote(source, originals)
-            except (httpx.HTTPError, ValueError, OSError):
-                raise VideoProviderError("远程参考素材读取失败") from None
+            obj = await trace.run("remote", lambda: retain_remote(source, originals))
         else:
-            try:
-                obj = await asyncio.to_thread(retain_original, source, originals)
-            except OSError:
-                raise VideoProviderError("本地参考素材读取或暂存失败") from None
+            obj = await trace.run("local", lambda: asyncio.to_thread(retain_original, source, originals))
         identity = sha256((obj.path.name + "\0" + obj.content_type).encode()).hexdigest()
         cache = self.directory / (identity + ".json")
         lock = _locks.setdefault(str(cache), asyncio.Lock())
+        async with lock:
+            if cache.exists():
+                try:
+                    saved = json.loads(cache.read_text())
+                    if (isinstance(saved, dict) and int(saved.get("expires_at", 0)) > time.time() + 60
+                            and self.private_ref(saved.get("url"))):
+                        return saved["url"]
+                except (OSError, ValueError, TypeError, OverflowError):
+                    pass
+            async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=15), follow_redirects=False) as http:
+                async def request_ticket():
+                    result = await http.post(self.endpoint, headers={"Authorization": "Bearer " + self.api_key},
+                        json={"content_type": obj.content_type, "byte_length": obj.byte_length,
+                              "content_md5": obj.content_md5})
+                    require_status(result, (200,))
+                    return result
+
+                async def new_ticket():
+                    result = await trace.run("ticket", request_ticket)
+                    return await trace.run("validate", lambda: self._validated_ticket(result))
+
+                ticket = await new_ticket()
+
+                async def upload():
+                    nonlocal ticket
+                    # A lost PUT response can leave a write-once object already present.
+                    # Never count a conflict as proof of success.
+                    if ticket is None:
+                        ticket = await new_ticket()
+                    response = await http.put(ticket["upload_url"], headers=ticket["headers"],
+                                              content=file_chunks(obj.path))
+                    if response.status_code == 409:
+                        ticket = None
+                    require_status(response, (200, 201, 204))
+                    return ticket
+
+                ticket = await trace.run("upload", upload)
+            ref = ticket["media_ref"]
+            await trace.run("cache", lambda: asyncio.to_thread(save_reference, cache, ref, ticket["expires_at"]))
+            return ref
+
+    async def _validated_ticket(self, result):
+        ticket = result.json()
+        if not isinstance(ticket, dict):
+            raise ValueError
+        ref = ticket.get("media_ref")
+        if not self.private_ref(ref):
+            raise TicketError("invalid_ref")
+        put = ticket.get("upload_url")
+        if not isinstance(put, str) or not trusted_oss_upload(put, ref):
+            raise TicketError("invalid_target")
+        headers = ticket.get("headers")
+        if not isinstance(headers, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in headers.items()):
+            raise TicketError("invalid_headers")
+        if type(ticket.get("expires_at")) is not int or ticket["expires_at"] <= time.time():
+            raise TicketError("invalid_expiry")
+        return ticket
+
+
+def require_status(response, accepted):
+    if response.status_code not in accepted:
+        raise httpx.HTTPStatusError("Unexpected response status", request=response.request, response=response)
+
+
+def save_reference(cache, ref, expires_at):
+    with NamedTemporaryFile(mode="w", dir=cache.parent, delete=False) as file:
+        temporary = Path(file.name)
         try:
-            async with lock, httpx.AsyncClient(timeout=300, follow_redirects=False) as http:
-                if cache.exists():
-                    try:
-                        saved = json.loads(cache.read_text())
-                    except (OSError, ValueError):
-                        saved = {}
-                    if not isinstance(saved, dict):
-                        saved = {}
-                    url = saved.get("url", "")
-                    if saved.get("expires_at", 0) > time.time() + 60 and self.private_ref(url):
-                        return url
-                result = await http.post(self.endpoint, headers={"Authorization":"Bearer "+self.api_key}, json={
-                    "content_type":obj.content_type, "byte_length":obj.byte_length, "content_md5":obj.content_md5})
-                if result.status_code != 200:
-                    raise VideoProviderError(f"平台未签发本地素材上传凭证（HTTP {result.status_code}）")
-                ticket = result.json()
-                put = ticket["upload_url"]
-                ref = ticket.get("media_ref")
-                if not self.private_ref(ref):
-                    raise VideoProviderError("平台上传票据缺少有效的 media_ref")
-                if not trusted_oss_upload(put, ref):
-                    raise VideoProviderError("平台上传票据的 OSS 地址与 media_ref 不匹配")
-                response = await http.put(put, headers=ticket["headers"], content=file_chunks(obj.path))
-                if response.status_code not in (200, 201, 204):
-                    raise VideoProviderError(f"参考素材直传失败（HTTP {response.status_code}）")
-                with NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as file:
-                    temporary = Path(file.name)
-                    try:
-                        json.dump({"url":ref, "expires_at":int(ticket["expires_at"])},file)
-                        file.close()
-                        temporary.replace(cache)
-                    finally:
-                        temporary.unlink(missing_ok=True)
-                return ref
-        except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
-            raise VideoProviderError("本地参考素材直传失败") from None
+            json.dump({"url": ref, "expires_at": expires_at}, file)
+            file.close()
+            temporary.replace(cache)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def studio_client(team_id, *, base_url=None, api_key=None):

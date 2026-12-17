@@ -348,6 +348,7 @@ const showCreate = ref(false)
 const creating = ref(false)
 const editingConfigId = ref<number | null>(null)
 const editingSyncedPricing = ref(false)
+const editingProcessingOptions = ref<Record<string, unknown> | null>(null)
 const editedBillingUnit = ref<ModelPricing['billing_unit']>()
 const showApiKey = ref(false)
 const selectedCategoryId = ref<ModelCategoryId>('llm')
@@ -711,6 +712,7 @@ async function load(silent = false) {
 function openCreate(categoryId: ModelCategoryId = selectedCategoryId.value) {
   editedBillingUnit.value = undefined
   editingSyncedPricing.value = false
+  editingProcessingOptions.value = null
   selectedCategoryId.value = categoryId
   const category = categories.find(item => item.id === categoryId) ?? categories[0]
   form.value = { task_types: [String(category.id === 'llm' ? 7 : category.taskTypes[0])], name: '', base_url: category.id === 'video' ? 'https://ark.cn-beijing.volces.com/api/v3' : '', api_key: '', model: '', api_protocol: category.id === 'image' || category.id === 'video' ? 'volcengine_ark' : 'openai_compatible', image_model_type: category.id === 'image' ? 'seedream_5_lite' : '', video_model_type: category.id === 'video' ? 'seedance_2' : '', concurrency: 1, supports_tool_calls: false, text_api: 'chat_completions' as 'chat_completions' | 'responses', supports_json_output: false, supports_strict_output: false, schema_in_prompt: false, max_context_characters: '' as number | '', thinking: '', reasoning_effort: '', max_tokens: '' as number | '' }
@@ -802,6 +804,7 @@ function openEdit(item: AiModelConfig) {
     || Boolean(item.pricing?.input_image)
   enhancementPricing.value = (item.pricing?.tiers || []).map(tier => ({ ...tier }))
   processingOptions.value = { ...(item.processing_options || {}) }
+  editingProcessingOptions.value = item.processing_options ? { ...item.processing_options } : null
   discountPricing.value = {
     discount: String(item.pricing?.discount ?? 1),
     description: item.pricing?.discount_description ?? '',
@@ -991,7 +994,7 @@ async function saveConfig() {
     const payload = {
       ...form.value,
       api_protocol: form.value.api_protocol,
-      processing_options: selectedCategoryId.value === 'enhancement' ? processingOptions.value : null,
+      processing_options: selectedCategoryId.value === 'enhancement' ? processingOptions.value : editingProcessingOptions.value,
       task_type: taskTypes[0],
       task_types: taskTypes,
       max_context_characters: form.value.max_context_characters || null,

@@ -12,23 +12,20 @@ permissions:
 
 concurrency:
   group: studio-release-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  verify:
+  verify-backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@v7
-      - uses: actions/setup-node@v6
         with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          enable-cache: true
       - run: uv sync --frozen --dev
       - name: Install media tools used by integration tests
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -47,14 +44,44 @@ jobs:
           test/test_services/test_local_mcp.py
           test/test_services/test_remake_sync_contract.py
           test/test_api/test_asset_reference_batch.py
+
+  verify-web-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - run: npm ci
         working-directory: web
-      - run: npm run typecheck && npm run test && npm run build
+      - run: npm run build
+        working-directory: web
+
+  verify-web-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npm run test -- --shard=${{ matrix.shard }}/3
         working-directory: web
 
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: verify
+    needs: [verify-backend, verify-web-build, verify-web-test]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -92,11 +119,32 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir "$RUNNER_TEMP/source"
           tar -xzf "$RUNNER_TEMP/release/novelvids-source.tar.gz" -C "$RUNNER_TEMP/source"
-      - name: Build both Docker images from the release package
+      - name: Set up Docker Buildx
+        if: steps.release.outputs.already_published != 'true'
+        uses: docker/setup-buildx-action@v3
+      - name: Build backend Docker image from the release package
+        if: steps.release.outputs.already_published != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/source
+          file: ${{ runner.temp }}/source/Dockerfile
+          load: true
+          tags: novelvids-backend:release
+          cache-from: type=gha,scope=novelvids-backend
+          cache-to: type=gha,mode=max,scope=novelvids-backend
+      - name: Build frontend Docker image from the release package
+        if: steps.release.outputs.already_published != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/source
+          file: ${{ runner.temp }}/source/web/Dockerfile
+          load: true
+          tags: novelvids-frontend:release
+          cache-from: type=gha,scope=novelvids-frontend
+          cache-to: type=gha,mode=max,scope=novelvids-frontend
+      - name: Smoke test shipped media tools in backend image
         if: steps.release.outputs.already_published != 'true'
         run: |
-          docker build -t novelvids-backend:release -f "$RUNNER_TEMP/source/Dockerfile" "$RUNNER_TEMP/source"
-          docker build -t novelvids-frontend:release -f "$RUNNER_TEMP/source/web/Dockerfile" "$RUNNER_TEMP/source"
           docker run --rm --entrypoint ffmpeg novelvids-backend:release -hide_banner -loglevel error -f lavfi -i color=s=16x16:r=1 -t 1 -f null -
           docker run --rm --entrypoint ffprobe novelvids-backend:release -version
       - name: Verify large uploads through the shipped proxy

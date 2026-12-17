@@ -7,7 +7,7 @@ from utils.messages import localized_message
 from dataclasses import dataclass, replace
 
 from fastapi import HTTPException
-from pydantic import TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from schemas.config import VideoGenerationCapabilitiesOut
 
 from utils.enums import VideoGenerationModelTypeEnum
@@ -358,7 +358,19 @@ CAPABILITIES[VideoGenerationModelTypeEnum.guangying_100] = replace(
 )
 
 
+_TASK_RATIOS = ("16:9", "9:16", "21:9", "4:3", "3:4")
 PROTOCOL_CAPABILITIES = {
+    ImageApiProtocol.guangying: {
+        model: CAPABILITIES[VideoGenerationModelTypeEnum.guangying_100]
+        for model in (VideoGenerationModelTypeEnum.seedance_2_5, VideoGenerationModelTypeEnum.guangying_100)
+    },
+    ImageApiProtocol.video_tasks: {
+        VideoGenerationModelTypeEnum.seedance_2_5: replace(
+            CAPABILITIES[VideoGenerationModelTypeEnum.guangying_100],
+            api_protocol=ImageApiProtocol.video_tasks, aspect_ratios=_TASK_RATIOS,
+            aspect_ratios_by_mode={"reference": _TASK_RATIOS}, reference_audio_without_output_toggle=True,
+        ),
+    },
     ImageApiProtocol.unified_video: {
         model_type: replace(
             CAPABILITIES[model_type],
@@ -415,6 +427,27 @@ def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
     return _PLATFORM_CAPABILITIES.validate_python({**public.model_dump(), "api_protocol": ImageApiProtocol.novelvids})
 
 
+class VideoLimits(BaseModel):
+    resolutions: tuple[str, ...] = Field(min_length=1)
+    aspect_ratios: tuple[str, ...] = Field(min_length=1)
+    duration_min: int = Field(ge=1, le=30)
+    max_prompt_length: int = Field(default=20000, gt=0)
+    max_references: int = Field(default=50, gt=0)
+
+
+def video_limits(config) -> VideoLimits | None:
+    raw = (getattr(config, "processing_options", None) or {}).get("video_limits")
+    if raw is None:
+        return None
+    try:
+        limits = VideoLimits.model_validate(raw)
+    except ValidationError:
+        raise HTTPException(400, "视频规格配置无效") from None
+    if "720p" not in limits.resolutions or "9:16" not in limits.aspect_ratios:
+        raise HTTPException(400, "视频规格缺少默认尺寸")
+    return limits
+
+
 def capabilities_for_config(config) -> VideoModelCapabilities:
     if getattr(config, "scope", None) == "studio_platform" and config.api_protocol == "novelvids":
         raw = (getattr(config, "processing_options", None) or {}).get("video_capabilities")
@@ -424,6 +457,11 @@ def capabilities_for_config(config) -> VideoModelCapabilities:
             except ValueError:
                 raise HTTPException(400, "平台视频能力无效，请重新同步目录") from None
     caps = capabilities_for(config.video_model_type, config.api_protocol)
+    if config.api_protocol in (ImageApiProtocol.video_tasks, ImageApiProtocol.guangying):
+        if limits := video_limits(config):
+            return replace(caps, resolutions=limits.resolutions, duration_min=limits.duration_min,
+                           aspect_ratios=limits.aspect_ratios, aspect_ratios_by_mode={"reference": limits.aspect_ratios},
+                           reference_audio_without_output_toggle=True)
     if getattr(config, 'scope', None) != 'studio_platform':
         return caps
     pricing = config.pricing or {}
@@ -452,7 +490,8 @@ def validate_protocol(model_type: str | VideoGenerationModelTypeEnum, protocol: 
 
 def protocol_options() -> dict[str, list[dict]]:
     labels = {
-        ImageApiProtocol.guangying: "光影",
+        ImageApiProtocol.video_tasks: "异步视频任务",
+        ImageApiProtocol.guangying: "异步视频素材接口",
         ImageApiProtocol.novelvids: "猫影开放平台",
         ImageApiProtocol.volcengine_ark: "火山方舟",
         ImageApiProtocol.unified_video: "通用视频接口",

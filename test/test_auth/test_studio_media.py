@@ -333,7 +333,7 @@ async def test_cat_requires_successful_upload_and_private_ref(tmp_path, monkeypa
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
     with pytest.raises(VideoProviderError):
         await client.resolve("data:image/png;base64,YQ==")
-    assert calls == (["POST"] if status == "legacy" else ["POST", "PUT"])
+    assert calls == (["POST"] if status == "legacy" else ["POST", "PUT", "PUT", "PUT"])
     assert not list(client.directory.glob("*.json"))
 
 
@@ -395,7 +395,7 @@ async def test_cat_generation_sends_only_uploaded_references(tmp_path, monkeypat
         if request.url.path == "/v1/openapi.json":
             pytest.fail("Cat generation must not infer inline support from the ticket schema")
         if request.url.path == "/v1/media/uploads":
-            index = len(refs)
+            index = len(uploads)
             mime, content = media[index]
             assert request.headers["authorization"] == "Bearer nv_test"
             assert json.loads(request.content) == {
@@ -422,9 +422,9 @@ async def test_cat_generation_sends_only_uploaded_references(tmp_path, monkeypat
         if request.method == "PUT":
             assert request.url.host == "test-bucket.oss-cn-guangzhou.aliyuncs.com"
             assert "authorization" not in request.headers
-            assert request.content == media[len(uploads)][1]
+            assert request.content == media[len(refs) - 1][1]
             uploads.append(request.content)
-            return httpx.Response(503 if failure == "upload" and len(uploads) == 2 else 204)
+            return httpx.Response(503 if failure == "upload" and len(refs) == 2 else 204)
         assert request.url.path == ("/v1/images/generations" if kind == "image" else "/v1/videos")
         submissions.append(request.content)
         assert request.headers["content-type"] == "application/json"
@@ -454,7 +454,8 @@ async def test_cat_generation_sends_only_uploaded_references(tmp_path, monkeypat
         with pytest.raises(ImageGenerationError if kind == "image" else VideoProviderError) as caught:
             await submit
         assert not caught.value.submission_uncertain
-        assert len(refs) == 2 and len(uploads) == (2 if failure == "upload" else 1)
+        assert len(refs) == (4 if failure == "lease" else 2)
+        assert len(uploads) == (4 if failure == "upload" else 1)
         assert not submissions
     else:
         await submit
@@ -474,3 +475,46 @@ async def test_local_reference_read_error_precedes_generation(monkeypatch, tmp_p
                               model="nv-test", prompt="test", extra_body={"image":["/media/frame.png"]})
     assert not error.value.submission_uncertain
     assert "private file name" not in str(error.value)
+
+
+@pytest.mark.parametrize("scenario", ["conflict", "denied", "ticket_retry", "cancel", "invalid"])
+async def test_upload_retry_boundaries(tmp_path, monkeypatch, scenario):
+    from services.oss.studio_client import StudioMediaClient
+    from services.video.base import VideoProviderError
+
+    monkeypatch.setattr(settings, "STUDIO_MEDIA_CACHE_PATH", str(tmp_path / "cache"))
+    client = StudioMediaClient("https://cat.example/v1", "nv_test", 1)
+    calls, refs = [], []
+
+    def dispatch(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            if scenario == "ticket_retry" and len(calls) == 1:
+                raise httpx.ConnectTimeout("secret")
+            if scenario == "invalid":
+                return httpx.Response(200, text="secret")
+            key = f"studio-temporary/v1/1/{len(refs):032x}.png"
+            refs.append("https://cat-media.invalid/" + key)
+            return httpx.Response(200, json={"upload_url": "http://localhost/" + key,
+                "media_ref": refs[-1], "headers": {}, "expires_at": 4102444800})
+        assert request.content == b"a" and refs[-1].endswith(request.url.path)
+        if scenario == "conflict" and len(calls) == 2:
+            raise httpx.RemoteProtocolError("secret")
+        if scenario == "conflict" and len(calls) == 3:
+            return httpx.Response(409)
+        if scenario == "cancel":
+            raise asyncio.CancelledError()
+        return httpx.Response(403 if scenario == "denied" else 200)
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(dispatch), **kw))
+    pending = client.resolve("data:image/png;base64,YQ==")
+    if scenario in {"conflict", "ticket_retry"}:
+        assert await pending == refs[-1]
+        assert calls == (["POST", "PUT", "PUT", "POST", "PUT"] if scenario == "conflict" else ["POST", "POST", "PUT"])
+    else:
+        with pytest.raises(asyncio.CancelledError if scenario == "cancel" else VideoProviderError) as caught:
+            await pending
+        assert "secret" not in str(caught.value)
+        assert calls == (["POST"] if scenario == "invalid" else ["POST", "PUT"])
+        assert not list(client.directory.glob("*.json"))

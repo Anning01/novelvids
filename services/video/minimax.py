@@ -20,6 +20,7 @@ from services.video.public_media import native_video_content
 from services.video.provider_http import (
     http_provider_error,
     last_frame_url as provider_last_frame_url,
+    network_error_detail,
     provider_error,
     request_id,
     safe_endpoint,
@@ -145,7 +146,10 @@ class MiniMaxH3Generator(BaseVideoGenerator):
                     safe_url,
                     type(exc).__name__,
                 )
-                raise MiniMaxGenerationError("MiniMax 视频供应商网络请求失败") from exc
+                raise MiniMaxGenerationError(
+                    "MiniMax 视频供应商网络请求失败："
+                    + network_error_detail(exc, secrets=(self.config.api_key,))
+                ) from exc
 
         response_request_id = request_id(response)
         check_upstream_response(response)
@@ -186,7 +190,10 @@ class MiniMaxH3Generator(BaseVideoGenerator):
                     safe_url,
                     type(exc).__name__,
                 )
-                raise MiniMaxGenerationError("查询 MiniMax 视频任务时网络请求失败") from exc
+                raise MiniMaxGenerationError(
+                    "查询 MiniMax 视频任务时网络请求失败："
+                    + network_error_detail(exc, secrets=(self.config.api_key,))
+                ) from exc
 
         response_request_id = request_id(response)
         check_upstream_response(response)

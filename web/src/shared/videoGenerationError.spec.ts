@@ -31,4 +31,12 @@ describe('formatVideoGenerationError', () => {
     const message = '图片大小 (max) 不符合要求。\n按  50 MiB 校验。'
     expect(formatVideoGenerationError(message).message).toBe(message)
   })
+
+  it('shows the transport cause without exposing a provider address', () => {
+    const raw = '接口网络请求失败：连接接口超时（ConnectTimeout）；timed out'
+    const detail = formatVideoGenerationError(raw)
+    expect(detail.message).toBe(raw)
+    expect(detail.message).toContain('连接接口超时')
+    expect(detail.message).not.toMatch(/https?:\/\//)
+  })
 })

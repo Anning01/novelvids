@@ -394,6 +394,11 @@
     "正在保存原视频，不会重新生成": "Saving the original video without generating again",
     "提交结果待确认，请勿重复生成": "Submission is being verified. Please do not submit again.",
     "自动恢复截止": "Automatic recovery deadline",
+    "任务信息": "Task details",
+    "渠道": "Channel",
+    "发起时间": "Started at",
+    "视频记录 ID": "Video record ID",
+    "供应商任务 ID": "Provider task ID",
     "同步已停止": "Sync stopped",
     "同步中": "Syncing",
     "核对中": "Checking"

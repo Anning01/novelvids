@@ -15,6 +15,7 @@ import httpx
 
 from config import settings
 from services.video.base import VideoProviderError
+from services.video.provider_http import network_error_detail
 
 
 _UPLOAD_POLICY_URL = "https://dashscope.aliyuncs.com/api/v1/uploads"
@@ -145,7 +146,10 @@ class DashScopeTemporaryFileUploader:
                     params={"action": "getPolicy", "model": self.model},
                 )
             except httpx.HTTPError as exc:
-                raise DashScopeTemporaryUploadError("获取阿里云百炼临时上传凭证失败") from exc
+                raise DashScopeTemporaryUploadError(
+                    "获取阿里云百炼临时上传凭证失败："
+                    + network_error_detail(exc, secrets=(self.api_key,))
+                ) from exc
             if policy_response.status_code >= 400:
                 raise DashScopeTemporaryUploadError(
                     f"获取阿里云百炼临时上传凭证失败（HTTP {policy_response.status_code}）"
@@ -194,7 +198,10 @@ class DashScopeTemporaryFileUploader:
                         files={"file": (source.filename, source.content, source.content_type)},
                     )
             except httpx.HTTPError as exc:
-                raise DashScopeTemporaryUploadError("上传 Wan 3 本地参考素材失败") from exc
+                raise DashScopeTemporaryUploadError(
+                    "上传 Wan 3 本地参考素材失败："
+                    + network_error_detail(exc, secrets=(self.api_key,))
+                ) from exc
             if upload_response.status_code != 200:
                 raise DashScopeTemporaryUploadError(
                     f"上传 Wan 3 本地参考素材失败（HTTP {upload_response.status_code}）"
