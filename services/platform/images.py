@@ -137,31 +137,48 @@ async def generate(ctx, request, key):
     input_count = len(request.image)
     deadline = asyncio.get_running_loop().time() + CALL_TIMEOUT
     try:
-        client = httpx.AsyncClient(timeout=CALL_TIMEOUT, follow_redirects=False)
-        async with asyncio.timeout_at(deadline):
-            upstream = await client.send(client.build_request("POST", config.base_url.rstrip("/") + upstream_path,
-                headers={"Authorization":"Bearer "+config.api_key}, **upstream_body), stream=True)
-            provider_id = upstream.headers.get("x-request-id")
-            max_bytes = 1024 * 1024
-            length = upstream.headers.get("content-length")
-            if length and int(length) > max_bytes:
-                raise ValueError("Image response exceeds limit")
-            payload = bytearray()
-            async for chunk in upstream.aiter_bytes(chunk_size=16*1024):
-                payload.extend(chunk)
-                if len(payload) > max_bytes:
+        if config.api_protocol == "imagineart":
+            # 异步协议：提交后轮询，只传目录声明的输入，不转发同步请求体的附加字段。
+            from services.image_generation.gateway import (
+                ImageGenerationError,
+                _generate_images_imagineart,
+            )
+            try:
+                generated = await _generate_images_imagineart(
+                    base_url=config.base_url, api_key=config.api_key,
+                    prepared=prepared, count=request.n, timeout=CALL_TIMEOUT)
+            except ImageGenerationError as exc:
+                state = "review" if exc.submission_uncertain else "rejected"
+                await PlatformCallReceipt.filter(id=receipt.id, state="submitted").update(
+                    state=state, provider_id=provider_id)
+                raise HTTPException(502, "图片生成未完成，可以重新提交", headers=headers) from None
+            raw = {"data": [{"url": image.url} for image in generated]}
+        else:
+            client = httpx.AsyncClient(timeout=CALL_TIMEOUT, follow_redirects=False)
+            async with asyncio.timeout_at(deadline):
+                upstream = await client.send(client.build_request("POST", config.base_url.rstrip("/") + upstream_path,
+                    headers={"Authorization":"Bearer "+config.api_key}, **upstream_body), stream=True)
+                provider_id = upstream.headers.get("x-request-id")
+                max_bytes = 1024 * 1024
+                length = upstream.headers.get("content-length")
+                if length and int(length) > max_bytes:
                     raise ValueError("Image response exceeds limit")
-        if upstream.status_code >= 400:
-            state = "rejected" if upstream.status_code < 500 and upstream.status_code != 408 else "review"
-            await PlatformCallReceipt.filter(id=receipt.id).update(state=state, provider_id=provider_id)
-            raise UpstreamResponseError(httpx.Response(upstream.status_code, content=bytes(payload), headers=upstream.headers),
-                str(receipt.public_id), config.api_key)
-        raw = json.loads(payload)
-        if not isinstance(raw, dict):
-            raise ValueError("Missing image result")
-        if raw.get("error"):
-            await PlatformCallReceipt.filter(id=receipt.id, state="submitted").update(state="rejected", provider_id=provider_id)
-            raise UpstreamResponseError(httpx.Response(200, content=bytes(payload), headers=upstream.headers), str(receipt.public_id), config.api_key)
+                payload = bytearray()
+                async for chunk in upstream.aiter_bytes(chunk_size=16*1024):
+                    payload.extend(chunk)
+                    if len(payload) > max_bytes:
+                        raise ValueError("Image response exceeds limit")
+            if upstream.status_code >= 400:
+                state = "rejected" if upstream.status_code < 500 and upstream.status_code != 408 else "review"
+                await PlatformCallReceipt.filter(id=receipt.id).update(state=state, provider_id=provider_id)
+                raise UpstreamResponseError(httpx.Response(upstream.status_code, content=bytes(payload), headers=upstream.headers),
+                    str(receipt.public_id), config.api_key)
+            raw = json.loads(payload)
+            if not isinstance(raw, dict):
+                raise ValueError("Missing image result")
+            if raw.get("error"):
+                await PlatformCallReceipt.filter(id=receipt.id, state="submitted").update(state="rejected", provider_id=provider_id)
+                raise UpstreamResponseError(httpx.Response(200, content=bytes(payload), headers=upstream.headers), str(receipt.public_id), config.api_key)
         items = raw.get("data", raw.get("images", []))
         for item in items:
             if isinstance(item, dict) and item.get("b64_json"):

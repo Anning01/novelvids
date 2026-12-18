@@ -65,7 +65,7 @@ async def model_catalog():
             "task_types": [task for task in task_types if task in PUBLIC_KINDS],
             "created": int(row["created_at"].timestamp()),
             "image_model_type": row["image_model_type"], "video_model_type": row["video_model_type"],
-            "reference_image_urls": bool(row["image_model_type"] and row["api_protocol"] in {"volcengine_ark", "openrouter_compatible"}),
+            "reference_image_urls": bool(row["image_model_type"] and row["api_protocol"] in {"volcengine_ark", "openrouter_compatible", "imagineart"}),
             "pricing": public_tariff(row["pricing"]), "tool_calls": row["supports_tool_calls"],
             "json_output": row["supports_json_output"],
             "strict_output": row["supports_strict_output"], "schema_in_prompt": row["schema_in_prompt"],

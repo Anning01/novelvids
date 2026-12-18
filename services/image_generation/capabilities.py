@@ -139,7 +139,8 @@ CAPABILITIES: dict[ImageModelTypeEnum, ImageModelCapabilities] = {
 CAPABILITIES[ImageModelTypeEnum.seedream_5_5] = CAPABILITIES[ImageModelTypeEnum.seedream_5_pro]
 
 PROTOCOLS: dict[ImageModelTypeEnum, tuple[ImageApiProtocol, ...]] = {
-    ImageModelTypeEnum.seedream_5_5: (),  # Available through the synchronized platform catalog.
+    # ImagineArt 目录里有 seedream-5.5 / gpt-image 系列，没有 Seedream 5.0 Pro/Flash/Lite。
+    ImageModelTypeEnum.seedream_5_5: (ImageApiProtocol.imagineart,),
     ImageModelTypeEnum.seedream_5_pro: (
         ImageApiProtocol.volcengine_ark,
         ImageApiProtocol.openrouter_compatible,
@@ -152,8 +153,10 @@ PROTOCOLS: dict[ImageModelTypeEnum, tuple[ImageApiProtocol, ...]] = {
     ImageModelTypeEnum.gpt_image_2: (
         ImageApiProtocol.openai_compatible,
         ImageApiProtocol.openrouter_compatible,
+        ImageApiProtocol.imagineart,
     ),
-    **{model_type: (ImageApiProtocol.openai_compatible,) for model_type in GPT_IMAGE_K_MODELS},
+    **{model_type: (ImageApiProtocol.openai_compatible, ImageApiProtocol.imagineart)
+       for model_type in GPT_IMAGE_K_MODELS},
 }
 
 

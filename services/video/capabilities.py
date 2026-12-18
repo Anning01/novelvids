@@ -392,6 +392,49 @@ PROTOCOL_CAPABILITIES = {
                       supports_temporary_file_upload=True, supports_audio_data_uri=True, output_formats=caps.output_formats)
         for kind, caps in CAPABILITIES.items()
     },
+    # ImagineArt 目录（https://api.imagine.art/v1/models）里各模型的声明上限：
+    # Seedance 参考素材只有图片和音频，MiniMax H3 只有纯文本和首尾帧变体。
+    ImageApiProtocol.imagineart: {
+        **{
+            model_type: replace(
+                CAPABILITIES[model_type], api_protocol=ImageApiProtocol.imagineart,
+                resolutions=tuple(value for value in CAPABILITIES[model_type].resolutions
+                                  if value != "4k"),
+                output_formats=("mp4",), max_reference_images=9,
+                max_reference_videos=0, max_reference_audios=3,
+                supports_temporary_file_upload=True,
+            )
+            for model_type in (
+                VideoGenerationModelTypeEnum.seedance_2,
+                VideoGenerationModelTypeEnum.seedance_2_fast,
+                VideoGenerationModelTypeEnum.seedance_2_mini,
+            )
+        },
+        VideoGenerationModelTypeEnum.seedance_2_5: replace(
+            CAPABILITIES[VideoGenerationModelTypeEnum.seedance_2_5],
+            api_protocol=ImageApiProtocol.imagineart, output_formats=("mp4",),
+            max_reference_images=10, max_reference_videos=0, max_reference_audios=10,
+            supports_temporary_file_upload=True,
+        ),
+        VideoGenerationModelTypeEnum.seedance_2_5_flash: replace(
+            CAPABILITIES[VideoGenerationModelTypeEnum.seedance_2_5_flash],
+            api_protocol=ImageApiProtocol.imagineart, output_formats=("mp4",),
+            max_reference_images=10, max_reference_videos=0, max_reference_audios=5,
+            supports_temporary_file_upload=True,
+        ),
+        VideoGenerationModelTypeEnum.minimax_h3: replace(
+            CAPABILITIES[VideoGenerationModelTypeEnum.minimax_h3],
+            api_protocol=ImageApiProtocol.imagineart,
+            resolutions=("480P", "768P"), default_resolution="768P",
+            aspect_ratios=("16:9", "21:9", "4:3", "1:1", "3:4", "9:16"),
+            aspect_ratios_by_mode={
+                mode: ("16:9", "21:9", "4:3", "1:1", "3:4", "9:16")
+                for mode in GENERATION_MODES
+            },
+            duration_min=5, max_reference_images=0, max_reference_videos=0,
+            max_reference_audios=0, supports_temporary_file_upload=True,
+        ),
+    },
 }
 
 
@@ -498,6 +541,7 @@ def protocol_options() -> dict[str, list[dict]]:
         ImageApiProtocol.minimax: "MiniMax 官方",
         ImageApiProtocol.autodl: "AutoDL ComfyUI",
         ImageApiProtocol.dashscope: "阿里云百炼 DashScope",
+        ImageApiProtocol.imagineart: "ImagineArt",
     }
     return {
         model.value: [

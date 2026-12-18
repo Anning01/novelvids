@@ -14,6 +14,7 @@ from services.video.autodl import AutoDLVideoGenerator
 from services.video.base import BaseVideoGenerator
 from services.video.capabilities import capabilities_for, capabilities_for_config
 from services.video.guangying import GuangyingGenerator, VideoTasksGenerator
+from services.video.imagineart import ImagineArtVideoGenerator
 from services.video.minimax import MiniMaxH3Generator
 from services.video.seedance import SeedanceGenerator
 from services.video.unified import UnifiedVideoGenerator
@@ -114,4 +115,5 @@ video_generator_factory = VideoGeneratorFactory({
     ImageApiProtocol.guangying: GuangyingGenerator,
     ImageApiProtocol.unified_video: UnifiedVideoGenerator,
     ImageApiProtocol.novelvids: UnifiedVideoGenerator,
+    ImageApiProtocol.imagineart: ImagineArtVideoGenerator,
 })

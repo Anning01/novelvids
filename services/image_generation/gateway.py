@@ -139,6 +139,57 @@ def _parse_images(payload: Any, *, keep_local=False) -> list[GeneratedImage]:
     return images
 
 
+async def _generate_images_imagineart(
+    *, base_url: str, api_key: str, prepared, count: int, timeout: float | None,
+) -> list[GeneratedImage]:
+    """ImagineArt 是异步接口：逐张提交并轮询到完成（目录里没有 n 参数）。"""
+    from services import imagineart
+
+    model_input = dict(prepared.payload["input"])
+    generated: list[GeneratedImage] = []
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            references = model_input.get("image_urls") or []
+            if references:
+                model_input["image_urls"] = [
+                    await imagineart.resolve_media_url(client, base_url, api_key, ref)
+                    for ref in references
+                ]
+            for _ in range(max(1, int(count))):
+                generation_id = await imagineart.submit(
+                    client, base_url, api_key, "image",
+                    prepared.payload["model"], model_input,
+                )
+                deadline = None if timeout is None else \
+                    asyncio.get_running_loop().time() + timeout
+                while True:
+                    await asyncio.sleep(imagineart.GENERATION_POLL_INTERVAL)
+                    data = await imagineart.generation_status(
+                        client, base_url, api_key, generation_id
+                    )
+                    status = data.get("status")
+                    if status == "completed":
+                        images = _parse_images(data)
+                        if not images:
+                            raise ImageGenerationError("ImagineArt 生图完成但未返回图片")
+                        generated.extend(images)
+                        break
+                    if status == "failed":
+                        raise ImageGenerationError(
+                            "ImagineArt 生图任务失败", submission_uncertain=False
+                        )
+                    if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+                        raise ImageGenerationError(
+                            f"ImagineArt 生图超时，任务 {generation_id} 仍在处理中"
+                        )
+    except imagineart.ImagineArtError as exc:
+        message = str(exc).replace(api_key, "[redacted]") if api_key else str(exc)
+        raise ImageGenerationError(
+            message, submission_uncertain=exc.submission_uncertain
+        ) from exc
+    return generated
+
+
 async def generate_images(
     *,
     base_url: str,
@@ -191,6 +242,11 @@ async def generate_images(
             cat_api=cat_api,
         )
     )
+    if api_protocol == ImageApiProtocol.imagineart.value:
+        return await _generate_images_imagineart(
+            base_url=base_url, api_key=api_key, prepared=prepared,
+            count=count, timeout=timeout,
+        )
     endpoint = _endpoint(base_url, prepared.path)
     safe_endpoint = _safe_endpoint(endpoint)
     logger.info(

@@ -484,6 +484,7 @@ const imageProtocolOptions = computed(() => {
     { value: 'openrouter_compatible', label: tr('OpenRouter 兼容（/images）') },
     { value: 'volcengine_ark', label: tr('火山方舟 Seedream') },
     { value: 'novelvids', label: tr('猫影开放平台') },
+    { value: 'imagineart', label: 'ImagineArt' },
   ]
   return allowed ? allowed.flatMap(value => options.filter(option => option.value === value)) : options
 })
@@ -659,6 +660,7 @@ function protocolLabel(value: string) {
   if (value === 'dashscope') return tr('阿里云百炼 DashScope')
   if (value === 'volcengine_ark') return tr('火山方舟 Seedream')
   if (value === 'openrouter_compatible') return tr('OpenRouter 兼容')
+  if (value === 'imagineart') return 'ImagineArt'
   return tr('OpenAI 兼容')
 }
 
@@ -682,6 +684,7 @@ const selectedVideoProtocolHint = computed(() => {
   if (form.value.video_model_type === 'minimax_h3') {
     return tr('提交到 /v2/video_generation，并从 /v2/query/video_generation/{task_id} 查询结果。')
   }
+  if (form.value.api_protocol === 'imagineart') return tr('使用 ImagineArt 的 /v1 地址和模型 ID（如 seedance-2.0、minimax-h3），任务异步提交后自动查询结果。')
   if (form.value.api_protocol === 'guangying') return tr('使用光影 API Key，提交到 /v1/video/generations。')
   if (form.value.video_model_type === 'wan_3') {
     return tr('请将 YOUR_WORKSPACE_ID 替换为百炼业务空间 ID；提交到 video-synthesis，并从 /api/v1/tasks/{task_id} 查询。')
