@@ -45,16 +45,70 @@ class UsagePreservingResponsesStream(OpenAIResponsesStreamedResponse):
 
 
 class UsagePreservingResponsesModel(OpenAIResponsesModel):
+    async def _map_messages(self, messages, model_settings, model_request_parameters):
+        from openai import omit as OMIT
+        from openai.types import responses
+
+        instructions, openai_messages = await super()._map_messages(messages, model_settings, model_request_parameters)
+        extra_body = (model_settings or {}).get('extra_body') or {}
+        text_cfg = extra_body.get('text') if isinstance(extra_body, dict) else None
+        fmt = text_cfg.get('format') if isinstance(text_cfg, dict) else None
+        if (
+            isinstance(fmt, dict)
+            and fmt.get('type') == 'json_object'
+            and model_request_parameters.output_mode != 'prompted'
+        ):
+            # Responses API requires the word "json" inside input messages (not only top-level instructions).
+            if isinstance(instructions, str) and instructions:
+                content = instructions if 'json' in instructions.lower() else f'{instructions}\nReturn valid JSON.'
+                system_prompt_count = sum(1 for m in openai_messages if m.get('role') == 'system')
+                openai_messages.insert(
+                    system_prompt_count,
+                    responses.EasyInputMessageParam(role='system', content=content),
+                )
+                instructions = OMIT
+            elif not any('json' in str(m.get('content', '')).lower() for m in openai_messages):
+                openai_messages.insert(
+                    0,
+                    responses.EasyInputMessageParam(role='system', content='Return valid JSON.'),
+                )
+        return instructions, openai_messages
+
     def _process_response(self, response, model_settings, model_request_parameters):
         result = super()._process_response(response, model_settings, model_request_parameters)
         preserve_responses_usage(result.usage, response.usage)
         return result
 
     async def _process_streamed_response(self, response, model_settings, model_request_parameters):
-        from dataclasses import fields
-        stream = await super()._process_streamed_response(response, model_settings, model_request_parameters)
-        return UsagePreservingResponsesStream(**{field.name: getattr(stream, field.name)
-                                                for field in fields(stream) if field.init})
+        from openai.types import responses
+        from pydantic_ai import _utils
+        from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+        peekable_response = _utils.PeekableAsyncStream(response)
+        first_chunk = await peekable_response.peek()
+        if isinstance(first_chunk, _utils.Unset):
+            raise UnexpectedModelBehavior('Streamed response ended without content or tool calls')
+
+        if isinstance(first_chunk, responses.ResponseErrorEvent):
+            detail = (first_chunk.message or first_chunk.code or 'Upstream stream error').strip()
+            raise UnexpectedModelBehavior(detail)
+        if isinstance(first_chunk, responses.ResponseFailedEvent):
+            err = getattr(first_chunk.response, 'error', None)
+            detail = (getattr(err, 'message', None) or getattr(err, 'code', None) or 'Upstream response failed').strip()
+            raise UnexpectedModelBehavior(detail)
+
+        chunk_response = getattr(first_chunk, 'response', None)
+        model_name = getattr(chunk_response, 'model', None) or self.model_name
+        created_at = getattr(chunk_response, 'created_at', None)
+        return UsagePreservingResponsesStream(
+            model_request_parameters=model_request_parameters,
+            _model_name=model_name,
+            _model_settings=model_settings,
+            _response=peekable_response,
+            _provider_name=self._provider.name,
+            _provider_url=self._provider.base_url,
+            _provider_timestamp=_utils.number_to_datetime(created_at) if created_at else None,
+        )
 
 
 def preserve_chat_usage(mapped: RequestUsage, raw: CompletionUsage | None) -> RequestUsage:
