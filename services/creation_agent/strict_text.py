@@ -287,7 +287,7 @@ async def generate(execution, facts: dict) -> dict:
         )
         style_entry = styles.get(project.style_key, {}) if project.style_key else {}
         style_label = (
-            resolved_custom.name
+            resolved_custom.label
             if resolved_custom is not None
             else ('自定义风格' if project.custom_style_prompt else style_entry.get('label', ''))
         )

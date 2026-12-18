@@ -472,3 +472,59 @@ def test_parse_strict_json_parts_ignores_leading_responses_commentary_message():
     streamed = ''.join(projector.feed(part.content) for part in parts)
     assert '1-1 停云别墅 内 日' in streamed
     assert '我会按你提供' not in streamed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('operation', ['storyboard', 'assets'])
+async def test_custom_library_style_resolves_style_label_and_prompt_for_storyboard_and_assets(
+    strict_model, monkeypatch, operation,
+):
+    from controllers.chapter import chapter_controller
+    from controllers.scene import scene_controller
+    from models.visual_style import CustomVisualStyle
+    from test.test_services.test_prompt_language import _shot
+
+    custom_style = await CustomVisualStyle.create(
+        team_id=0,
+        name='彩虹绘本风',
+        image_prompt='柔和粉彩绘本插画质感，温暖漫反射光线',
+        video_prompt='柔和粉彩绘本动态摄影，轻盈平滑推拉镜头',
+    )
+    project = await Novel.create(
+        name='彩虹蹄谷2',
+        team_id=0,
+        style_key=f'custom:{custom_style.id}',
+    )
+    chapter = await Chapter.create(
+        novel=project,
+        number=1,
+        name='第1集',
+        content='小马在彩虹谷奔跑。',
+        screenplay='1-1 彩虹谷 外 日\n△ 小马跃过溪流。',
+    )
+    if operation == 'storyboard':
+        shot = _shot().model_dump(exclude={'prompt', 'sequence', 'reference_only_types'})
+        shot.update(
+            duration=4,
+            visible_asset_names=[],
+            actions=[{'start': 0, 'end': 4, 'text': '小马跃过溪流'}],
+            visual_prose='小马轻盈跃过溪流。',
+            dialogue=[],
+            narration=[],
+            blocking_map=None,
+        )
+        requests = mock_model(monkeypatch, {'shots': [shot]})
+        task = await scene_controller.generate(chapter.id, skill_id=0)
+    else:
+        requests = mock_model(monkeypatch, {'persons': [], 'scenes': [], 'items': [], 'variants': []})
+        task = await chapter_controller.extract(chapter.id, skill_id=0)
+
+    await ai_task_executor.run(task)
+    await task.refresh_from_db()
+    assert task.status == 3, task.error_message
+    assert len(requests) == 1
+    user_payload = json.loads(requests[0]['messages'][1]['content'])
+    project_ctx = user_payload['task_context']['project']
+    assert project_ctx['style_label'] == '彩虹绘本风'
+    expected_prompt = custom_style.video_prompt if operation == 'storyboard' else custom_style.image_prompt
+    assert project_ctx['style'] == expected_prompt
