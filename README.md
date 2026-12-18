@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v3.0-6864e8" alt="Release v3.0"></a>
+  <a href="https://gitee.com/An-ning/novel-vids"><img src="https://img.shields.io/badge/Gitee-国内同步镜像-c71d23" alt="Gitee 国内同步镜像"></a>
   <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/在线体验-猫影商业站-5b57e6" alt="猫影商业站"></a>
   <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20视频教程-fb7299" alt="B 站 2.0 视频教程"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
@@ -69,19 +70,54 @@
 
 ## 快速开始
 
-- **不想装软件，直接在线创作**：打开 **[猫影商业站（shortdramas.xiazq.com） →](https://shortdramas.xiazq.com)**，微信扫码即可使用。
-- **在自己电脑上使用**：无需手工部署，选一种用法，**把对应的一句话复制发给你的 AI 助手**即可：
+### 1. 直接在线使用（免安装）
 
-**下载并使用猫影工作台（完整软件）**
+打开 **[猫影商业站（shortdramas.xiazq.com） →](https://shortdramas.xiazq.com)**，微信扫码即可开始创作。
+
+### 2. 本地一键启动（推荐，无需 Docker）
+
+> **访问不了 GitHub？** 请直接使用 **[Gitee 镜像仓库（gitee.com/An-ning/novel-vids） →](https://gitee.com/An-ning/novel-vids)**，始终与 GitHub 保持最新同步。
+
+**第 1 步：下载代码**
+
+- **不会用 Git**：打开 [Gitee 仓库](https://gitee.com/An-ning/novel-vids)（国内推荐）或 [GitHub 仓库](https://github.com/Anning01/novelvids)，点击 **「克隆/下载 → 下载 ZIP」** 并解压到任意文件夹。
+- **使用 Git 命令行**：
+
+```bash
+# 国内推荐（Gitee，与 GitHub 同步最新）
+git clone https://gitee.com/An-ning/novel-vids.git
+
+# 或从 GitHub 克隆
+git clone https://github.com/Anning01/novelvids.git
+```
+
+**第 2 步：运行启动脚本**
+
+- **Windows 用户（推荐）**：进入解压后的文件夹，直接双击 **`start.bat`**。
+- **macOS / Linux 用户**：在项目目录打开终端运行 `./start.sh`。
+
+> 脚本已适配 Windows 路径、中文目录与国内依赖镜像源：首次运行会自动生成 `.env`、准备 Python 3.12 与前后端依赖，并自动打开浏览器访问 `http://localhost:3000`（默认管理员账号 `admin`，初始密码 `123456`，可在 `.env` 中修改）。
+>
+> **前置环境**：需提前安装 [uv](https://docs.astral.sh/uv/)（会自动管理 Python 3.12）和 [Node.js 20+](https://nodejs.org/)；如需视频剪辑与成片导出，建议安装 [FFmpeg](https://ffmpeg.org/)。若本机尚未安装，`start.bat` 会给出可直接复制的一行安装命令。
+
+### 3. 交给 AI 助手或使用 Docker（可选）
+
+**让 AI 助手帮你本地启动（无需 Docker）**
 
 ```text
-请从 https://github.com/Anning01/novelvids 下载猫影工作台，用 Docker 在我的电脑上启动它，并用 scripts/update/install-docker.sh 启用在线升级，然后告诉我在哪里打开工作台、导入小说。
+请从 https://gitee.com/An-ning/novel-vids （或 https://github.com/Anning01/novelvids）下载猫影工作台，在我的电脑上安装好 uv、Node.js 和 FFmpeg 后运行 start.bat（macOS/Linux 运行 ./start.sh）启动它，然后告诉我在哪里打开工作台、导入小说。
+```
+
+**使用 Docker 部署（适合服务器或习惯容器的用户）**
+
+```text
+请从 https://gitee.com/An-ning/novel-vids （或 https://github.com/Anning01/novelvids）下载猫影工作台，用 Docker 在我的电脑上启动它，并用 scripts/update/install-docker.sh 启用在线升级，然后告诉我在哪里打开工作台、导入小说。
 ```
 
 **单独使用创作 Skills**
 
 ```text
-请用 https://github.com/Anning01/novelvids 里的 scripts/export_skill.py，把剧本改编、资产设定和分镜设计三个 Skills 安装到我当前的创作项目，然后告诉我怎么用它们处理第一章小说。
+请用 https://gitee.com/An-ning/novel-vids （或 https://github.com/Anning01/novelvids）里的 scripts/export_skill.py，把剧本改编、资产设定和分镜设计三个 Skills 安装到我当前的创作项目，然后告诉我怎么用它们处理第一章小说。
 ```
 
 ---
