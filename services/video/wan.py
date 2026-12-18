@@ -88,9 +88,11 @@ def _wan_prompt(
         indexes=video_indexes,
     )
     rendered = re.sub(r"\[(图|视频|音频)(\d+)]", r"\1\2", rendered)
-    return re.sub(r"@(?:图片|图|视频|音频)(\d+)", lambda match: (
-        f"图{match.group(1)}" if match.group(0).startswith(("@图", "@图片")) else match.group(0)[1:]
-    ), rendered)
+    return re.sub(
+        r"@\{?(图片|图|视频|音频)(\d+)\}?",
+        lambda match: f"图{match.group(2)}" if match.group(1) in {"图", "图片"} else f"{match.group(1)}{match.group(2)}",
+        rendered,
+    )
 
 
 def _wan_media(prepared: PreparedVideoContent) -> list[dict[str, str]]:
@@ -197,6 +199,12 @@ class Wan3Generator(BaseVideoGenerator):
         }
         if media:
             input_payload["media"] = media
+        raw_generate_audio = kwargs.get("generate_audio")
+        generate_audio = (
+            capabilities.default_generate_audio
+            if raw_generate_audio is None
+            else bool(raw_generate_audio)
+        )
         payload = {
             "model": self.config.model,
             "input": input_payload,
@@ -204,7 +212,7 @@ class Wan3Generator(BaseVideoGenerator):
                 "resolution": str(kwargs.get("resolution") or capabilities.default_resolution),
                 "ratio": aspect_ratio or capabilities.default_aspect_ratio,
                 "duration": int(duration),
-                "audio": bool(kwargs.get("generate_audio", True)),
+                "audio": generate_audio,
                 "prompt_extend": True,
                 "watermark": False,
             },

@@ -79,9 +79,14 @@ class SeedanceGenerator(BaseVideoGenerator):
         last_frame_url = kwargs.get("last_frame_url")
         resolution = str(kwargs.get("resolution") or "720p")
         output_format = str(kwargs.get("output_format") or "mp4")
-        generate_audio = bool(kwargs.get("generate_audio", True))
-        return_last_frame = bool(kwargs.get("return_last_frame", False))
         capabilities = capabilities_for(self.config.video_model_type)
+        raw_generate_audio = kwargs.get("generate_audio")
+        generate_audio = (
+            capabilities.default_generate_audio
+            if raw_generate_audio is None
+            else bool(raw_generate_audio)
+        )
+        return_last_frame = bool(kwargs.get("return_last_frame", False))
 
         prepared = prepare_video_content(
             prompt=prompt,
