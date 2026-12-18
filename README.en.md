@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Anning01/novelvids/releases"><img src="https://img.shields.io/badge/release-v3.0-6864e8" alt="Release v3.0"></a>
+  <a href="https://gitee.com/An-ning/novel-vids"><img src="https://img.shields.io/badge/Gitee-China%20Mirror-c71d23" alt="Gitee Mirror"></a>
   <a href="https://shortdramas.xiazq.com"><img src="https://img.shields.io/badge/online-Cat%20Shadow%20Studio-5b57e6" alt="Hosted Studio"></a>
   <a href="https://www.bilibili.com/video/BV1GWyczQEFn/"><img src="https://img.shields.io/badge/Bilibili-2.0%20Tutorial-fb7299" alt="2.0 Video Tutorial"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e" alt="MIT License"></a>
@@ -69,19 +70,54 @@
 
 ## Quick Start
 
-- **Use online without installing anything**: Open **[Cat Shadow Studio (shortdramas.xiazq.com) →](https://shortdramas.xiazq.com)** and sign in with WeChat.
-- **Run on your own computer**: No manual setup needed — pick one option and **send its one-sentence prompt to your AI assistant**:
+### 1. Use Online (No Installation)
 
-**Download and run the full studio**
+Open **[Cat Shadow Studio (shortdramas.xiazq.com) →](https://shortdramas.xiazq.com)** and sign in with WeChat.
+
+### 2. Local One-Click Launch (Recommended, No Docker Required)
+
+> **Having trouble accessing GitHub?** Use the official **[Gitee Mirror (gitee.com/An-ning/novel-vids) →](https://gitee.com/An-ning/novel-vids)** — always kept in sync with GitHub.
+
+**Step 1: Download the code**
+
+- **Without Git**: Open [GitHub](https://github.com/Anning01/novelvids) or [Gitee](https://gitee.com/An-ning/novel-vids), download the ZIP archive, and extract it to any folder.
+- **With Git**:
+
+```bash
+# GitHub
+git clone https://github.com/Anning01/novelvids.git
+
+# Or Gitee mirror (fast in mainland China, synced with GitHub)
+git clone https://gitee.com/An-ning/novel-vids.git
+```
+
+**Step 2: Run the launcher**
+
+- **Windows**: Double-click **`start.bat`** in the project root folder.
+- **macOS / Linux**: Run `./start.sh` in the project directory.
+
+> On first launch, the script automatically creates `.env` from `.env.example`, prepares Python 3.12 and frontend/backend dependencies, and opens `http://localhost:3000` in your browser (default admin login: `admin` / `123456`, configurable in `.env`).
+>
+> **Prerequisites**: Install [uv](https://docs.astral.sh/uv/) and [Node.js 20+](https://nodejs.org/). [FFmpeg](https://ffmpeg.org/) is recommended for timeline editing and video export. If any prerequisite is missing, `start.bat` prints a ready-to-copy install command.
+
+### 3. AI Assistant Setup or Docker (Optional)
+
+**Ask your AI assistant to run locally (no Docker)**
 
 ```text
-Download NovelVids from https://github.com/Anning01/novelvids, start it on my computer with Docker, enable online updates with scripts/update/install-docker.sh, and show me where to open the studio and import my novel.
+Download NovelVids from https://github.com/Anning01/novelvids (or https://gitee.com/An-ning/novel-vids), make sure uv, Node.js and FFmpeg are installed, launch it with start.bat on Windows (or ./start.sh on macOS/Linux), and show me where to open the studio and import my novel.
+```
+
+**Deploy with Docker**
+
+```text
+Download NovelVids from https://github.com/Anning01/novelvids (or https://gitee.com/An-ning/novel-vids), start it on my computer with Docker, enable online updates with scripts/update/install-docker.sh, and show me where to open the studio and import my novel.
 ```
 
 **Use the creative skills on their own**
 
 ```text
-Use scripts/export_skill.py from https://github.com/Anning01/novelvids to install the screenplay, asset design and storyboard skills in my current project, then show me how to use them on the first chapter of my novel.
+Use scripts/export_skill.py from https://github.com/Anning01/novelvids (or https://gitee.com/An-ning/novel-vids) to install the screenplay, asset design and storyboard skills in my current project, then show me how to use them on the first chapter of my novel.
 ```
 
 ---

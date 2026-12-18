@@ -129,8 +129,18 @@ async def submit_video(ctx, request, key):
     refs = request.references
     frames = {r.role:r.url for r in refs if r.role!="reference"}
     types = {kind:[r.url for r in refs if r.type==kind and r.role=="reference"] for kind in ("image","video","audio")}
-    resolution = next(r for r in capabilities_for_config(config).resolutions
-                      if r.lower()==request.resolution.lower())
+    caps = capabilities_for_config(config)
+    selected = validate_selection(
+        caps,
+        generation_mode="keyframes" if frames else "reference",
+        resolution=request.resolution,
+        aspect_ratio=request.aspect_ratio,
+        duration=request.duration,
+        output_format="mp4",
+        generate_audio=request.generate_audio,
+        return_last_frame=request.return_last_frame,
+    )
+    resolution = selected.resolution
     job = await PlatformVideoJob.create(receipt=receipt,route_hash=route_hash(config),inputs={
         "duration":request.duration, "resolution":resolution, "input_image_count":len(frames) + len(types["image"]),
         "has_video_reference":bool(types["video"]), "public_model":request.model, "size":request.size or video_size(request.resolution, request.aspect_ratio)})
@@ -147,8 +157,8 @@ async def submit_video(ctx, request, key):
         with public_upstream(str(receipt.public_id), config.api_key):
             async with asyncio.timeout(CALL_TIMEOUT):
                 upstream_id = await get_generator(config).submit(prompt=prompt, duration=request.duration,
-                    resolution=resolution, aspect_ratio=request.aspect_ratio, output_format="mp4", generate_audio=request.generate_audio,
-                    return_last_frame=request.return_last_frame, generation_mode="keyframes" if frames else "reference",
+                    resolution=resolution, aspect_ratio=request.aspect_ratio, output_format="mp4", generate_audio=selected.generate_audio,
+                    return_last_frame=selected.return_last_frame, generation_mode="keyframes" if frames else "reference",
                     first_frame_url=frames.get("first_frame"),last_frame_url=frames.get("last_frame"),reference_images=types["image"],
                     reference_videos=types["video"], reference_audios=types["audio"],team_id=ctx.team_id)
         if not upstream_id:

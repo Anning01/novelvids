@@ -120,3 +120,68 @@ it.each(['light','dark'])('uses a compact picker without a duplicate page headin
  expect(confirm.attributes('disabled')).toBeDefined()
  wrapper.unmount()
 })
+
+it.each(['light','dark'])('switches between list and grid views on the voice tab (%s)', async theme => {
+ document.documentElement.dataset.appTheme=theme
+ const voice:CatalogResource={...item,key:'voice:10',catalog:'voice',id:10,kind:'voice',name:'Charlie',url:'/charlie.mp3',poster_url:'/charlie.jpg',gender:'女',asset_id:'asset-voice-10',origin:'system',is_public:true,editable:false,deletable:false,duration:0}
+ vi.mocked(catalogApi.list).mockResolvedValue(page([voice]) as never)
+ const wrapper=render();await flushPromises()
+ await wrapper.findAll('.catalog-tabs button').find(b=>b.text()==='参考音色')!.trigger('click');await flushPromises()
+ expect(wrapper.find('.catalog-list').exists()).toBe(true)
+ expect(wrapper.get('[aria-label="切换列表"]').attributes('aria-pressed')).toBe('true')
+ await wrapper.get('[aria-label="切换网格"]').trigger('click');await flushPromises()
+ expect(wrapper.find('.catalog-grid').exists()).toBe(true)
+ expect(wrapper.get('[aria-label="切换网格"]').attributes('aria-pressed')).toBe('true')
+ await wrapper.get('[aria-label="切换列表"]').trigger('click');await flushPromises()
+ expect(wrapper.find('.catalog-list').exists()).toBe(true)
+ wrapper.unmount()
+})
+
+it.each(['light','dark'])('plays voice audio on card click, shows detail and mini players even with avatar, and isolates audio errors (%s)', async theme => {
+ document.documentElement.dataset.appTheme=theme
+ const playSpy=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined)
+ const pauseSpy=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{})
+ try {
+  const voice:CatalogResource={...item,key:'voice:11',catalog:'voice',id:11,kind:'voice',name:'Charlie',url:'/charlie.mp3',poster_url:'/charlie.jpg',gender:'女',asset_id:'asset-voice-11',origin:'system',is_public:true,editable:false,deletable:false,duration:0}
+  vi.mocked(catalogApi.list).mockResolvedValue(page([voice]) as never)
+  const wrapper=render();await flushPromises()
+  await wrapper.findAll('.catalog-tabs button').find(b=>b.text()==='参考音色')!.trigger('click');await flushPromises()
+  await wrapper.get('article').trigger('click');await flushPromises()
+  const audio=wrapper.get('audio')
+  expect(audio.attributes('src')).toBe('/charlie.mp3')
+  expect(playSpy).toHaveBeenCalled()
+  expect(wrapper.find('.catalog-mini-player').exists()).toBe(true)
+  expect(wrapper.find('.catalog-details .catalog-detail-player').exists()).toBe(true)
+  expect(wrapper.get('.catalog-detail-preview img').attributes('src')).toBe('/charlie.jpg')
+  await audio.trigger('play')
+  expect(wrapper.get('article').classes()).toContain('is-playing')
+  await wrapper.get('article').trigger('click');await flushPromises()
+  expect(pauseSpy).toHaveBeenCalled()
+  await audio.trigger('error');await flushPromises()
+  expect(wrapper.find('.catalog-mini-player .catalog-audio-error').text()).toContain('音频读取失败')
+  expect(wrapper.findAll('article')).toHaveLength(1)
+  wrapper.unmount()
+ } finally {
+  playSpy.mockRestore()
+  pauseSpy.mockRestore()
+ }
+})
+
+it('supports voice audio preview in picker mode via the floating mini player', async () => {
+ const playSpy=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined)
+ const pauseSpy=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{})
+ try {
+  const voice:CatalogResource={...item,key:'voice:12',catalog:'voice',id:12,kind:'voice',name:'元气甜妹',url:'/sweet.mp3',poster_url:'/sweet.jpg',gender:'女',origin:'system',is_public:true,editable:false,deletable:false,duration:5}
+  vi.mocked(catalogApi.list).mockResolvedValue(page([voice]) as never)
+  const wrapper=mount(ResourceCatalogBrowser,{props:{pick:true,allowedKinds:['voice']},global:{plugins:[createPinia()],components:{AppButton}}})
+  await flushPromises()
+  await wrapper.get('article').trigger('click');await flushPromises()
+  expect(wrapper.find('.catalog-details').exists()).toBe(false)
+  expect(wrapper.get('audio').attributes('src')).toBe('/sweet.mp3')
+  expect(wrapper.find('.catalog-mini-player').exists()).toBe(true)
+  wrapper.unmount()
+ } finally {
+  playSpy.mockRestore()
+  pauseSpy.mockRestore()
+ }
+})

@@ -6392,6 +6392,8 @@
     "补齐本集空间定位图": "Complete episode blocking diagrams",
     "定位图生成中": "Generating Blocking Maps",
     "本集空间定位图已齐全": "All shots in this episode already have blocking diagrams",
-    "已补齐 {p0} 个分镜的空间定位图": "Generated blocking diagrams for {p0} shots"
+    "已补齐 {p0} 个分镜的空间定位图": "Generated blocking diagrams for {p0} shots",
+    "切换网格": "Switch to grid view",
+    "切换列表": "Switch to list view"
   }
 }

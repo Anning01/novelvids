@@ -355,6 +355,7 @@ CAPABILITIES[VideoGenerationModelTypeEnum.guangying_100] = replace(
     aspect_ratios_by_mode={"reference": _GUANGYING_RATIOS}, default_aspect_ratio="9:16",
     output_formats=("mp4",), supports_return_last_frame=False,
     supports_audio=False, default_generate_audio=False, supports_temporary_file_upload=True,
+    reference_audio_without_output_toggle=True,
 )
 
 
