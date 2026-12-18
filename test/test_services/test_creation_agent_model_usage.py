@@ -201,3 +201,86 @@ async def test_responses_thinking_reaches_activity_before_response_finishes(monk
             assert part.provider_details['raw_content'] == ['正在拆分镜头。']
     finally:
         await model.client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_stream_handles_non_created_first_event_and_error_event(monkeypatch):
+    import json
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    def make_sse(events):
+        return ''.join(f'data: {json.dumps(ev, ensure_ascii=False)}\n\n' for ev in events)
+
+    # 1. Stream starts with response.in_progress (skipping response.created)
+    base_resp = {'id': 'resp-1', 'object': 'response', 'created_at': 1, 'model': 'gpt-6.3-astra', 'status': 'in_progress', 'output': []}
+    item = {'id': 'msg-1', 'type': 'message', 'role': 'assistant', 'status': 'in_progress', 'content': []}
+    ok_events = [
+        {'type': 'response.in_progress', 'sequence_number': 0, 'response': base_resp},
+        {'type': 'response.output_item.added', 'sequence_number': 1, 'output_index': 0, 'item': item},
+        {'type': 'response.content_part.added', 'sequence_number': 2, 'item_id': 'msg-1', 'output_index': 0, 'content_index': 0,
+         'part': {'type': 'output_text', 'text': '', 'annotations': []}},
+        {'type': 'response.output_text.delta', 'sequence_number': 3, 'item_id': 'msg-1', 'output_index': 0, 'content_index': 0,
+         'delta': '{"ok": true}'},
+        {'type': 'response.completed', 'sequence_number': 4, 'response': {**base_resp, 'status': 'completed', 'usage': {
+            'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15,
+            'input_tokens_details': {'cached_tokens': 0}, 'output_tokens_details': {'reasoning_tokens': 0}}}},
+    ]
+    monkeypatch.setattr(handler, 'AsyncOpenAI', lambda **kw: AsyncOpenAI(
+        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=make_sse(ok_events))
+        ))))
+    model = handler.configured_model(SimpleNamespace(api_protocol='openai_compatible', text_api='responses',
+        base_url='https://example.invalid/v1', api_key='test', model='gpt-6.3-astra'), AgentConfiguration())
+    try:
+        async with model.request_stream([ModelRequest(parts=[UserPromptPart('分析视频')])], {}, ModelRequestParameters()) as stream:
+            async for _ in stream:
+                pass
+            assert stream.get().parts[0].content == '{"ok": true}'
+    finally:
+        await model.client.close()
+
+    # 2. Stream starts with an error event: surface real upstream message instead of bare AssertionError
+    err_events = [{'type': 'error', 'sequence_number': 0, 'code': 'rate_limit', 'message': '上游并发已满，请稍后重试', 'param': None}]
+    monkeypatch.setattr(handler, 'AsyncOpenAI', lambda **kw: AsyncOpenAI(
+        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=make_sse(err_events))
+        ))))
+    model2 = handler.configured_model(SimpleNamespace(api_protocol='openai_compatible', text_api='responses',
+        base_url='https://example.invalid/v1', api_key='test', model='gpt-6.3-astra'), AgentConfiguration())
+    try:
+        with pytest.raises(UnexpectedModelBehavior, match='上游并发已满'):
+            async with model2.request_stream([ModelRequest(parts=[UserPromptPart('分析视频')])], {}, ModelRequestParameters()):
+                pass
+    finally:
+        await model2.client.close()
+
+
+@pytest.mark.asyncio
+async def test_responses_json_object_moves_instructions_into_input_messages(monkeypatch):
+    from test.test_services.test_strict_text_tasks import mock_model
+
+    requests = mock_model(monkeypatch, {'assets': []})
+    config = SimpleNamespace(
+        api_protocol='openai_compatible',
+        text_api='responses',
+        base_url='https://example.invalid/v1',
+        api_key='synthetic',
+        model='gpt-6.3-astra',
+        supports_strict_output=False,
+        supports_json_output=True,
+    )
+    model = handler.configured_model(config, AgentConfiguration(), structured_output=True)
+    try:
+        msg = ModelRequest(parts=[UserPromptPart('分析第一段视频')], instructions='提取角色与场景。')
+        async with model.request_stream([msg], {}, ModelRequestParameters()) as stream:
+            async for _ in stream:
+                pass
+        sent = requests[0]
+        assert sent['text']['format'] == {'type': 'json_object'}
+        assert 'instructions' not in sent
+        assert any(
+            m.get('role') == 'system' and 'json' in str(m.get('content', '')).lower()
+            for m in sent['input']
+        )
+    finally:
+        await model.client.close()

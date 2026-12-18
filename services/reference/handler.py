@@ -404,4 +404,20 @@ class AssetReferenceHandler(BaseTaskHandler):
                 raise RuntimeError(
                     localized_message('生成图像描述词过于血腥或者暴力，请修改提示词再次尝试')
                 ) from error
+            if raw_reference_images:
+                from services.image_generation.reference_diagnostics import (
+                    ReferenceImageDescriptor,
+                    asset_category_label,
+                    format_reference_image_error,
+                )
+                bindings = request_params.get("image_reference_bindings") or []
+                category = asset_category_label(asset.asset_type)
+                default_name = f"{asset.canonical_name}（{variant.name}）" if variant and variant.name else asset.canonical_name
+                descriptors = []
+                for idx, src in enumerate(raw_reference_images):
+                    binding = bindings[idx] if idx < len(bindings) and isinstance(bindings[idx], dict) else {}
+                    label_name = str(binding.get("label") or binding.get("name") or default_name).strip()
+                    descriptors.append(ReferenceImageDescriptor(category=category, name=label_name, source=src))
+                if friendly := format_reference_image_error(error_str, descriptors):
+                    raise RuntimeError(friendly) from error
             raise

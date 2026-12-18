@@ -98,11 +98,23 @@ onBeforeUnmount(() => controller?.abort())
     <AppButton v-if="image && canUse" variant="ghost" size="sm" @click="emit('use')">{{ tr('使用故事版参考') }}</AppButton>
     <AppButton v-if="image" variant="ghost" size="sm" @click="historyOpen = true">{{ tr('线稿历史与对比') }}</AppButton>
     <StoryboardSheetHistory :open="historyOpen" :scene="scene" @close="historyOpen = false" @updated="emit('updated', $event)" />
-    <small v-if="error && enabled" role="alert">{{ error }}</small>
+    <small v-if="error && enabled" class="sheet-error" role="alert">{{ error }}</small>
   </div>
 </template>
 
 <style scoped>
-.sheet-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-small { color:var(--creation-danger); }
+.sheet-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
+.sheet-error {
+  flex: 1 0 100%;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--app-danger, var(--creation-danger, #dc2626));
+  background: color-mix(in srgb, var(--app-danger, var(--creation-danger, #dc2626)) 8%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, var(--app-danger, var(--creation-danger, #dc2626)) 24%, var(--app-border));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 </style>

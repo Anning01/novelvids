@@ -102,11 +102,23 @@ onBeforeUnmount(() => controller?.abort())
       <Compass v-if="!busy && !submitting" :size="15" aria-hidden="true" />
       {{ label }}
     </AppButton>
-    <small v-if="error" role="alert">{{ error }}</small>
+    <small v-if="error" class="blocking-error" role="alert">{{ error }}</small>
   </div>
 </template>
 
 <style scoped>
-.blocking-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-small { color: var(--creation-danger); }
+.blocking-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
+.blocking-error {
+  flex: 1 0 100%;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--app-danger, var(--creation-danger, #dc2626));
+  background: color-mix(in srgb, var(--app-danger, var(--creation-danger, #dc2626)) 8%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, var(--app-danger, var(--creation-danger, #dc2626)) 24%, var(--app-border));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 </style>
