@@ -274,3 +274,59 @@ async def test_anti_bot_registration_defenses_block_honeypot_disposable_aliases_
     assert flood.status_code == 429
     assert int(flood.headers['Retry-After']) > 0
     assert not await User.filter(email='legit3@qq.com').exists()
+
+
+@pytest.mark.asyncio
+async def test_turnstile_verification_gates_registration_when_enabled(client, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from services import system_settings
+
+    monkeypatch.setattr(settings, 'AUTH_PROVIDER', 'password')
+    monkeypatch.setattr(settings, 'PASSWORD_SIGNUP_ENABLED', True)
+    monkeypatch.setattr(settings, 'LOGIN_RATE_LIMIT_ENABLED', False)
+    await system_settings.update_system_settings({
+        'turnstile_enabled': True,
+        'turnstile_site_key': '0x4AAAAAATestSiteKey',
+        'turnstile_secret_key': '0x4AAAAAATestSecretKey',
+    })
+    try:
+        # Public settings exposes site_key, never secret_key
+        pub = (await client.get('/api/system-settings/public')).json()['data']
+        assert pub['turnstile_enabled'] is True
+        assert pub['turnstile_site_key'] == '0x4AAAAAATestSiteKey'
+        assert 'turnstile_secret_key' not in pub
+
+        # Missing token rejected
+        missing = await client.post('/api/auth/register', json={
+            'email': 'ts-missing@qq.com',
+            'password': 'valid-password-123',
+        })
+        assert missing.json()['code'] == 400
+
+        # Invalid siteverify response rejected
+        fake_bad = MagicMock(status_code=200)
+        fake_bad.json.return_value = {'success': False, 'error-codes': ['invalid-input-response']}
+        fake_client = AsyncMock()
+        fake_client.post.return_value = fake_bad
+        fake_client.__aenter__.return_value = fake_client
+        with patch('httpx.AsyncClient', return_value=fake_client):
+            bad = await client.post('/api/auth/register', json={
+                'email': 'ts-bad@qq.com',
+                'password': 'valid-password-123',
+                'turnstile_token': 'bad-token',
+            })
+            assert bad.json()['code'] == 400
+
+        # Valid siteverify response succeeds
+        fake_ok = MagicMock(status_code=200)
+        fake_ok.json.return_value = {'success': True, 'action': 'signup', 'hostname': 'test'}
+        fake_client.post.return_value = fake_ok
+        with patch('httpx.AsyncClient', return_value=fake_client):
+            ok = await client.post('/api/auth/register', json={
+                'email': 'ts-ok@qq.com',
+                'password': 'valid-password-123',
+                'turnstile_token': 'valid-token',
+            })
+            assert ok.json()['code'] == 0
+    finally:
+        await system_settings.update_system_settings({'turnstile_enabled': False})

@@ -7,11 +7,25 @@ import catalog from './messages.json'
 export type AppLocale = 'zh' | 'en'
 export const LOCALE_CACHE_KEY = 'novelvids_locale'
 const isLocale = (value: unknown): value is AppLocale => value === 'zh' || value === 'en'
+export function detectBrowserLocale(): AppLocale {
+  try {
+    const candidates = Array.isArray(navigator.languages) && navigator.languages.length > 0
+      ? navigator.languages
+      : (navigator.language ? [navigator.language] : [])
+    for (const raw of candidates) {
+      const tag = String(raw || '').trim().toLowerCase()
+      if (tag.startsWith('zh')) return 'zh'
+      if (tag.startsWith('en')) return 'en'
+    }
+  } catch { /* Navigator may be unavailable in non-browser contexts. */ }
+  return 'en'
+}
 function cachedLocale(): AppLocale {
   try {
     const value = localStorage.getItem(LOCALE_CACHE_KEY)
-    return isLocale(value) ? value : 'en'
-  } catch { return 'en' }
+    if (isLocale(value)) return value
+  } catch { /* Storage may be disabled. */ }
+  return detectBrowserLocale()
 }
 // Source messages are stable keys. Functions preserve literal @, | and braces in
 // examples; only explicitly named p0/p1 parameters are interpolated.

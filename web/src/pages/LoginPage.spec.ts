@@ -124,13 +124,15 @@ it('registers an ordinary account with only email and password then continues to
   const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true, path: '/register' })
   const register = vi.spyOn(auth, 'register').mockResolvedValue()
   await wrapper.get('#auth-email').setValue(' new-creator@example.com ')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(register).toHaveBeenCalledWith({ email: 'new-creator@example.com', password: 'password123' })
   expect(router.currentRoute.value.path).toBe('/projects')
 })
+
 
 it('can reveal a registration password without submitting the form', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
@@ -147,7 +149,8 @@ it('shows registration failures and keeps the entered email', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
   vi.spyOn(auth, 'register').mockRejectedValue(new Error('该邮箱已注册，请直接登录'))
   await wrapper.get('#auth-email').setValue('taken@example.com')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -181,7 +184,8 @@ it('prevents duplicate registration and mode changes while the request is runnin
   let finish: (() => void) | undefined
   const register = vi.spyOn(auth, 'register').mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
   await wrapper.get('#auth-email').setValue('new-user@example.com')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await wrapper.get('form').trigger('submit')
@@ -211,7 +215,8 @@ it('renders email verification code field and submits email + email_code + passw
   expect(sendCodeSpy).toHaveBeenCalledWith('creator@example.com')
 
   await wrapper.get('#auth-email-code').setValue('654321')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -223,6 +228,7 @@ it('renders email verification code field and submits email + email_code + passw
   })
   expect(router.currentRoute.value.path).toBe('/projects')
 })
+
 
 it('resets password via email verification code and enters the workspace directly without a second login', async () => {
   const { api } = await import('@/api')
@@ -256,6 +262,7 @@ it('resets password via email verification code and enters the workspace directl
   expect(router.currentRoute.value.path).toBe('/projects')
 })
 
+
 it('opens modal agreement confirmation dialog on submit when loginAgreementMode is modal', async () => {
   const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: false })
   auth.$patch({
@@ -281,4 +288,17 @@ it('opens modal agreement confirmation dialog on submit when loginAgreementMode 
   await flushPromises()
   expect(loginSpy).toHaveBeenCalledWith('modal-user@example.com', 'password123')
   expect(router.currentRoute.value.path).toBe('/projects')
+})
+
+it('blocks registration when confirm password does not match', async () => {
+  const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
+  const register = vi.spyOn(auth, 'register').mockResolvedValue()
+  await wrapper.get('#auth-email').setValue('mismatch@example.com')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password456')
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('form').trigger('submit')
+  expect(register).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('两次输入的密码不一致')
 })

@@ -38,8 +38,28 @@ async def test_public_locale_is_read_only_and_exposes_no_admin_configuration(cli
     assert response["code"] == 0
     assert response["data"] == {"locale": "en"}
     assert await GeneralConfig.all().count() == before
+    zh_response = (
+        await client.get(
+            "/api/config/locale",
+            headers={"Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"},
+        )
+    ).json()
+    assert zh_response["data"] == {"locale": "zh"}
+    en_response = (
+        await client.get(
+            "/api/config/locale",
+            headers={"Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.5"},
+        )
+    ).json()
+    assert en_response["data"] == {"locale": "en"}
     await GeneralConfig.create(id=1, prompt_language="zh")
     assert (await get_locale()).data.model_dump() == {"locale": "zh"}
+    assert (
+        await client.get(
+            "/api/config/locale",
+            headers={"Accept-Language": "en-US,en;q=0.9"},
+        )
+    ).json()["data"] == {"locale": "zh"}
     assert await configured_language() == "zh"
 
 

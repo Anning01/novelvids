@@ -46,6 +46,7 @@ class RegisterIn(BaseModel):
     email: str | None = Field(None, max_length=160, description="注册邮箱")
     email_code: str | None = Field(None, max_length=16, description="邮箱验证码")
     website: str = Field("", max_length=200, description="反机器人蜜罐字段（正常用户恒为空）")
+    turnstile_token: str | None = Field(None, max_length=2048, description="Cloudflare Turnstile 人机验证令牌")
 
     @field_validator("username")
     @classmethod

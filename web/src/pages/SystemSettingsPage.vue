@@ -81,6 +81,9 @@ const form = ref({
   registration_enabled: true,
   email_verify_enabled: false,
   password_reset_enabled: false,
+  turnstile_enabled: false,
+  turnstile_site_key: '',
+  turnstile_secret_key: '',
   email_suffix_whitelist: [] as string[],
 
   wechat_login_enabled: false,
@@ -842,6 +845,39 @@ onMounted(() => {
                 v-model="form.password_reset_enabled"
                 :aria-label="tr('允许邮箱找回密码')"
                 @click.stop
+              />
+            </div>
+
+            <div
+              class="sys-toggle-tile"
+              :class="{ 'is-active': form.turnstile_enabled }"
+              @click="form.turnstile_enabled = !form.turnstile_enabled"
+            >
+              <div>
+                <strong>{{ tr('开启 Cloudflare Turnstile 人机验证') }}</strong>
+                <p>{{ tr('开启后注册账号必须通过 Cloudflare 人机安全校验，有效拦截机器人批量注册。') }}</p>
+              </div>
+              <AppSwitch
+                v-model="form.turnstile_enabled"
+                :aria-label="tr('开启 Cloudflare Turnstile 人机验证')"
+                @click.stop
+              />
+            </div>
+          </div>
+
+          <div v-if="form.turnstile_enabled" class="sys-grid">
+            <div class="sys-field">
+              <span>{{ tr('Turnstile Site Key') }}</span>
+              <input v-model="form.turnstile_site_key" type="text" placeholder="0x4AAAAAAA..." />
+            </div>
+            <div class="sys-field">
+              <span>{{ tr('Turnstile Secret Key') }}</span>
+              <AppSecretField
+                v-model="form.turnstile_secret_key"
+                :aria-label="tr('Turnstile Secret Key')"
+                placeholder="0x4AAAAAAA..."
+                :configured="Boolean(secretConfigured.turnstile_secret_key)"
+                :reveal-fetcher="() => revealSecret('turnstile_secret_key')"
               />
             </div>
           </div>

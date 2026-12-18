@@ -1,7 +1,7 @@
 
 from utils.messages import localized_message
 import re
-from fastapi import APIRouter, Body, Depends, HTTPException, Response
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from auth.deps import AuthContext, get_auth_context, require_roles, require_super_admin
@@ -303,10 +303,13 @@ async def get_config_list(
 
 
 @router.get("/locale", response_model=ResponseSchema[LocaleOut])
-async def get_locale():
+async def get_locale(
+    accept_language: str | None = Header(default=None, alias="Accept-Language"),
+):
     """Public display preference only; never expose the admin configuration."""
-    from services.language import configured_language
-    return ResponseSchema(data=LocaleOut(locale=await configured_language()))
+    from services.language import resolve_public_locale
+    header_value = accept_language if isinstance(accept_language, str) else None
+    return ResponseSchema(data=LocaleOut(locale=await resolve_public_locale(header_value)))
 
 
 @router.get(
