@@ -1,6 +1,10 @@
+from uuid import uuid4
+
 import pytest
+from pydantic import ValidationError
 from scenedetect import FrameTimecode
-from services.remake.production_timing import production_ranges, whole_second
+from schemas.remake_media import MediaWorkerRequest
+from services.remake.production_timing import natural_production_ranges, production_ranges, whole_second
 from services.remake.scene_detection import SceneDetector
 from services.remake.handoff import finalize_generation_shots
 from services.remake.storyboards import prepare_remake_prompt
@@ -90,13 +94,11 @@ def test_old_shot_with_saved_memory_renders_only_current_content(language):
 
 @pytest.mark.parametrize('seconds', [24, 30])
 def test_natural_plan_returns_one_shot_for_a_source_within_the_limit(seconds):
-    from services.remake.production_timing import natural_production_ranges
     points = [FrameTimecode(s * 25, 25) for s in (0, 4, 8, 12, seconds)]
     assert natural_production_ranges(list(zip(points, points[1:])), 30) == [(points[0], points[-1])]
 
 
 def test_ten_minutes_uses_real_edit_points_near_thirty_instead_of_a_thirty_second_grid():
-    from services.remake.production_timing import natural_production_ranges
     edits = list(range(0, 600, 7)) + [600]
     points = [FrameTimecode(s * 25, 25) for s in edits]
     ranges = natural_production_ranges(list(zip(points, points[1:])), 30)
@@ -109,7 +111,6 @@ def test_ten_minutes_uses_real_edit_points_near_thirty_instead_of_a_thirty_secon
 
 
 def test_long_unbroken_take_splits_at_frames_without_a_tiny_last_shot():
-    from services.remake.production_timing import natural_production_ranges
     points = [FrameTimecode(s * 25, 25) for s in (0, 61)]
     ranges = natural_production_ranges([tuple(points)], 30)
     assert sorted((b-a).get_seconds() for a,b in ranges) == [20,20,21]
@@ -130,3 +131,24 @@ async def test_remote_worker_carries_natural_cut_policy(tmp_path):
     with pytest.raises(ValidationError):
         await remote.split(tmp_path,timeline=True,shot_limit=30,natural_cuts=True)
     remote._command.assert_awaited_once_with('split_timeline',shot_limit=30,natural_cuts=True)
+
+
+@pytest.mark.parametrize('planner', [production_ranges, natural_production_ranges])
+def test_remake_planners_accept_45_seconds_without_splitting_a_single_take(planner):
+    start, end = FrameTimecode(0, 24), FrameTimecode(45 * 24, 24)
+    assert planner([(start, end)], 45) == [(start, end)]
+    longer = end + 24
+    ranges = planner([(start, longer)], 45)
+    assert len(ranges) == 2
+    assert sum((b - a).get_frames() for a, b in ranges) == longer.get_frames()
+    assert all((b - a).get_seconds() <= 45 for a, b in ranges)
+    for invalid in (0, 46):
+        with pytest.raises(ValueError):
+            planner([(start, end)], invalid)
+
+
+def test_media_worker_accepts_45_second_shots_and_rejects_overflow():
+    request = dict(action='split_timeline', job_id=uuid4())
+    assert MediaWorkerRequest(**request, shot_limit=45).shot_limit == 45
+    with pytest.raises(ValidationError):
+        MediaWorkerRequest(**request, shot_limit=46)

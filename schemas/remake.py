@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from schemas._base import BaseResponse
+from schemas.shot_duration import MAX_SHOT_DURATION_SECONDS
 
 
 class RemakeSourceOut(BaseResponse):
@@ -47,7 +48,7 @@ class RemakeProjectCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(..., min_length=1, max_length=255)
-    shot_duration_max: int | None = Field(None, ge=1, le=30)
+    shot_duration_max: int | None = Field(None, ge=1, le=MAX_SHOT_DURATION_SECONDS)
     source_mode: Literal["single_upload", "folder_upload", "history"]
     aspect_ratio: str = Field(..., min_length=1, max_length=16)
     resolution: str = Field(..., min_length=1, max_length=32)

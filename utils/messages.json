@@ -287,6 +287,7 @@
   "首尾帧模式必须同时上传首帧和尾帧": "Keyframe mode requires both first and last frames",
   "首尾帧模式不能同时使用全模态参考素材": "Keyframe mode cannot include multimodal references",
   "当前模型最多接收 {p1} 张参考图片，已包含分镜所选资产图": "This model accepts up to {p1} reference images, including selected asset images",
+  "当前模型最多接收 {p1} 张参考图片": "This model accepts up to {p1} reference images",
   "当前模型最多接收 {p1} 个参考视频": "This model accepts up to {p1} reference videos",
   "当前模型参考视频总时长不能超过 {p1} 秒": "Reference videos must not exceed {p1} seconds in total",
   "当前模型要求输入参考视频与输出视频总时长不超过 {p1} 秒": "Input reference videos plus output video must not exceed {p1} seconds",

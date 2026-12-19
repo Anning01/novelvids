@@ -496,6 +496,7 @@ export interface RegisterInput {
   email?: string
   email_code?: string
   website?: string
+  turnstile_token?: string
 }
 export interface LoginResult { token: string; user: AuthUser }
 export interface QilingAttempt { attempt: string; authorization_url: string; expires_in: number }
@@ -1097,6 +1098,8 @@ export interface PublicSystemSettings {
   registration_enabled: boolean
   email_verify_enabled: boolean
   password_reset_enabled: boolean
+  turnstile_enabled?: boolean
+  turnstile_site_key?: string
   oauth_providers: AuthOAuthProviders
   payment_enabled: boolean
   payment_methods: string[]

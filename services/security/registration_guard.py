@@ -315,3 +315,75 @@ class RegistrationGuard:
 
 
 registration_guard = RegistrationGuard()
+
+TURNSTILE_SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+
+def _request_hostname(request: Request) -> str:
+    raw_host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or ""
+    )
+    host = raw_host.split(",")[0].strip().lower()
+    if ":" in host and not host.startswith("["):
+        host = host.split(":", 1)[0]
+    return host
+
+
+async def verify_turnstile_if_enabled(
+    request: Request,
+    token: str | None,
+    *,
+    expected_action: str = "signup",
+) -> None:
+    """开启 Cloudflare Turnstile 时，通过官方 Siteverify 接口强校验人机令牌（Fail-Closed）。"""
+    from services.system_settings import load_raw_system_settings
+
+    raw = await load_raw_system_settings()
+    if not raw.get("turnstile_enabled"):
+        return
+
+    site_key = str(raw.get("turnstile_site_key") or "").strip()
+    secret = str(raw.get("turnstile_secret_key") or "").strip()
+    if not site_key or not secret:
+        return
+
+    cleaned_token = (token or "").strip()
+    if not cleaned_token or len(cleaned_token) > 2048:
+        raise HTTPException(400, "请先完成 Cloudflare 人机安全验证")
+
+    import httpx
+
+    payload = {
+        "secret": secret,
+        "response": cleaned_token,
+        "remoteip": client_ip(request),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(TURNSTILE_SITEVERIFY_URL, data=payload)
+            if resp.status_code != 200:
+                raise HTTPException(400, "人机安全验证服务暂不可用，请稍后重试")
+            result = resp.json()
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, "人机安全验证服务暂不可用，请稍后重试")
+
+    if not isinstance(result, dict) or result.get("success") is not True:
+        raise HTTPException(400, "人机安全验证未通过，请重新验证")
+
+    returned_action = str(result.get("action") or "").strip()
+    if expected_action and returned_action and returned_action != expected_action:
+        raise HTTPException(400, "人机安全验证动作不匹配，请重新验证")
+
+    returned_host = str(result.get("hostname") or "").strip().lower()
+    req_host = _request_hostname(request)
+    if (
+        returned_host
+        and req_host
+        and req_host not in ("localhost", "127.0.0.1", "testserver")
+        and returned_host != req_host
+    ):
+        raise HTTPException(400, "人机安全验证域名不匹配，请重新验证")

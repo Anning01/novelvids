@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, watch, ref } from 'vue'
 import { api, sleep } from '@/api'
 import { tr } from '@/i18n'
-import { GalleryHorizontalEnd } from 'lucide-vue-next'
+import { GalleryHorizontalEnd, X } from 'lucide-vue-next'
 import AppButton from './AppButton.vue'
 import ImageModelSelect from './ImageModelSelect.vue'
 import StoryboardSheetHistory from './StoryboardSheetHistory.vue'
@@ -13,6 +13,13 @@ const historyOpen = ref(false)
 const busy = ref(false)
 const submitting = ref(false)
 const error = ref('')
+const generateButton = ref<InstanceType<typeof AppButton> | null>(null)
+
+function dismissError() {
+  error.value = ''
+  generateButton.value?.$el.focus()
+}
+
 const imageModelId = ref('')
 const failed = ref(false)
 const failedEditTaskId = ref('')
@@ -78,7 +85,7 @@ async function generate() {
   } catch (caught) { failed.value = true; error.value = (caught as Error).message }
   finally { submitting.value = false }
 }
-watch(() => [props.scene.id, sheet.value?.task_id], () => {
+watch([() => props.scene.id, () => sheet.value?.task_id, () => sheet.value?.status], () => {
   const data = sheet.value
   if (data?.status === 'completed') {
     controller?.abort(); busy.value = false; failed.value = false; failedEditTaskId.value = ''; error.value = ''
@@ -92,22 +99,32 @@ onBeforeUnmount(() => controller?.abort())
   <div class="sheet-actions">
     <ImageModelSelect v-if="enabled" v-model="imageModelId" :label="tr('线稿生图模型')"
       :empty-label="tr('请选择生图模型')" :disabled="busy || submitting || Boolean(failedEditTaskId)" />
-    <AppButton v-if="enabled" variant="secondary" size="sm" :aria-label="failed ? tr('重置并重试') : image ? tr('重新生成故事版') : tr('生成故事版')" :title="failed ? tr('重置并重试') : image ? tr('重新生成故事版') : tr('生成故事版')" :loading="busy || submitting" :disabled="busy || submitting || !imageModelId" @click="generate">
+    <AppButton v-if="enabled" ref="generateButton" variant="secondary" size="sm" :aria-label="failed ? tr('重置并重试') : image ? tr('重新生成故事版') : tr('生成故事版')" :title="failed ? tr('重置并重试') : image ? tr('重新生成故事版') : tr('生成故事版')" :loading="busy || submitting" :disabled="busy || submitting || !imageModelId" @click="generate">
       <GalleryHorizontalEnd v-if="!busy && !submitting" :size="15" />{{ busy || submitting ? tr('生成中') : failed ? tr('重置并重试') : image ? tr('重新生成故事版') : tr('生成故事版') }}
     </AppButton>
     <AppButton v-if="image && canUse" variant="ghost" size="sm" @click="emit('use')">{{ tr('使用故事版参考') }}</AppButton>
     <AppButton v-if="image" variant="ghost" size="sm" @click="historyOpen = true">{{ tr('线稿历史与对比') }}</AppButton>
     <StoryboardSheetHistory :open="historyOpen" :scene="scene" @close="historyOpen = false" @updated="emit('updated', $event)" />
-    <small v-if="error && enabled" class="sheet-error" role="alert">{{ error }}</small>
+    <div v-if="error && enabled" class="sheet-error">
+      <span role="alert">{{ error }}</span>
+      <AppButton variant="ghost" size="xs" icon-only :aria-label="tr('关闭通知')" @click.stop="dismissError">
+        <X :size="15" aria-hidden="true" />
+      </AppButton>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .sheet-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; max-width: 100%; }
 .sheet-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  box-sizing: border-box;
   flex: 1 0 100%;
   max-width: 100%;
-  padding: 6px 10px;
+  padding: 4px 5px 4px 10px;
   border-radius: 8px;
   font-size: 11px;
   line-height: 1.5;
@@ -116,5 +133,10 @@ onBeforeUnmount(() => controller?.abort())
   border: 1px solid color-mix(in srgb, var(--app-danger, var(--creation-danger, #dc2626)) 24%, var(--app-border));
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+.sheet-error > span { min-width: 0; padding-block: 5px; }
+.sheet-error .app-button { color: inherit; }
+@media (pointer: coarse) {
+  .sheet-error .app-button { min-width: 44px; min-height: 44px; }
 }
 </style>

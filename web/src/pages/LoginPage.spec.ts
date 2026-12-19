@@ -2,11 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import LoginPage from './LoginPage.vue'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 
-async function mountPage(enabled = true, redirect = '/', options: { provider?: 'password' | 'qiling'; registrationEnabled?: boolean; path?: string } = {}) {
+async function mountPage(enabled = true, redirect = '/', options: { provider?: 'password' | 'qiling'; registrationEnabled?: boolean; path?: string; realTransition?: boolean } = {}) {
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.$patch({ enabled: true, provider: options.provider ?? 'qiling', legalReady: true, qilingEnabled: enabled,
@@ -22,7 +23,7 @@ async function mountPage(enabled = true, redirect = '/', options: { provider?: '
     ],
   })
   await router.push({ path: options.path ?? '/login', query: { redirect } })
-  const wrapper = mount(LoginPage, { global: { plugins: [pinia, router], stubs: { QilingLogin: true } } })
+  const wrapper = mount(LoginPage, { global: { plugins: [pinia, router], stubs: { QilingLogin: true, transition: !options.realTransition } } })
   return { wrapper, auth, router }
 }
 
@@ -124,13 +125,15 @@ it('registers an ordinary account with only email and password then continues to
   const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true, path: '/register' })
   const register = vi.spyOn(auth, 'register').mockResolvedValue()
   await wrapper.get('#auth-email').setValue(' new-creator@example.com ')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   expect(register).toHaveBeenCalledWith({ email: 'new-creator@example.com', password: 'password123' })
   expect(router.currentRoute.value.path).toBe('/projects')
 })
+
 
 it('can reveal a registration password without submitting the form', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
@@ -147,7 +150,8 @@ it('shows registration failures and keeps the entered email', async () => {
   const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
   vi.spyOn(auth, 'register').mockRejectedValue(new Error('该邮箱已注册，请直接登录'))
   await wrapper.get('#auth-email').setValue('taken@example.com')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -181,7 +185,8 @@ it('prevents duplicate registration and mode changes while the request is runnin
   let finish: (() => void) | undefined
   const register = vi.spyOn(auth, 'register').mockImplementation(() => new Promise<void>(resolve => { finish = resolve }))
   await wrapper.get('#auth-email').setValue('new-user@example.com')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await wrapper.get('form').trigger('submit')
@@ -211,7 +216,8 @@ it('renders email verification code field and submits email + email_code + passw
   expect(sendCodeSpy).toHaveBeenCalledWith('creator@example.com')
 
   await wrapper.get('#auth-email-code').setValue('654321')
-  await wrapper.get('input[autocomplete="new-password"]').setValue('password123')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password123')
   await wrapper.get('input[type="checkbox"]').setValue(true)
   await wrapper.get('form').trigger('submit')
   await flushPromises()
@@ -223,6 +229,7 @@ it('renders email verification code field and submits email + email_code + passw
   })
   expect(router.currentRoute.value.path).toBe('/projects')
 })
+
 
 it('resets password via email verification code and enters the workspace directly without a second login', async () => {
   const { api } = await import('@/api')
@@ -256,6 +263,7 @@ it('resets password via email verification code and enters the workspace directl
   expect(router.currentRoute.value.path).toBe('/projects')
 })
 
+
 it('opens modal agreement confirmation dialog on submit when loginAgreementMode is modal', async () => {
   const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: false })
   auth.$patch({
@@ -281,4 +289,42 @@ it('opens modal agreement confirmation dialog on submit when loginAgreementMode 
   await flushPromises()
   expect(loginSpy).toHaveBeenCalledWith('modal-user@example.com', 'password123')
   expect(router.currentRoute.value.path).toBe('/projects')
+})
+
+it('blocks registration when confirm password does not match', async () => {
+  const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, path: '/register' })
+  const register = vi.spyOn(auth, 'register').mockResolvedValue()
+  await wrapper.get('#auth-email').setValue('mismatch@example.com')
+  await wrapper.get('#auth-password').setValue('password123')
+  await wrapper.get('#auth-confirm-password').setValue('password456')
+  await wrapper.get('input[type="checkbox"]').setValue(true)
+  expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+  await wrapper.get('form').trigger('submit')
+  expect(register).not.toHaveBeenCalled()
+  expect(wrapper.text()).toContain('两次输入的密码不一致')
+})
+
+it('mounts Turnstile after each registration form enters and removes it on exit', async () => {
+  const previous = { ...siteSettings }
+  const render = vi.fn(() => 'widget')
+  const remove = vi.fn()
+  vi.stubGlobal('turnstile', { render, remove })
+  siteSettings.loaded = true
+  siteSettings.data = { registration_enabled: true, turnstile_enabled: true, turnstile_site_key: 'test' } as NonNullable<typeof siteSettings.data>
+  const { wrapper } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, realTransition: true })
+  try {
+    for (const count of [1, 2]) {
+      await wrapper.get('[data-mode="register"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('.cinematic-login__turnstile-box').exists()).toBe(true))
+      expect(render).toHaveBeenCalledTimes(count)
+      expect(render).toHaveBeenLastCalledWith(wrapper.get('.cinematic-login__turnstile-box').element,
+        expect.objectContaining({ sitekey: 'test', action: 'signup' }))
+      await wrapper.get('[data-mode="login"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('input[autocomplete="current-password"]').exists()).toBe(true))
+      expect(remove).toHaveBeenCalledTimes(count)
+    }
+  } finally {
+    wrapper.unmount()
+    Object.assign(siteSettings, previous)
+  }
 })

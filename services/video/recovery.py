@@ -29,6 +29,31 @@ def recoverable(video: Video) -> bool:
     )
 
 
+def missing_request_deadline(metadata: dict) -> datetime | None:
+    from services.billing.platform import ORPHAN_404_GRACE
+
+    if since := metadata.get("request_missing_since"):
+        return datetime.fromisoformat(since) + ORPHAN_404_GRACE
+    return None
+
+
+async def missing_request_expired(video: Video) -> bool:
+    """Only time out unacknowledged submissions after repeated explicit misses."""
+
+    metadata = video.metadata or {}
+    key = metadata.get("platform_request_key")
+    if (not key or video.external_task_id != f"req-{key}" or metadata.get("cloud_generation_status")
+            or metadata.get("cloud_result") or metadata.get("download_retry_pending")
+            or metadata.get("platform_request_id")):
+        return False
+    now = datetime.now(timezone.utc)
+    if cutoff := missing_request_deadline(metadata):
+        return now >= cutoff
+    await Video.filter(id=video.id, status=video.status, metadata=metadata).update(
+        metadata={**metadata, "request_missing_since": now.isoformat()})
+    return False
+
+
 def retry_delay(video: Video, now: datetime, errors: int = 0) -> int:
     age = (now - video.created_at).total_seconds()
     interval = 30 if age < 600 else 60 if age < 3600 else 300 if age < 86400 else 3600
@@ -89,8 +114,12 @@ async def query_with_recovery(video: Video, query_status: Callable[[int], Awaita
             else:
                 saved.pop("last_reconcile_error_type", None)
             if current.status in ACTIVE_STATUSES:
-                saved["recovery_next_check_at"] = min(deadline(current),
-                    datetime.now(timezone.utc) + timedelta(seconds=retry_delay(current, now, errors))).isoformat()
+                finished = datetime.now(timezone.utc)
+                next_check = finished + timedelta(seconds=retry_delay(current, now, errors))
+                cutoff = missing_request_deadline(saved)
+                if cutoff and cutoff > finished:
+                    next_check = min(next_check, cutoff)
+                saved["recovery_next_check_at"] = min(deadline(current), next_check).isoformat()
             else:
                 saved.pop("recovery_next_check_at", None)
             await Video.filter(id=current.id, metadata=current.metadata).update(

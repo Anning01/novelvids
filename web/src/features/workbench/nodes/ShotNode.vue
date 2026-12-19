@@ -31,6 +31,7 @@ import WorkbenchVideoMedia from '../components/WorkbenchVideoMedia.vue'
 import { assetSelectedImageCandidates, assetForWorkbenchNode } from '../config/assetConfig'
 import {
   normalizeShotConfig,
+  normalizeShotDuration,
   patchShotWorkbenchConfig,
   shotGenerationOptions,
   type ShotProjectDefaults,
@@ -104,7 +105,17 @@ watch(videoModels, value => {
 }, { immediate: true })
 
 const busy = computed(() => store.busySceneIds.includes(scene.value.id) || sceneHasRunningVideo(videos.value))
-const promptEditorConfig = computed(() => promptEditorFromData(props.data.prompt_editor))
+const promptEditorDefinition = computed(() => promptEditorFromData(props.data.prompt_editor))
+const referenceLimits = computed(() => {
+  const caps = selectedModel.value?.capabilities
+  return caps ? {
+    image: caps.max_reference_images, video: caps.max_reference_videos, audio: caps.max_reference_audios,
+  } : promptEditorDefinition.value?.referenceLimits
+})
+const promptEditorConfig = computed(() => {
+  const editor = promptEditorDefinition.value
+  return editor && referenceLimits.value ? { ...editor, referenceLimits: referenceLimits.value } : editor
+})
 const promptEditorOpen = computed(() => props.data.prompt_editor_open === true && Boolean(promptEditorConfig.value))
 const blockingMap = useSceneBlockingMap(() => promptEditorOpen.value ? scene.value : undefined)
 const backendCanGenerate = computed(() => props.data.generate_capability === true)
@@ -276,9 +287,16 @@ const referenceImageCount = computed(() => materialMentions.value.filter(item =>
 const referenceVideoCount = computed(() => materialMentions.value.filter(item => item.mode === 'reference_video').length)
 const referenceAudioCount = computed(() => materialMentions.value.filter(item => item.mode === 'reference_audio').length)
 const promptInjectionCount = computed(() => materialMentions.value.filter(item => item.mode === 'prompt_injection').length)
-const assetInputSummary = computed(() => tr('图片 {p0}/9 · 视频 {p1}/3 · 音频 {p2}/3 · 提示词 {p3}', { p0: referenceImageCount.value, p1: referenceVideoCount.value, p2: referenceAudioCount.value, p3: promptInjectionCount.value }))
+const assetInputSummary = computed(() => {
+  const limits = referenceLimits.value
+  return tr('图片 {p0}/{p1} · 视频 {p2}/{p3} · 音频 {p4}/{p5} · 提示词 {p6}', {
+    p0: referenceImageCount.value, p1: limits?.image ?? '–',
+    p2: referenceVideoCount.value, p3: limits?.video ?? '–',
+    p4: referenceAudioCount.value, p5: limits?.audio ?? '–', p6: promptInjectionCount.value,
+  })
+})
 function normalizedDraftConfig(): ShotWorkbenchConfig {
-  const duration = Math.max(1, Math.min(30, Number(config.value.duration) || 1))
+  const duration = normalizeShotDuration(config.value.duration, selectedModel.value?.capabilities)
   return {
     ...config.value,
     duration,

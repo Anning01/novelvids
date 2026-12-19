@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 import catalog from './messages.json'
-import { applySavedLocale, beginLocaleChange, dateLocale, elementLocale, initializeLocale, locale, localeSaving, LOCALE_CACHE_KEY, refreshLocale, setLocale, tr } from './index'
+import { applySavedLocale, beginLocaleChange, dateLocale, detectBrowserLocale, elementLocale, initializeLocale, locale, localeSaving, LOCALE_CACHE_KEY, refreshLocale, setLocale, tr } from './index'
 import AppThemeToggle from '@/components/AppThemeToggle.vue'
 
 const reply = (value: unknown) => ({ ok: true, json: async () => ({ code: 0, data: { locale: value } }) })
@@ -105,6 +105,15 @@ describe('application language', () => {
   it('interpolates user content literally without treating it as message syntax', () => {
     setLocale('en')
     expect(tr('删除「{p0}」？', { p0: '@{陈 Alex} | {p1}' })).toBe('Delete “@{陈 Alex} | {p1}”?')
+  })
+
+  it('detects zh or en from browser language preferences when no locale is cached', () => {
+    vi.stubGlobal('navigator', { languages: ['zh-CN', 'en-US'], language: 'zh-CN' })
+    expect(detectBrowserLocale()).toBe('zh')
+    vi.stubGlobal('navigator', { languages: ['en-US', 'zh-CN'], language: 'en-US' })
+    expect(detectBrowserLocale()).toBe('en')
+    vi.stubGlobal('navigator', { languages: [], language: 'zh-TW' })
+    expect(detectBrowserLocale()).toBe('zh')
   })
 
   it('has complete English messages with matching interpolation parameters', () => {

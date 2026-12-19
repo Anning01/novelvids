@@ -10,6 +10,44 @@ from utils.prompt_language import (
 # None means no task scope (e.g. an interactive preview).
 
 
+def detect_language_from_accept_header(accept_language: str | None) -> str:
+    """Resolve zh/en from an HTTP Accept-Language header, respecting q-values."""
+    if not accept_language or not isinstance(accept_language, str):
+        return DEFAULT_PROMPT_LANGUAGE
+    candidates: list[tuple[float, int, str]] = []
+    for index, raw_part in enumerate(accept_language.split(",")):
+        part = raw_part.strip()
+        if not part:
+            continue
+        segments = [seg.strip() for seg in part.split(";")]
+        tag = segments[0].lower()
+        q = 1.0
+        for seg in segments[1:]:
+            if seg.lower().startswith("q="):
+                try:
+                    q = float(seg[2:].strip())
+                except ValueError:
+                    q = 0.0
+                break
+        if q <= 0:
+            continue
+        if tag.startswith("zh"):
+            candidates.append((q, -index, "zh"))
+        elif tag.startswith("en"):
+            candidates.append((q, -index, "en"))
+    if not candidates:
+        return DEFAULT_PROMPT_LANGUAGE
+    candidates.sort(reverse=True)
+    return candidates[0][2]
+
+
+async def resolve_public_locale(accept_language: str | None = None) -> str:
+    config = await GeneralConfig.get_or_none(id=1)
+    if config is not None:
+        return normalize_prompt_language(config.prompt_language)
+    return detect_language_from_accept_header(accept_language)
+
+
 async def configured_language() -> str:
     config = await GeneralConfig.get_or_none(id=1)
     return normalize_prompt_language(

@@ -131,6 +131,7 @@ async def test_public_video_rejects_foreign_receipt_and_bad_inputs(video_api):
         assert (await c.get("/v1/videos/"+str(public),headers=headers)).status_code==404
         assert (await c.get("/v1/videos/"+str(public),headers={"Authorization":"Bearer "+foreign})).status_code==200
         base={"model":local.model,"prompt":"test","duration":5,"aspect_ratio":"16:9","resolution":"720p"}
+        assert (await c.post("/v1/videos", headers=headers, json={**base, "output_format": "avi"})).status_code == 422
         for refs in [[{"type":"image","url":"data:image/png;base64,xyz"}],
                      [{"type":"video","url":"https://example.com/video.mp4","role":"first_frame"}]]:
             assert (await c.post("/v1/videos",headers=headers,json={**base,"references":refs})).status_code==422

@@ -30,8 +30,32 @@ const sendingCode = ref(false)
 const codeCountdown = ref(0)
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 const password = ref('')
+const confirmPassword = ref('')
 const showPassword = ref(false)
+const showConfirmPassword = ref(false)
 const submitting = ref(false)
+
+// Cloudflare Turnstile 状态
+interface TurnstileApi {
+  render: (
+    container: HTMLElement,
+    options: {
+      sitekey: string
+      action?: string
+      theme?: 'light' | 'dark' | 'auto'
+      callback?: (token: string) => void
+      'expired-callback'?: () => void
+      'error-callback'?: () => void
+    },
+  ) => string
+  reset: (widgetId?: string) => void
+  remove: (widgetId?: string) => void
+}
+const turnstileContainer = ref<HTMLElement | null>(null)
+const turnstileToken = ref('')
+const turnstileError = ref('')
+let turnstileWidgetId: string | null = null
+let turnstileScriptPromise: Promise<TurnstileApi | null> | null = null
 
 // 找回密码状态
 const isResetMode = ref(false)
@@ -53,6 +77,15 @@ const effectivePasswordResetEnabled = computed(() =>
   auth.provider === 'password' && (
     siteSettings.loaded ? Boolean(siteSettings.data?.password_reset_enabled) : auth.passwordResetEnabled
   ),
+)
+const effectiveTurnstileSiteKey = computed(() =>
+  (siteSettings.data?.turnstile_site_key || '').trim(),
+)
+const effectiveTurnstileEnabled = computed(() =>
+  Boolean(siteSettings.data?.turnstile_enabled && effectiveTurnstileSiteKey.value),
+)
+const passwordMismatch = computed(() =>
+  isRegistration.value && Boolean(confirmPassword.value) && confirmPassword.value !== password.value,
 )
 const effectiveLegalReady = computed(() =>
   (siteSettings.loaded && siteSettings.data?.login_agreement_enabled) ? true : auth.legalReady,
@@ -225,12 +258,16 @@ async function executePasswordAuth() {
         password: password.value,
         ...(effectiveEmailVerifyEnabled.value ? { email_code: emailCode.value.trim() } : {}),
         ...(honeypotWebsite.value ? { website: honeypotWebsite.value } : {}),
+        ...(effectiveTurnstileEnabled.value && turnstileToken.value ? { turnstile_token: turnstileToken.value } : {}),
       })
     } else {
       await auth.login(email.value.trim(), password.value)
     }
     await router.replace(destination())
   } catch (error) {
+    if (isRegistration.value && effectiveTurnstileEnabled.value) {
+      resetTurnstileWidget()
+    }
     errorMessage.value = error instanceof Error ? error.message : tr(isRegistration.value ? '注册失败，请重试' : '登录失败，请重试')
   } finally {
     submitting.value = false
@@ -240,7 +277,15 @@ async function executePasswordAuth() {
 async function submitPassword() {
   if (!email.value.trim() || !password.value || submitting.value) return
   if (isRegistration.value && password.value.length < 8) return
+  if (isRegistration.value && confirmPassword.value !== password.value) {
+    errorMessage.value = tr('两次输入的密码不一致')
+    return
+  }
   if (isRegistration.value && effectiveEmailVerifyEnabled.value && !emailCode.value.trim()) return
+  if (isRegistration.value && effectiveTurnstileEnabled.value && !turnstileToken.value) {
+    errorMessage.value = tr('请先完成 Cloudflare 人机安全验证')
+    return
+  }
   if (effectiveLegalReady.value && !agreed.value) {
     if (isModalAgreement.value) {
       requestModalAgreement(executePasswordAuth)
@@ -250,11 +295,100 @@ async function submitPassword() {
   await executePasswordAuth()
 }
 
+function getTurnstileGlobal(): TurnstileApi | null {
+  const w = window as Window & { turnstile?: TurnstileApi }
+  return w.turnstile ?? null
+}
+
+function loadTurnstileScript(): Promise<TurnstileApi | null> {
+  const existing = getTurnstileGlobal()
+  if (existing) return Promise.resolve(existing)
+  if (turnstileScriptPromise) return turnstileScriptPromise
+  turnstileScriptPromise = new Promise((resolve) => {
+    const scriptId = 'cf-turnstile-api-script'
+    const existingEl = document.getElementById(scriptId) as HTMLScriptElement | null
+    if (existingEl) {
+      existingEl.addEventListener('load', () => resolve(getTurnstileGlobal()), { once: true })
+      existingEl.addEventListener('error', () => resolve(null), { once: true })
+      return
+    }
+    const script = document.createElement('script')
+    script.id = scriptId
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+    script.async = true
+    script.defer = true
+    script.onload = () => resolve(getTurnstileGlobal())
+    script.onerror = () => resolve(null)
+    document.head.appendChild(script)
+  })
+  return turnstileScriptPromise
+}
+
+function teardownTurnstileWidget() {
+  turnstileToken.value = ''
+  turnstileError.value = ''
+  if (turnstileWidgetId !== null) {
+    try { getTurnstileGlobal()?.remove(turnstileWidgetId) } catch { /* ignore */ }
+    turnstileWidgetId = null
+  }
+}
+
+function resetTurnstileWidget() {
+  turnstileToken.value = ''
+  if (turnstileWidgetId !== null) {
+    try { getTurnstileGlobal()?.reset(turnstileWidgetId) } catch { /* ignore */ }
+  }
+}
+
+// out-in 切换时，注册表单会在登录表单退场后才挂载。
+watch([turnstileContainer, effectiveTurnstileSiteKey], async ([el, sitekey], _, onCleanup) => {
+  if (!el || !sitekey) return
+  let active = true
+  onCleanup(() => {
+    active = false
+    teardownTurnstileWidget()
+  })
+  const apiObj = await loadTurnstileScript()
+  if (!active) return
+  if (!apiObj) {
+    turnstileError.value = tr('人机验证组件加载失败，请刷新页面重试')
+    return
+  }
+  try {
+    turnstileWidgetId = apiObj.render(el, {
+      sitekey,
+      action: 'signup',
+      theme: 'dark',
+      callback: (token: string) => {
+        if (!active) return
+        turnstileToken.value = token
+        turnstileError.value = ''
+        if (errorMessage.value === tr('请先完成 Cloudflare 人机安全验证')) {
+          errorMessage.value = ''
+        }
+      },
+      'expired-callback': () => {
+        if (!active) return
+        turnstileToken.value = ''
+      },
+      'error-callback': () => {
+        if (!active) return
+        turnstileToken.value = ''
+        turnstileError.value = tr('人机验证加载异常，请检查网络或刷新重试')
+      },
+    })
+  } catch {
+    turnstileError.value = tr('人机验证初始化失败，请刷新页面重试')
+  }
+}, { flush: 'post' })
+
 function switchMode(mode: 'login' | 'register') {
   if (submitting.value) return
   isResetMode.value = false
   errorMessage.value = ''
   successMessage.value = ''
+  confirmPassword.value = ''
+  honeypotWebsite.value = ''
   void router.replace({ path: mode === 'register' ? '/register' : '/login', query: route.query })
 }
 
@@ -420,17 +554,6 @@ async function qilingAuthenticated(session: LoginResult) {
                   :disabled="submitting"
                 />
               </label>
-              <div v-if="isRegistration" class="cinematic-login__hp" aria-hidden="true">
-                <label for="auth-company-site">Website</label>
-                <input
-                  id="auth-company-site"
-                  v-model="honeypotWebsite"
-                  type="text"
-                  name="website"
-                  tabindex="-1"
-                  autocomplete="off"
-                />
-              </div>
               <div v-if="isRegistration && effectiveEmailVerifyEnabled" class="cinematic-login__email-code">
                 <label for="auth-email-code">{{ tr('邮箱验证码') }}</label>
                 <div class="cinematic-login__email-code-row">
@@ -451,7 +574,47 @@ async function qilingAuthenticated(session: LoginResult) {
                 </div>
                 <small v-if="isRegistration" id="auth-password-hint">{{ tr('至少 8 位，建议组合使用字母、数字和符号。') }}</small>
               </div>
-              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!email.trim() || !password || (isRegistration && effectiveEmailVerifyEnabled && !emailCode.trim()) || (effectiveLegalReady && !isModalAgreement && !agreed)">{{ tr(isRegistration ? '创建账号，开始创作' : '登录') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <div v-if="isRegistration" class="cinematic-login__password-field">
+                <div class="cinematic-login__password-label-row">
+                  <label for="auth-confirm-password">{{ tr('确认密码') }}</label>
+                </div>
+                <div class="cinematic-login__password-input">
+                  <input
+                    id="auth-confirm-password"
+                    v-model="confirmPassword"
+                    name="confirm-password"
+                    :type="showConfirmPassword ? 'text' : 'password'"
+                    autocomplete="new-password"
+                    minlength="8"
+                    maxlength="200"
+                    :placeholder="tr('请再次输入密码')"
+                    required
+                    :disabled="submitting"
+                  />
+                  <button type="button" :aria-label="tr(showConfirmPassword ? '隐藏密码' : '显示密码')" aria-controls="auth-confirm-password" :disabled="submitting" @click="showConfirmPassword = !showConfirmPassword"><component :is="showConfirmPassword ? EyeOff : Eye" :size="18" aria-hidden="true" /></button>
+                </div>
+                <small v-if="passwordMismatch" class="cinematic-login__field-error">{{ tr('两次输入的密码不一致') }}</small>
+              </div>
+              <div v-if="isRegistration && effectiveTurnstileEnabled" class="cinematic-login__turnstile">
+                <div ref="turnstileContainer" class="cinematic-login__turnstile-box" />
+                <small v-if="turnstileError" class="cinematic-login__field-error">{{ turnstileError }}</small>
+              </div>
+              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!email.trim() || !password || (isRegistration && (!confirmPassword || confirmPassword !== password)) || (isRegistration && effectiveEmailVerifyEnabled && !emailCode.trim()) || (isRegistration && effectiveTurnstileEnabled && !turnstileToken) || (effectiveLegalReady && !isModalAgreement && !agreed)">{{ tr(isRegistration ? '创建账号，开始创作' : '登录') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <div v-if="isRegistration" class="cinematic-login__hp" aria-hidden="true">
+                <label for="auth-company-site">Website</label>
+                <input
+                  id="auth-company-site"
+                  v-model="honeypotWebsite"
+                  type="text"
+                  name="website"
+                  tabindex="-1"
+                  readonly
+                  autocomplete="new-password"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                />
+              </div>
             </form>
           </Transition>
           <div v-if="enabledOAuthList.length && !isResetMode" class="cinematic-login__oauth">
@@ -774,6 +937,9 @@ async function qilingAuthenticated(session: LoginResult) {
 .cinematic-login__oauth-btn:hover:not(:disabled) { background: rgb(255 255 255 / 18%); border-color: rgb(255 255 255 / 35%); }
 .cinematic-login__contact { margin: 10px 0 0; text-align: center; font-size: 11.5px; color: rgb(226 232 240 / 72%); }
 .cinematic-login__hp { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
+.cinematic-login__turnstile { display: grid; gap: 6px; }
+.cinematic-login__turnstile-box { min-height: 65px; display: flex; justify-content: center; }
+.cinematic-login__field-error { color: #fca5a5; font-size: 12px; line-height: 1.4; }
 .cinematic-login__beian { margin: 4px 0 0; text-align: center; font-size: 11px; color: rgb(226 232 240 / 56%); }
 .cinematic-login__beian a { color: inherit; text-decoration: none; }
 .cinematic-login__beian a:hover { color: #e2e8f0; text-decoration: underline; }

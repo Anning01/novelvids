@@ -99,9 +99,10 @@ async def password_login(data: LoginIn, request: Request):
 
 @router.post("/register", response_model=ResponseSchema[LoginOut], dependencies=[Depends(password_provider)])
 async def password_register(data: RegisterIn, request: Request):
-    from services.security.registration_guard import registration_guard
+    from services.security.registration_guard import registration_guard, verify_turnstile_if_enabled
 
     ip = await registration_guard.before_register(request, honeypot=data.website)
+    await verify_turnstile_if_enabled(request, data.turnstile_token, expected_action="signup")
     attempt = await login_throttle.before_attempt(request, data.username or data.email or "register")
     try:
         result = await auth_service.register(data)

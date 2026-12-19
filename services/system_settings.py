@@ -47,6 +47,7 @@ SECRET_FIELDS: tuple[str, ...] = (
     "alipay_public_key",
     "oss_access_key_secret",
     "s3_secret_access_key",
+    "turnstile_secret_key",
 )
 
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)\s*\}\}")
@@ -305,6 +306,9 @@ def default_system_settings() -> dict[str, Any]:
         "registration_enabled": bool(settings.PASSWORD_SIGNUP_ENABLED),
         "email_verify_enabled": False,
         "password_reset_enabled": False,
+        "turnstile_enabled": False,
+        "turnstile_site_key": "",
+        "turnstile_secret_key": "",
         "email_suffix_whitelist": [],
         "default_team_balance": 0.0,
 
@@ -497,6 +501,16 @@ async def get_public_system_settings() -> dict[str, Any]:
         "registration_enabled": bool(raw.get("registration_enabled")),
         "email_verify_enabled": bool(raw.get("email_verify_enabled")),
         "password_reset_enabled": bool(raw.get("password_reset_enabled")),
+        "turnstile_enabled": bool(
+            raw.get("turnstile_enabled")
+            and str(raw.get("turnstile_site_key") or "").strip()
+            and str(raw.get("turnstile_secret_key") or "").strip()
+        ),
+        "turnstile_site_key": (
+            str(raw.get("turnstile_site_key") or "").strip()
+            if raw.get("turnstile_enabled")
+            else ""
+        ),
         "oauth_providers": {
             "wechat": bool(raw.get("wechat_login_enabled")),
             "wechat_mode": str(raw.get("wechat_login_mode") or "mp"),

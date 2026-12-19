@@ -43,6 +43,8 @@ class VideoRequest(BaseModel):
     seconds: str | None = Field(None, pattern=r"^[1-9][0-9]*$")
     size: str | None = Field(None, pattern=r"^[1-9][0-9]*x[1-9][0-9]*$")
     duration: int = Field(4, gt=0)
+    # Explicit MP4 is equivalent to the legacy default for idempotency.
+    output_format: Literal["mp4"] = Field("mp4", exclude=True)
     resolution: str = "720p"
     aspect_ratio: str = "16:9"
     references: list[Reference] = Field(default_factory=list)

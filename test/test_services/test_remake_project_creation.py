@@ -127,10 +127,11 @@ def history_payload(chapter_id, *, key=None, name="历史视频重制"):
     )
 
 
-def folder_payload(sources, *, key=None, name="文件夹重制"):
+def folder_payload(sources, *, key=None, name="文件夹重制", limit=None):
     return RemakeProjectCreate(
         name=name,
         source_mode="folder_upload",
+        shot_duration_max=limit,
         aspect_ratio="9:16",
         resolution="720p",
         style_key="realistic-general",
@@ -356,7 +357,8 @@ async def test_history_snapshot_is_cleaned_when_project_transaction_fails(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_folder_creation_sorts_three_episodes_and_creates_independent_tasks(tmp_path, configured_creation_agent):
+@pytest.mark.parametrize("limit", [None, 45])
+async def test_folder_creation_sorts_three_episodes_and_creates_independent_tasks(tmp_path, configured_creation_agent, limit):
     upload_service = RemakeUploadService(
         validator=FakeValidator(),
         provider=LocalProvider(),
@@ -375,7 +377,7 @@ async def test_folder_creation_sorts_three_episodes_and_creates_independent_task
             {"episode_number": 3, "upload_token": third.id},
             {"episode_number": 1, "upload_token": first.id},
             {"episode_number": 2, "upload_token": second.id},
-        ]).model_copy(update={"model_config_id": selected.id}),
+        ], limit=limit).model_copy(update={"model_config_id": selected.id}),
         team_id=3,
         user_id=5,
     )
@@ -391,7 +393,7 @@ async def test_folder_creation_sorts_three_episodes_and_creates_independent_task
         assert params["remake_context_version"] == 6
         assert params["remake_batch_shots"] == 1
         assert params["remake_action_memory"] == "timeline"
-        assert params["remake_shot_limit"] == (await Novel.get(id=result["novel_id"])).shot_duration_max
+        assert params["remake_shot_limit"] == (await Novel.get(id=result["novel_id"])).shot_duration_max == (limit or 15)
         assert params["remake_short_storyboard"] is False
         assert params["remake_assets_first"] is True
         assert params["remake_cast_appearances"] is True

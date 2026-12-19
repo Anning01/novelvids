@@ -28,7 +28,7 @@ from schemas.video import VideoGenerateRequest, VideoReferenceMedia
 from services.billing.recorder import billing_recorder
 from services.oss import normalize_media_url, resolve_media_url
 from services.video import get_generator, get_record_model_type
-from services.video.base import VideoProviderError
+from services.video.base import VideoProviderError, VideoRequestNotFound
 from services.video.asset_resolver import (
     normalize_selected_variant_ids,
     resolve_assets,
@@ -876,6 +876,13 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 result = await generator.query(video.external_task_id, refresh=True)
             else:
                 result = await generator.query(video.external_task_id)
+        except VideoRequestNotFound as error:
+            if not await recovery.missing_request_expired(video):
+                raise HTTPException(404, detail=str(error)) from None
+            result = {
+                "status": TaskStatusEnum.failed,
+                "metadata": {"error": localized_message("多次查询仍未找到视频任务，已停止等待。请核对生成记录后重试。")},
+            }
         except VideoProviderError as error:
             cat_detail = str(error) if config.api_protocol == "novelvids" else None
             if error.status_code not in {401, 403}:
@@ -888,6 +895,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
             logger.warning('Video query authorization blocked: video_id=%s http_status=%s', video_id, error.status_code)
             raise HTTPException(409, reason) from None
         metadata.pop('query_blocked', None)
+        metadata.pop('request_missing_since', None)
         video.metadata = metadata
         logger.info(
             "Video query result: video_id=%s, status=%s, has_url=%s",

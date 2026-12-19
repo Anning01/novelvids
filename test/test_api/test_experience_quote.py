@@ -168,3 +168,30 @@ async def test_quote_returns_an_english_pricing_error_without_creating_a_project
     assert result.reason == 'Pricing for this tier is not configured. Contact an administrator.'
     assert result.estimated_cost is None and not result.allowed
     assert await Novel.all().count() == before
+
+
+@pytest.mark.asyncio
+async def test_clip_reference_limits_follow_synced_video_model(configured):
+    from services.video.capabilities import capabilities_for_config
+
+    video, _ = configured
+    profile = capabilities_for_config(video).public_dict()
+    profile.update(max_reference_images=50, max_reference_videos=10, max_reference_audios=10,
+                   reference_video_total_duration_max=60)
+    video.scope, video.api_protocol = 'studio_platform', 'novelvids'
+    video.processing_options = {'video_capabilities': profile}
+    await video.save()
+    images = [VideoReferenceMedia(type='image', url=f'/media/{i}.png') for i in range(51)]
+    videos = [VideoReferenceMedia(type='video', url=f'/media/{i}.mp4', duration=3) for i in range(11)]
+    req = payload(video.id, mode='direct', reference_media=images[:50] + videos[:10])
+    quote = await clip_quote(ExperienceQuoteIn.model_validate(req.model_dump()), AuthContext())
+    assert quote.allowed
+    result = await create_clip(req, AuthContext())
+    assert len(result['reference_media']) == 60
+    for refs, limit in [(images, 50), (videos, 10)]:
+        invalid = payload(video.id, mode='direct', reference_media=refs)
+        quote = await clip_quote(invalid, AuthContext())
+        assert not quote.allowed and str(limit) in quote.reason
+        with pytest.raises(HTTPException) as error:
+            await create_clip(invalid, AuthContext())
+        assert error.value.status_code == 409

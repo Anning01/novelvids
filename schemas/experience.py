@@ -19,10 +19,12 @@ class ExperienceGenerateIn(BaseModel):
     frame_count: int | None = Field(None, ge=2, le=16, strict=True)
     frame_duration_ms: int | None = Field(None, ge=20, le=655350, strict=True)
     reference_binding: Literal['all', 'mentions'] = 'all'
-    reference_media: list[VideoReferenceMedia] = Field(default_factory=list, max_length=10)
+    reference_media: list[VideoReferenceMedia] = Field(default_factory=list)
 
     @model_validator(mode='after')
     def reference_mode(self):
+        if self.task_type == 'image' and len(self.reference_media) > 10:
+            raise ValueError('图片创作最多支持 10 张参考图片')
         if self.task_type == 'image' and self.duration > 30:
             raise ValueError('图片创作时长不能超过 30 秒')
         if self.task_type != 'image' and self.output_format == 'gif':

@@ -18,6 +18,13 @@ from services.remake.uploads import RemakeUploadService
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum, VideoModelTypeEnum
 
 
+def expected_analysis_model(config):
+    return {key: getattr(config, key) for key in (
+        "id", "name", "model", "pricing", "group_id", "group_key", "group_name",
+        "group_multiplier", "group_description", "is_default",
+    )}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_super_admin,selected_team,actor_id,allowed", [
     (True, None, 3, True),
@@ -80,7 +87,7 @@ async def test_retry_model_choices_use_project_team_for_unscoped_admin(monkeypat
         team_id=2, supports_tool_calls=True, base_url="https://example.test", api_key="test", is_active=True)
     ctx = AuthContext(user=SimpleNamespace(id=3), is_super_admin=True)
     result = await remake_api.get_capabilities(ctx, novel_id=project.id)
-    assert result.data["analysis_models"] == [{"id": reader.id, "name": reader.name}]
+    assert result.data["analysis_models"] == [expected_analysis_model(reader)]
 
 
 class FakeValidator:
@@ -167,7 +174,8 @@ async def test_capabilities_are_backend_managed(client):
     body = response.json()
 
     assert body["code"] == 0
-    assert {"id": selected.id, "name": "分析模型"} in body["data"]["analysis_models"]
+    assert expected_analysis_model(selected) in body["data"]["analysis_models"]
+    assert body["data"]["shot_duration"] == {"default": 15, "minimum": 1, "maximum": 45}
     assert body["data"]["media"] == {
         "extensions": ["mp4", "mov"],
         "max_bytes": 500 * 1024 * 1024,
@@ -178,8 +186,14 @@ async def test_capabilities_are_backend_managed(client):
     assert body["data"]["styles"][0] == {
         "key": "auto",
         "label": "AI 识别风格",
+        "category": "auto",
+        "source": "system",
+        "thumbnail_url": "",
+        "feature_image_urls": [],
+        "image_prompt_preview": "",
+        "video_prompt_preview": "",
     }
-    assert {"key": "realistic-general", "label": "写实通用"} in body["data"]["styles"]
+    assert ("realistic-general", "写实通用") in [(style["key"], style["label"]) for style in body["data"]["styles"]]
     assert body["data"]["source_modes"]["single_upload"] is True
     assert body["data"]["source_modes"]["history"] is True
     assert body["data"]["source_modes"]["folder_upload"] is True
