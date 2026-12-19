@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowRight, Clapperboard, CirclePlay, Eye, EyeOff, QrCode, ScanLine, UsersRound } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
@@ -340,29 +340,27 @@ function resetTurnstileWidget() {
   }
 }
 
-async function mountTurnstileWidget() {
-  if (!isRegistration.value || !effectiveTurnstileEnabled.value) {
-    teardownTurnstileWidget()
-    return
-  }
-  await nextTick()
-  const el = turnstileContainer.value
-  const sitekey = effectiveTurnstileSiteKey.value
+// out-in 切换时，注册表单会在登录表单退场后才挂载。
+watch([turnstileContainer, effectiveTurnstileSiteKey], async ([el, sitekey], _, onCleanup) => {
   if (!el || !sitekey) return
-  teardownTurnstileWidget()
+  let active = true
+  onCleanup(() => {
+    active = false
+    teardownTurnstileWidget()
+  })
   const apiObj = await loadTurnstileScript()
-  if (!apiObj || !isRegistration.value || !turnstileContainer.value) {
-    if (!apiObj && isRegistration.value) {
-      turnstileError.value = tr('人机验证组件加载失败，请刷新页面重试')
-    }
+  if (!active) return
+  if (!apiObj) {
+    turnstileError.value = tr('人机验证组件加载失败，请刷新页面重试')
     return
   }
   try {
-    turnstileWidgetId = apiObj.render(turnstileContainer.value, {
+    turnstileWidgetId = apiObj.render(el, {
       sitekey,
       action: 'signup',
       theme: 'dark',
       callback: (token: string) => {
+        if (!active) return
         turnstileToken.value = token
         turnstileError.value = ''
         if (errorMessage.value === tr('请先完成 Cloudflare 人机安全验证')) {
@@ -370,9 +368,11 @@ async function mountTurnstileWidget() {
         }
       },
       'expired-callback': () => {
+        if (!active) return
         turnstileToken.value = ''
       },
       'error-callback': () => {
+        if (!active) return
         turnstileToken.value = ''
         turnstileError.value = tr('人机验证加载异常，请检查网络或刷新重试')
       },
@@ -380,7 +380,7 @@ async function mountTurnstileWidget() {
   } catch {
     turnstileError.value = tr('人机验证初始化失败，请刷新页面重试')
   }
-}
+}, { flush: 'post' })
 
 function switchMode(mode: 'login' | 'register') {
   if (submitting.value) return
@@ -434,13 +434,8 @@ onMounted(async () => {
   motion.value = window.matchMedia?.('(prefers-reduced-motion: reduce)')
   syncMotionPreference()
   motion.value?.addEventListener('change', syncMotionPreference)
-  void mountTurnstileWidget()
-})
-watch([isRegistration, effectiveTurnstileEnabled, effectiveTurnstileSiteKey], () => {
-  void mountTurnstileWidget()
 })
 onUnmounted(() => {
-  teardownTurnstileWidget()
   motion.value?.removeEventListener('change', syncMotionPreference)
   if (countdownTimer) clearInterval(countdownTimer)
   if (resetCountdownTimer) clearInterval(resetCountdownTimer)

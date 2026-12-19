@@ -2,11 +2,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, expect, it, vi } from 'vitest'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import LoginPage from './LoginPage.vue'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 
-async function mountPage(enabled = true, redirect = '/', options: { provider?: 'password' | 'qiling'; registrationEnabled?: boolean; path?: string } = {}) {
+async function mountPage(enabled = true, redirect = '/', options: { provider?: 'password' | 'qiling'; registrationEnabled?: boolean; path?: string; realTransition?: boolean } = {}) {
   const pinia = createPinia()
   const auth = useAuthStore(pinia)
   auth.$patch({ enabled: true, provider: options.provider ?? 'qiling', legalReady: true, qilingEnabled: enabled,
@@ -22,7 +23,7 @@ async function mountPage(enabled = true, redirect = '/', options: { provider?: '
     ],
   })
   await router.push({ path: options.path ?? '/login', query: { redirect } })
-  const wrapper = mount(LoginPage, { global: { plugins: [pinia, router], stubs: { QilingLogin: true } } })
+  const wrapper = mount(LoginPage, { global: { plugins: [pinia, router], stubs: { QilingLogin: true, transition: !options.realTransition } } })
   return { wrapper, auth, router }
 }
 
@@ -301,4 +302,29 @@ it('blocks registration when confirm password does not match', async () => {
   await wrapper.get('form').trigger('submit')
   expect(register).not.toHaveBeenCalled()
   expect(wrapper.text()).toContain('两次输入的密码不一致')
+})
+
+it('mounts Turnstile after each registration form enters and removes it on exit', async () => {
+  const previous = { ...siteSettings }
+  const render = vi.fn(() => 'widget')
+  const remove = vi.fn()
+  vi.stubGlobal('turnstile', { render, remove })
+  siteSettings.loaded = true
+  siteSettings.data = { registration_enabled: true, turnstile_enabled: true, turnstile_site_key: 'test' } as NonNullable<typeof siteSettings.data>
+  const { wrapper } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true, realTransition: true })
+  try {
+    for (const count of [1, 2]) {
+      await wrapper.get('[data-mode="register"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('.cinematic-login__turnstile-box').exists()).toBe(true))
+      expect(render).toHaveBeenCalledTimes(count)
+      expect(render).toHaveBeenLastCalledWith(wrapper.get('.cinematic-login__turnstile-box').element,
+        expect.objectContaining({ sitekey: 'test', action: 'signup' }))
+      await wrapper.get('[data-mode="login"]').trigger('click')
+      await vi.waitFor(() => expect(wrapper.find('input[autocomplete="current-password"]').exists()).toBe(true))
+      expect(remove).toHaveBeenCalledTimes(count)
+    }
+  } finally {
+    wrapper.unmount()
+    Object.assign(siteSettings, previous)
+  }
 })
