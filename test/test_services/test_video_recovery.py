@@ -426,3 +426,78 @@ async def test_late_submission_response_cannot_overwrite_result_already_recovere
     assert video.status == 3 and video.url == "/media/videos/already-recovered.mp4"
     await VideoController().query_status(video.id)
     generator.query.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["video_submit_failed", "gateway_timeout"])
+async def test_platform_502_distinguishes_rejection_from_lost_ack(monkeypatch, code):
+    from uuid import uuid4
+    from models.studio_call import StudioCall
+    from models.usage_record import ModelUsageRecord
+
+    scene, config = await _create_scene_with_config(api_protocol="novelvids", base_url="https://platform.example/v1")
+    requests = []
+    trace = str(uuid4())
+
+    def respond(request):
+        requests.append(request.method)
+        return httpx.Response(502, headers={"X-Cat-Request-Id": trace},
+                              json={"error": {"code": code, "message": "internal-trace-only"}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**{**kw, "transport": httpx.MockTransport(respond)}))
+    video = await video_controller._submit_generation(VideoGenerateRequest(scene_id=scene.id, model_config_id=config.id))
+    call = await StudioCall.get(request_key=video.metadata["platform_request_key"])
+    ledger = await ModelUsageRecord.get(id=call.usage_record_id)
+    if code == "video_submit_failed":
+        assert video.status == 4 and not video.external_task_id
+        assert video.metadata["error"] and "internal-trace-only" not in video.metadata["error"]
+        assert call.state == "rejected" and call.platform_request_id is None
+        assert ledger.status == 4 and ledger.settlement_status == "settled" and ledger.local_charge == 0
+        assert (await video_controller.query_status(video.id)).status == 4
+    else:
+        assert video.status == 1 and video.external_task_id == "req-" + str(call.request_key)
+        assert call.state == "pending" and str(call.platform_request_id) == trace
+    assert requests == ["POST"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmed", [False, True])
+async def test_only_unacknowledged_requests_stop_after_repeated_missing_task(monkeypatch, confirmed):
+    from uuid import uuid4
+    from fastapi import HTTPException
+    from models.config import AiModelConfig
+
+    key = str(uuid4())
+    video = await accepted(status=1, metadata={"platform_request_key": key, "reconcile_error_count": 7,
+        **({"cloud_generation_status": "queued"} if confirmed else {})})
+    await AiModelConfig.filter(id=video.metadata["model_config_id"]).update(api_protocol="novelvids")
+    await Video.filter(id=video.id).update(external_task_id="req-" + key,
+        created_at=datetime.now(timezone.utc) - timedelta(minutes=95))
+    methods = []
+
+    def respond(request):
+        methods.append(request.method)
+        return httpx.Response(404, json={"error": {"code": "video_not_found"}})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(**{**kw, "transport": httpx.MockTransport(respond)}))
+    with pytest.raises(HTTPException):
+        await video_controller.query_status(video.id)
+    await video.refresh_from_db()
+    assert video.status == 1
+    saved = dict(video.metadata)
+    next_check = datetime.fromisoformat(saved.pop("recovery_next_check_at"))
+    if not confirmed:
+        assert next_check == datetime.fromisoformat(saved["request_missing_since"]) + timedelta(minutes=10)
+        saved["request_missing_since"] = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await Video.filter(id=video.id).update(metadata=saved)
+    if confirmed:
+        with pytest.raises(HTTPException):
+            await video_controller.query_status(video.id)
+        assert (await Video.get(id=video.id)).status == 1
+    else:
+        result = await video_controller.query_status(video.id)
+        assert result.status == 4 and result.metadata["provider_terminal"] and result.metadata["error"]
+        assert (await video_controller.query_status(video.id)).status == 4
+    assert methods == ["GET", "GET"]

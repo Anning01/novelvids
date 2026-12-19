@@ -18,6 +18,10 @@ class VideoProviderError(RuntimeError):
         self.status_code = status_code
 
 
+class VideoRequestNotFound(VideoProviderError):
+    """The platform explicitly found no video for the original request key."""
+
+
 class BaseVideoGenerator(ABC):
     """视频供应商适配器的统一生成与查询契约。"""
 

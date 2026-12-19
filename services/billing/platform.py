@@ -139,12 +139,17 @@ async def capture_platform_response(row, response):
         # Provider trace (or legacy unlabelled receipt): reconcile using our original request key.
         return None
     if response.status_code in {400, 401, 402, 403, 404, 413, 415, 422, 429}:
-        async with in_transaction() as db:
-            rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
-            if rejected:
-                await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
-                    cost=0, platform_cost=0, local_charge=0, settlement_status="settled", status=4)
+        await reject_unaccepted_call(row)
     return None
+
+
+async def reject_unaccepted_call(row: StudioCall) -> None:
+    """Release only a pending reservation with no confirmed platform receipt."""
+    async with in_transaction() as db:
+        rejected = await StudioCall.filter(id=row.id, state="pending", platform_request_id=None).using_db(db).update(state="rejected")
+        if rejected:
+            await ModelUsageRecord.filter(id=row.usage_record_id).using_db(db).update(
+                cost=0, platform_cost=0, local_charge=0, settlement_status="settled", status=4)
 
 
 async def begin_platform_image(base_url, model, api_key, *, group_id=None, config_id=None):
