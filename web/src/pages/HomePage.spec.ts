@@ -10,7 +10,7 @@ import type { ClipSession } from '@/features/creation-agent/clipApi'
 import type { VideoGenerationModel, ImageGenerationModel } from '@/types'
 
 const ok = <T,>(data: T) => ({ code: 0, message: 'ok', data })
-const video = { config_id: 22, name: '团队视频模型', capabilities: { aspect_ratios: ['16:9', '9:16'], resolutions: ['720p', '1080p'], duration_min: 5, duration_max: 10, default_aspect_ratio: '16:9' } } as VideoGenerationModel
+const video = { config_id: 22, name: '团队视频模型', capabilities: { aspect_ratios: ['16:9', '9:16'], resolutions: ['720p', '1080p'], duration_min: 5, duration_max: 10, max_reference_images: 9, max_reference_videos: 3, max_reference_audios: 3, default_aspect_ratio: '16:9' } } as VideoGenerationModel
 const image = { config_id: 31, name: '团队图片模型', capabilities: { aspect_ratios: ['1:1', '16:9'], clarities: ['2K'], default_aspect_ratio: '1:1' } } as ImageGenerationModel
 const select = { props: ['modelValue', 'options', 'ariaLabel', 'disabled'], emits: ['update:modelValue'], template: `<select :aria-label="ariaLabel" :value="modelValue" :disabled="disabled" @change="$emit('update:modelValue', $event.target.value)"><option v-for="option in options" :key="typeof option === 'string' ? option : option.value" :value="typeof option === 'string' ? option : option.value">{{ typeof option === 'string' ? option : option.label }}</option></select>` }
 
@@ -555,5 +555,34 @@ it.each(['video', 'image'])('only shows the linked model setup hint after a succ
   expect(wrapper.text().includes('请先在模型设置中填写 API Key')).toBe(failed === 'image')
   expect(wrapper.get('[aria-label="立即生成"]').attributes('disabled')).toBeDefined()
   expect(clipApi.quote).not.toHaveBeenCalled()
+  wrapper.unmount()
+})
+
+it('counts reference images and videos separately using the selected model limits', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce(ok([{
+    ...video, capabilities: { ...video.capabilities, max_reference_images: 50, max_reference_videos: 10, max_reference_audios: 10 },
+  }]))
+  const upload = vi.spyOn(api, 'uploadVideoReference').mockImplementation(async file => ({
+    type: file.type === 'video/mp4' ? 'video' : 'image', url: '/media/' + file.name,
+  }))
+  const { wrapper } = await render()
+  const picker = wrapper.get('input[type=file]')
+  async function add(files: File[]) {
+    Object.defineProperty(picker.element, 'files', { configurable: true, value: files })
+    await picker.trigger('change')
+    await flushPromises()
+  }
+  const images = Array.from({ length: 51 }, (_, i) => new File(['img'], i + '.png', { type: 'image/png' }))
+  const videos = Array.from({ length: 11 }, (_, i) => new File(['vid'], i + '.mp4', { type: 'video/mp4' }))
+  await add(images.slice(0, 50))
+  expect(upload).toHaveBeenCalledTimes(50)
+  await add(images.slice(50))
+  expect(wrapper.get('[role=alert]').text()).toContain('50')
+  await add(videos.slice(0, 10))
+  expect(upload).toHaveBeenCalledTimes(60)
+  expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  await add(videos.slice(10))
+  expect(wrapper.get('[role=alert]').text()).toContain('10')
+  expect(upload).toHaveBeenCalledTimes(60)
   wrapper.unmount()
 })

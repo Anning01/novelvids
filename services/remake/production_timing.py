@@ -1,6 +1,13 @@
 """Keep frame-accurate source boundaries separate from whole-second generation requests."""
 import math
 
+from schemas.shot_duration import MAX_SHOT_DURATION_SECONDS
+
+
+def _validate_shot_limit(limit: int) -> None:
+    if not 1 <= limit <= MAX_SHOT_DURATION_SECONDS:
+        raise ValueError(f"Generation shot limit must be between 1 and {MAX_SHOT_DURATION_SECONDS} seconds")
+
 
 def whole_second(seconds):
     return math.floor(seconds + 0.5)
@@ -8,8 +15,7 @@ def whole_second(seconds):
 
 def production_ranges(scenes, limit):
     """Use the fewest requests allowed by the cap; prefer nearby real edits."""
-    if not 1 <= limit <= 30:
-        raise ValueError("Generation shot limit must be between 1 and 30 seconds")
+    _validate_shot_limit(limit)
     if not scenes:
         return []
     start, end = scenes[0][0], scenes[-1][1]
@@ -37,8 +43,7 @@ def production_ranges(scenes, limit):
 
 def natural_production_ranges(scenes, limit):
     """Choose a frame-contiguous path, preferring real edits, then fewer, more even requests."""
-    if not 1 <= limit <= 30:
-        raise ValueError("Generation shot limit must be between 1 and 30 seconds")
+    _validate_shot_limit(limit)
     if not scenes:
         return []
     start, end = scenes[0][0], scenes[-1][1]

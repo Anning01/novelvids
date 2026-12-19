@@ -8,9 +8,7 @@ from math import isclose
 from schemas._base import BaseResponse
 from services.oss import resolve_media_url
 from utils.enums import AssetTypeEnum, TaskStatusEnum
-
-
-MAX_SHOT_DURATION_SECONDS = 45
+from schemas.shot_duration import MAX_SHOT_DURATION_SECONDS
 
 
 # ===========================

@@ -48,14 +48,17 @@ function referenceModes(value: unknown): Record<string, ShotReferenceMode> {
   )
 }
 
+export function normalizeShotDuration(seconds: number, caps?: VideoGenerationCapabilities) {
+  const duration = Number.isFinite(seconds) ? seconds : 6
+  return caps ? modelDuration(duration, caps) : Math.max(1, Math.min(45, duration))
+}
+
 export function normalizeShotConfig(
   scene: Pick<Scene, 'duration' | 'metadata'>,
   projectDefaults: { aspectRatio: string; resolution: string },
   models: VideoGenerationModel[] = [],
 ): ShotWorkbenchConfig {
   const workbench = recordValue(recordValue(scene.metadata).workbench)
-  const rawDuration = scene.duration === undefined || scene.duration === null ? 6 : Number(scene.duration)
-  const duration = Math.max(1, Math.min(30, Number.isFinite(rawDuration) ? rawDuration : 6))
   const modelType = numberOrNull(workbench.modelType)
   const caps = (models.find(model => model.config_id === modelType) ?? models[0])?.capabilities
   const ratios: readonly string[] = caps?.aspect_ratios_by_mode?.[workbench.useLastFrame === true ? 'keyframes' : 'reference']
@@ -68,7 +71,7 @@ export function normalizeShotConfig(
   const resolution = resolutions.includes(savedResolution) ? savedResolution
     : resolutions.includes(projectDefaults.resolution) ? projectDefaults.resolution : caps?.default_resolution ?? '720p'
   return {
-    duration,
+    duration: normalizeShotDuration(Number(scene.duration ?? 6), caps),
     aspectRatio,
     resolution,
     outputFormat: stringValue(workbench.outputFormat) || 'mp4',

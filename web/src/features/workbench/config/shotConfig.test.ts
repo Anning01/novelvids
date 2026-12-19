@@ -40,8 +40,9 @@ describe('shot workbench configuration', () => {
     })
   })
 
-  it('clamps duration to one through thirty seconds', () => {
-    expect(normalizeShotConfig(makeScene({ duration: 50 }), projectDefaults).duration).toBe(30)
+  it('keeps 45-second shots while model options are loading', () => {
+    expect(normalizeShotConfig(makeScene({ duration: 45 }), projectDefaults).duration).toBe(45)
+    expect(normalizeShotConfig(makeScene({ duration: 50 }), projectDefaults).duration).toBe(45)
     expect(normalizeShotConfig(makeScene({ duration: 0 }), projectDefaults).duration).toBe(1)
   })
 

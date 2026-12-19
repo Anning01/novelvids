@@ -5,6 +5,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from schemas.shot_duration import MAX_SHOT_DURATION_SECONDS
+
 
 class MediaWorkerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -12,7 +14,7 @@ class MediaWorkerRequest(BaseModel):
     job_id: UUID
     extension: Literal[".mp4", ".mov"] = ".mp4"
     natural_cuts: Literal[True] | None = None
-    shot_limit: int | None = Field(None, ge=1, le=30)
+    shot_limit: int | None = Field(None, ge=1, le=MAX_SHOT_DURATION_SECONDS)
     max_bytes: int = Field(default=35_000_000, gt=1024 * 1024, le=500 * 1024 * 1024)
 
 

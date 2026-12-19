@@ -32,7 +32,7 @@ it('passes saved first-frame references to the canvas editor without requiring a
         metadata: { video_reference_media: [{ type: 'image', name: '分镜1生成尾帧.png',
           url: 'https://cdn.example.com/last-frame.png', mention_url: 'uploads/1/last-frame.png' }] } },
       videos: [], videoModelOptions: [], prompt_editor_open: true,
-      prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: {} },
+      prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: { image: 9, video: 3, audio: 3 } },
     } } as never,
     global: { plugins: [pinia], stubs: { WorkbenchNodeFrame: frameStub,
       WorkbenchVideoMedia: videoStub, WorkbenchPromptEditorPanel: true } },
@@ -257,7 +257,7 @@ it('avoids duplicating materialized storyboard sheet mentions and exposes connec
         videos: [],
         videoModelOptions: [],
         prompt_editor_open: true,
-        prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: {} },
+        prompt_editor: { editorKey: 'shot_prompt', nodeKind: 'shot', fieldKey: 'prompt', label: '视频 Prompt', referenceLimits: { image: 9, video: 3, audio: 3 } },
       },
     } as never,
     global: {
@@ -290,5 +290,45 @@ it('avoids duplicating materialized storyboard sheet mentions and exposes connec
   expect(wrapper.get('header').text()).toContain('图片 1/9')
   expect(wrapper.get('header').text()).toContain('视频 1/3')
   expect(wrapper.findComponent({ name: 'StoryboardSheetCard' }).exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('keeps 45 seconds through canvas save, scene reload and video submission', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useWorkbenchStore()
+  const registry = createWorkbenchPromptActionRegistry()
+  const scene: Scene = { id: 71, sequence: 1, prompt: '夜景', duration: 30, created_at: '', updated_at: '' }
+  const models = [30, 45].map((max, i) => ({
+    config_id: i + 1, name: '视频模型', capabilities: {
+      max_reference_images: i ? 50 : 9, max_reference_videos: i ? 10 : 0, max_reference_audios: i ? 10 : 3,
+      duration_min: 4, duration_max: max, generation_modes: ['reference'], resolutions: ['720p'],
+      aspect_ratios: ['9:16'], aspect_ratios_by_mode: {}, output_formats: ['mp4'],
+    },
+  }))
+  const data = { scene, videoModelOptions: models, generate_capability: true }
+  const wrapper = mount(ShotNode, { props: { id: 'shot-71', type: 'shot', data } as never,
+    global: { plugins: [pinia], provide: { [workbenchPromptActionRegistryKey as symbol]: registry },
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub } } })
+  const save = vi.spyOn(store, 'saveScene').mockImplementation(async (_, patch) => {
+    await wrapper.setProps({ data: { ...data, scene: { ...scene, ...patch } } } as never)
+  })
+  const generate = vi.spyOn(store, 'generateVideo').mockResolvedValue(undefined)
+  const action = registry.actions.get('shot-71')![0]!
+  const [model, params] = action.controls!
+  model!.updateModelValue(2)
+  await flushPromises()
+  expect(wrapper.get('header').text()).toContain('图片 0/50 · 视频 0/10 · 音频 0/10')
+  params!.events!['update:duration']!(45)
+  await action.run()
+  expect(save).toHaveBeenCalledWith(71, expect.objectContaining({
+    duration: 45, metadata: expect.objectContaining({ workbench: expect.objectContaining({ duration: 45, modelType: 2 }) }),
+  }))
+  expect(params!.props!.value.duration).toBe(45)
+  expect(generate).toHaveBeenCalledWith(71, 2, expect.objectContaining({ duration: 45 }))
+  model!.updateModelValue(1)
+  await flushPromises()
+  expect(params!.props!.value.duration).toBe(30)
+  expect(wrapper.get('header').text()).toContain('图片 0/9 · 视频 0/0 · 音频 0/3')
   wrapper.unmount()
 })

@@ -71,12 +71,15 @@ const durations = computed(() => {
   if (caps.duration_choices?.length) return caps.duration_choices.map(String)
   return Array.from({ length: caps.duration_max - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
 })
-const uploadAccept = computed(() => {
-  if (taskType.value !== 'video') return 'image/*'
+const referenceLimits = computed(() => {
+  if (taskType.value === 'image') return { image: 10, video: 0 }
   const caps = videoModel.value?.capabilities
-  if (typeof caps?.max_reference_videos === 'number' && caps.max_reference_videos <= 0) return 'image/*'
-  return 'image/*,video/*'
+  return { image: caps?.max_reference_images ?? 0, video: caps?.max_reference_videos ?? 0 }
 })
+const uploadAccept = computed(() => [
+  referenceLimits.value.image > 0 && 'image/*',
+  referenceLimits.value.video > 0 && 'video/*',
+].filter(Boolean).join(','))
 const quoteInput = computed(() => {
   if (!model.value || !ratio.value || !resolution.value || !gifParametersValid.value) return null
   const normalizedReferences = normalizeSequentialReferenceMedia(references.value)
@@ -208,7 +211,7 @@ async function upload(event: Event) {
   input.value = ''
   if (!files.length || !model.value || uploading.value) return
   const current = epoch, selected = modelId.value, isVideo = taskType.value === 'video'
-  const caps = isVideo ? videoModel.value?.capabilities : null
+  const limits = referenceLimits.value
   uploading.value = true; error.value = ''
   try {
     for (const file of files) {
@@ -217,15 +220,14 @@ async function upload(event: Event) {
       if (!isVideo && kind !== 'image') {
         throw new Error('图片创作仅支持参考图片')
       }
-      if (isVideo && kind === 'video' && (caps?.max_reference_videos ?? 3) <= 0) {
-        throw new Error('当前模型不支持参考视频，请切换支持参考视频的模型')
+      const maximum = limits[kind]
+      if (maximum <= 0) {
+        throw new Error(kind === 'video' ? tr('当前模型不支持参考视频，请切换支持参考视频的模型') : tr('当前模型不支持参考图片'))
       }
-      if (isVideo && kind === 'image' && (caps?.max_reference_images ?? 10) <= 0) {
-        throw new Error('当前模型不支持参考图片')
-      }
-      const maximum = isVideo ? (kind === 'image' ? (caps?.max_reference_images ?? 10) : (caps?.max_reference_videos ?? 3)) : 10
-      if (references.value.filter(item => item.type === kind).length >= maximum || references.value.length >= 10) {
-        throw new Error('已达到当前模型的参考素材数量上限')
+      if (references.value.filter(item => item.type === kind).length >= maximum) {
+        throw new Error(kind === 'image'
+          ? tr('当前模型最多接收 {p0} 张参考图片', { p0: maximum })
+          : tr('当前模型最多接收 {p0} 个参考视频', { p0: maximum }))
       }
       const result = await api.uploadVideoReference(file, Number(selected))
       if (current !== epoch || selected !== modelId.value) return
@@ -305,7 +307,7 @@ async function create() {
                 </div>
               </template>
               <template #upload>
-                <AppButton class="upload-reference" size="sm" :loading="uploading" :disabled="!model || loading" :aria-label="tr('上传参考素材')" @click="uploadInput?.click()"><Paperclip :size="15" aria-hidden="true" />{{ tr('添加参考') }}</AppButton>
+                <AppButton class="upload-reference" size="sm" :loading="uploading" :disabled="!model || loading || !uploadAccept" :aria-label="tr('上传参考素材')" @click="uploadInput?.click()"><Paperclip :size="15" aria-hidden="true" />{{ tr('添加参考') }}</AppButton>
               </template>
             </ClipReferencePrompt>
             <input ref="uploadInput" type="file" multiple :accept="uploadAccept" hidden @change="upload">
