@@ -714,3 +714,34 @@
     animation: none !important;
   }
 }
+
+.catalog-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.catalog-icon--danger {
+  color: var(--app-text-secondary);
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.catalog-icon--danger:hover:not(:disabled),
+.catalog-icon--danger:focus-visible {
+  color: var(--app-danger, #e5484d);
+  background: color-mix(in srgb, var(--app-danger, #e5484d) 12%, transparent);
+}
+
+.catalog-results button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.catalog-results button.catalog-batch-delete:not(:disabled) {
+  color: var(--app-danger, #e5484d);
+}
+
+.catalog-results button.catalog-batch-delete:hover:not(:disabled),
+.catalog-results button.catalog-batch-delete:focus-visible {
+  text-decoration: underline;
+}

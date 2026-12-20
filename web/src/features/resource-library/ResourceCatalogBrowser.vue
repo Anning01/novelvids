@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Search,
   Sticker,
+  Trash2,
   Upload,
   UsersRound,
   Volume2,
@@ -66,7 +67,10 @@ const emit = defineEmits<{
 
 const auth = useAuthStore()
 const editable = computed(
-  () => auth.enabled === false || ['admin', 'creator', 'super'].includes(auth.role || ''),
+  () =>
+    auth.enabled === false ||
+    auth.isSuperAdmin ||
+    ['admin', 'creator', 'super'].includes(auth.role || ''),
 )
 
 const kinds = computed(() =>
@@ -178,11 +182,21 @@ const checkedKeys = computed(() => checked.value.map(i => i.key))
 const canMove = computed(
   () => editable.value && checked.value.length > 0 && checked.value.every(i => i.editable),
 )
+function isItemDeletable(item: CatalogResource) {
+  if (item.state === 'deleting') return false
+  return editable.value && Boolean(item.deletable ?? (item.editable && item.catalog === 'media'))
+}
+
+function deleteDisabledReason(targets: CatalogResource[]) {
+  if (!editable.value) return tr('当前账号无删除权限')
+  if (targets.some(item => item.is_public || item.origin === 'system')) {
+    return tr('公共资源仅超级管理员可删除')
+  }
+  return tr('所选资源暂不支持删除')
+}
+
 const canDelete = computed(
-  () =>
-    editable.value &&
-    checked.value.length > 0 &&
-    checked.value.every(i => i.deletable ?? (i.editable && i.catalog === 'media')),
+  () => checked.value.length > 0 && checked.value.every(isItemDeletable),
 )
 
 const activeAudio = computed(() =>
@@ -594,13 +608,16 @@ function move() {
   })
 }
 
-async function remove() {
-  if (!canDelete.value) return
-  const keys = checkedKeys.value
+async function removeItems(targets: CatalogResource[]) {
+  if (busy.value || !targets.length || !targets.every(isItemDeletable)) return
+  const keys = targets.map(item => item.key)
   const confirmed = await appConfirm({
-    title: tr('永久删除 {p0} 个资源？', { p0: keys.length }),
+    title:
+      keys.length === 1
+        ? tr('永久删除“{p0}”？', { p0: targets[0]!.name })
+        : tr('永久删除 {p0} 个资源？', { p0: keys.length }),
     message: tr(
-      checked.value.some(item => item.catalog === 'media')
+      targets.some(item => item.catalog === 'media')
         ? '将删除资源及其文件，已有项目引用可能失效。此操作不可恢复。'
         : '将从资源库移除所选资源，已有引用可能失效。',
     ),
@@ -616,9 +633,15 @@ async function remove() {
     if (activeAudio.value && keys.includes(activeAudio.value.key)) {
       stopAudio()
     }
-    checked.value = []
-    selected.value = null
+    checked.value = checked.value.filter(item => !keys.includes(item.key))
+    if (selected.value && keys.includes(selected.value.key)) {
+      selected.value = null
+    }
   })
+}
+
+async function remove() {
+  await removeItems(checked.value)
 }
 
 async function removeFolder(row: ResourceFolder) {
@@ -943,7 +966,13 @@ defineExpose({ refresh: load })
             <button v-if="!pick" :disabled="!canMove" @click="dialog = 'move'">
               {{ tr('移动到') }}
             </button>
-            <button v-if="!pick" :disabled="!canDelete" @click="remove">
+            <button
+              v-if="!pick"
+              class="catalog-batch-delete"
+              :disabled="busy || !canDelete"
+              :title="!canDelete ? deleteDisabledReason(checked) : undefined"
+              @click="remove"
+            >
               {{ tr('删除') }}
             </button>
             <button @click="checked = []">{{ tr('取消选择') }}</button>
@@ -1078,14 +1107,27 @@ defineExpose({ refresh: load })
                   <span>{{
                     item.origin === 'system' ? tr('公共资源') : folderLabel(item.folder_id)
                   }}</span>
-                  <button
-                    type="button"
-                    class="catalog-icon"
-                    :aria-label="tr('查看 {p0} 详情', { p0: item.name })"
-                    @click.stop="inspectOnly(item)"
-                  >
-                    <MoreHorizontal :size="16" />
-                  </button>
+                  <div class="catalog-card-actions">
+                    <button
+                      v-if="!pick && isItemDeletable(item)"
+                      type="button"
+                      class="catalog-icon catalog-icon--danger"
+                      :disabled="busy"
+                      :aria-label="tr('删除 {p0}', { p0: item.name })"
+                      :title="tr('删除')"
+                      @click.stop="removeItems([item])"
+                    >
+                      <Trash2 :size="14" />
+                    </button>
+                    <button
+                      type="button"
+                      class="catalog-icon"
+                      :aria-label="tr('查看 {p0} 详情', { p0: item.name })"
+                      @click.stop="inspectOnly(item)"
+                    >
+                      <MoreHorizontal :size="16" />
+                    </button>
+                  </div>
                 </footer>
                 <p v-if="item.state && item.state !== 'ready'" role="status">
                   {{ tr('删除处理中或失败，无法引用') }}
@@ -1114,6 +1156,17 @@ defineExpose({ refresh: load })
                   <Pause v-else-if="isItemPlaying(item)" :size="13" />
                   <Play v-else :size="13" />
                   <span>{{ isItemPlaying(item) ? tr('暂停') : tr('试听') }}</span>
+                </button>
+                <button
+                  v-if="!pick && isItemDeletable(item)"
+                  type="button"
+                  class="catalog-icon catalog-icon--danger"
+                  :disabled="busy"
+                  :aria-label="tr('删除 {p0}', { p0: item.name })"
+                  :title="tr('删除')"
+                  @click.stop="removeItems([item])"
+                >
+                  <Trash2 :size="14" />
                 </button>
               </div>
 
@@ -1388,6 +1441,14 @@ defineExpose({ refresh: load })
               @click="renameValue = selected.name; dialog = 'rename'"
             >
               <Pencil :size="14" />{{ tr('重命名') }}
+            </AppButton>
+            <AppButton
+              variant="danger"
+              :disabled="busy || !isItemDeletable(selected)"
+              :title="!isItemDeletable(selected) ? deleteDisabledReason([selected]) : undefined"
+              @click="removeItems([selected])"
+            >
+              <Trash2 :size="14" />{{ tr('删除') }}
             </AppButton>
           </div>
         </aside>

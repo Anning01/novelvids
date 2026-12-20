@@ -1686,3 +1686,257 @@ it.each([
     wrapper.unmount()
   }
 })
+
+it.each(['light', 'dark'])('persists variant episode selection via footer save and auto-save on switch without regenerating (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  vi.clearAllMocks()
+  const baseAsset: Asset = { ...editedAsset, id: 940, canonical_name: '苏灿', main_image: '/media/assets/sucan.png' }
+  const variant: AssetVariant = {
+    id: 41,
+    asset_id: 940,
+    name: '苏灿·锦缎常服',
+    description: '富家公子日常形态',
+    base_traits: '锦缎常服提示词',
+    chapter_numbers: [4, 5, 6, 7, 8, 9],
+    images: ['/media/assets/sucan-variant.png'],
+    created_at: editedAsset.created_at,
+    updated_at: editedAsset.updated_at,
+  }
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: 'ok', data: { items: [], pagination: { total: 0, page: 1, page_size: 24, pages: 0 } } })
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: 'ok', data: [imageModel(12, 'Seedream')] })
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: 'ok', data: baseAsset })
+  vi.mocked(api.assetVariants).mockResolvedValue({ code: 0, message: 'ok', data: [variant] })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: 'ok', data: { prompt: '', prompt_language: 'zh' } })
+  vi.mocked(api.updateAssetVariant).mockImplementation(async (_aid, _vid, payload) => ({
+    code: 0,
+    message: 'ok',
+    data: { ...variant, ...payload, chapter_numbers: payload.chapter_numbers ?? variant.chapter_numbers } as AssetVariant,
+  }))
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: {
+      open: true,
+      kind: 'character',
+      novelId: 9,
+      asset: baseAsset,
+      presentation: 'panel',
+      episodeNumbers: Array.from({ length: 12 }, (_, i) => i + 1),
+    },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get('button[aria-label="切换到苏灿·锦缎常服"]').trigger('click')
+    await flushPromises()
+    expect(api.updateAssetVariant).not.toHaveBeenCalled()
+
+    const saveVariantButton = wrapper.findAll('.asset-dialog__footer button').find(btn => btn.text().includes('保存此版本'))
+    expect(saveVariantButton).toBeDefined()
+
+    wrapper.getComponent(EpisodeSelectionPicker).vm.$emit('update:modelValue', [1, 2, 3])
+    await flushPromises()
+    await saveVariantButton!.trigger('click')
+    await wrapper.get('.asset-dialog').trigger('submit')
+    await flushPromises()
+
+    expect(api.updateAssetVariant).toHaveBeenCalledWith(940, 41, expect.objectContaining({
+      name: '苏灿·锦缎常服',
+      chapter_numbers: [1, 2, 3],
+    }), '锦缎常服提示词')
+    expect(api.generateAsset).not.toHaveBeenCalled()
+
+    vi.mocked(api.updateAssetVariant).mockClear()
+    wrapper.getComponent(EpisodeSelectionPicker).vm.$emit('update:modelValue', [5, 6])
+    await flushPromises()
+    await wrapper.get('button[aria-label="切换到主形象"]').trigger('click')
+    await flushPromises()
+
+    expect(api.updateAssetVariant).toHaveBeenCalledWith(940, 41, expect.objectContaining({
+      chapter_numbers: [5, 6],
+    }), expect.stringContaining('锦缎常服提示词'))
+    expect(api.generateAsset).not.toHaveBeenCalled()
+
+    await wrapper.get('button[aria-label="切换到苏灿·锦缎常服"]').trigger('click')
+    await flushPromises()
+    vi.mocked(api.updateAssetVariant).mockClear()
+    await wrapper.get('.asset-variant-editor .is-description input').setValue('')
+    await wrapper.get('.asset-dialog').trigger('submit')
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledWith(940, 41, expect.objectContaining({
+      description: '',
+    }), expect.stringContaining('锦缎常服提示词'))
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('real EpisodeSelectionPicker flow auto-saves after debounce, queues concurrent edits, and flushes on close or asset switch', async () => {
+  vi.clearAllMocks()
+  const assetA: Asset = { ...editedAsset, id: 950, canonical_name: '苏灿', main_image: '/media/assets/sucan.png' }
+  const assetB: Asset = { ...editedAsset, id: 951, canonical_name: '赵无极', main_image: '/media/assets/zhao.png' }
+  const variantA: AssetVariant = {
+    id: 51,
+    asset_id: 950,
+    name: '苏灿·锦缎常服',
+    description: '原描述',
+    base_traits: '锦缎常服提示词',
+    chapter_numbers: [4, 5],
+    images: ['/media/assets/sucan-variant.png'],
+    created_at: editedAsset.created_at,
+    updated_at: editedAsset.updated_at,
+  }
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: 'ok', data: { items: [], pagination: { total: 0, page: 1, page_size: 24, pages: 0 } } })
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: 'ok', data: [imageModel(12, 'Seedream')] })
+  vi.mocked(api.asset).mockImplementation(async id => ({ code: 0, message: 'ok', data: id === 951 ? assetB : assetA }))
+  vi.mocked(api.assetVariants).mockImplementation(async id => ({ code: 0, message: 'ok', data: id === 950 ? [variantA] : [] }))
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: 'ok', data: { prompt: '', prompt_language: 'zh' } })
+
+  let resolveFirstSave!: (value: { code: number; message: string; data: AssetVariant }) => void
+  vi.mocked(api.updateAssetVariant)
+    .mockImplementationOnce((_aid, _vid, payload) => new Promise(resolve => {
+      resolveFirstSave = resolve
+      void payload
+    }))
+    .mockImplementation(async (_aid, _vid, payload) => ({
+      code: 0,
+      message: 'ok',
+      data: { ...variantA, ...payload, chapter_numbers: payload.chapter_numbers ?? variantA.chapter_numbers } as AssetVariant,
+    }))
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: {
+      open: true,
+      kind: 'character',
+      novelId: 9,
+      asset: assetA,
+      presentation: 'panel',
+      chapterNumber: 4,
+      episodeNumbers: [1, 2, 3, 4, 5, 6, 7, 8],
+    },
+    global: { components: { AppButton } },
+  })
+  try {
+    await flushPromises()
+    await wrapper.get('button[aria-label="切换到苏灿·锦缎常服"]').trigger('click')
+    await flushPromises()
+
+    // 1) Interact with real EpisodeSelectionPicker DOM (teleported to document.body): open popover, toggle episode 6, click 完成
+    await wrapper.get('.episode-picker__trigger').trigger('click')
+    const ep6 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.episode-picker__grid button')).find(btn => btn.textContent?.trim() === '6')!
+    ep6.click()
+    const done1 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.episode-picker__panel footer button')).find(btn => btn.textContent?.trim() === '完成')!
+    done1.click()
+    await flushPromises()
+    expect(api.updateAssetVariant).not.toHaveBeenCalled()
+
+    // Wait past 600ms debounce -> 1st auto-save starts (still in-flight)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledTimes(1)
+    expect(api.updateAssetVariant).toHaveBeenNthCalledWith(1, 950, 51, expect.objectContaining({
+      chapter_numbers: [4, 5, 6],
+    }), '锦缎常服提示词')
+
+    // 2) While 1st auto-save is STILL in-flight, user clears episodes and switches to Asset B -> queued save must NOT be dropped
+    await wrapper.get('.episode-picker__trigger').trigger('click')
+    const clearBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.episode-picker__toolbar button')).find(btn => btn.textContent?.trim() === '清空')!
+    clearBtn.click()
+    const done2 = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.episode-picker__panel footer button')).find(btn => btn.textContent?.trim() === '完成')!
+    done2.click()
+    await flushPromises()
+    await wrapper.setProps({ asset: assetB })
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledTimes(1)
+
+    // Resolve 1st auto-save -> queued 2nd save immediately fires for Asset A's variant 51 with chapter_numbers: []
+    resolveFirstSave({
+      code: 0,
+      message: 'ok',
+      data: { ...variantA, base_traits: '更新后的提示词', chapter_numbers: [4, 5, 6] },
+    })
+    await flushPromises()
+    expect(api.updateAssetVariant).toHaveBeenCalledTimes(2)
+    expect(api.updateAssetVariant).toHaveBeenNthCalledWith(2, 950, 51, expect.objectContaining({
+      chapter_numbers: [],
+    }), '更新后的提示词')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('does not auto-create a new variant or save empty variant names, and recovers cleanly after a save error', async () => {
+  vi.useFakeTimers()
+  vi.clearAllMocks()
+  const baseAsset: Asset = { ...editedAsset, id: 960, canonical_name: '苏灿', main_image: '/media/assets/sucan.png' }
+  const createdVariant: AssetVariant = {
+    id: 61,
+    asset_id: 960,
+    name: '夜行衣',
+    description: '',
+    base_traits: '夜行衣提示词',
+    chapter_numbers: [7, 8],
+    images: [],
+    created_at: editedAsset.created_at,
+    updated_at: editedAsset.updated_at,
+  }
+  vi.mocked(api.digitalHumans).mockResolvedValue(digitalHumanPage)
+  vi.mocked(api.assetLibrary).mockResolvedValue({ code: 0, message: 'ok', data: { items: [], pagination: { total: 0, page: 1, page_size: 24, pages: 0 } } })
+  vi.mocked(api.imageGenerationModels).mockResolvedValue({ code: 0, message: 'ok', data: [imageModel(12, 'Seedream')] })
+  vi.mocked(api.asset).mockResolvedValue({ code: 0, message: 'ok', data: baseAsset })
+  vi.mocked(api.assetVariants).mockResolvedValue({ code: 0, message: 'ok', data: [] })
+  vi.mocked(api.referencePromptPreview).mockResolvedValue({ code: 0, message: 'ok', data: { prompt: '', prompt_language: 'zh' } })
+  vi.mocked(api.createAssetVariant).mockResolvedValue({ code: 0, message: 'ok', data: createdVariant })
+  vi.mocked(api.updateAssetVariant)
+    .mockRejectedValueOnce(new Error('临时网络波动'))
+    .mockResolvedValueOnce({ code: 0, message: 'ok', data: { ...createdVariant, chapter_numbers: [7, 8, 9] } })
+
+  const wrapper = mount(AssetCreateDialog, {
+    props: {
+      open: true,
+      kind: 'character',
+      novelId: 9,
+      asset: baseAsset,
+      presentation: 'panel',
+      episodeNumbers: [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    },
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    await wrapper.get('.asset-variant-item.is-add').trigger('click')
+    await wrapper.get('.asset-variant-editor label:first-of-type input').setValue('夜行衣')
+    wrapper.getComponent(EpisodeSelectionPicker).vm.$emit('update:modelValue', [7, 8])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.createAssetVariant).not.toHaveBeenCalled()
+
+    // Explicit save via footer button creates the new variant without generating an image
+    await wrapper.get('.asset-dialog').trigger('submit')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.createAssetVariant).toHaveBeenCalledTimes(1)
+    expect(api.generateAsset).not.toHaveBeenCalled()
+
+    // Empty name disables save and prevents auto-save
+    await wrapper.get('.asset-variant-editor label:first-of-type input').setValue('   ')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(api.updateAssetVariant).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.asset-dialog__footer button').find(btn => btn.text().includes('保存此版本'))!.attributes('disabled')).toBeDefined()
+
+    // Restore name, edit episodes -> 1st auto-save fails -> manual retry via submit succeeds
+    await wrapper.get('.asset-variant-editor label:first-of-type input').setValue('夜行衣')
+    wrapper.getComponent(EpisodeSelectionPicker).vm.$emit('update:modelValue', [7, 8, 9])
+    await vi.advanceTimersByTimeAsync(600)
+    expect(api.updateAssetVariant).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('.asset-dialog').trigger('submit')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.updateAssetVariant).toHaveBeenCalledTimes(2)
+    expect(api.updateAssetVariant).toHaveBeenLastCalledWith(960, 61, expect.objectContaining({
+      chapter_numbers: [7, 8, 9],
+    }), '夜行衣提示词')
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
