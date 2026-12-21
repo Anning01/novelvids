@@ -729,3 +729,23 @@ async def test_api_batch_set_config_discount_preserves_base_pricing_and_override
     patch_resp = await client.patch(f"/api/config/{empty_pricing.id}", json={"concurrency": 4})
     assert patch_resp.status_code == 200
     assert patch_resp.json()["code"] == 0
+
+    # Editing only discount via PATCH keeps local_pricing_override=False; editing base tariff flips it to True
+    await AiModelConfig.filter(id=synced.id).update(
+        platform_pricing={"type": "text", "input_price_per_1m": 0.36, "output_price_per_1m": 1.08}
+    )
+    discount_only = await client.patch(
+        f"/api/config/{synced.id}",
+        json={"pricing": {"type": "text", "input_price_per_1m": 0.36, "output_price_per_1m": 1.08, "discount": 1.2}},
+    )
+    assert discount_only.json()["code"] == 0
+    await synced.refresh_from_db()
+    assert synced.local_pricing_override is False
+
+    base_changed = await client.patch(
+        f"/api/config/{synced.id}",
+        json={"pricing": {"type": "text", "input_price_per_1m": 0.50, "output_price_per_1m": 1.08, "discount": 1.2}},
+    )
+    assert base_changed.json()["code"] == 0
+    await synced.refresh_from_db()
+    assert synced.local_pricing_override is True

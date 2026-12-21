@@ -118,9 +118,18 @@ async def begin_platform_call(config, *, billing_type, task_id=None, video_id=No
             cost_source="platform_key", status=2, settlement_status="pending",
             usage=initial_usage,
             team_id=owner.get("team_id"), user_id=owner.get("user_id"))
+        from services.billing.pricing import _discount
+
+        is_synced_passthrough = (
+            getattr(config, "scope", None) == "studio_platform"
+            and not bool(getattr(config, "local_pricing_override", False))
+            and getattr(config, "platform_pricing", None) is not None
+        )
+        frozen_multiplier = _discount(config.pricing) if is_synced_passthrough else Decimal("1")
         return await StudioCall.create(using_db=db, request_key=request_key or uuid4(), usage_record_id=record.id,
             message_id=message_id, model_config_id=config.id, base_url=config.base_url.rstrip("/"),
-            billing_mode="team", multiplier=1, local_pricing=config.pricing or {},
+            billing_mode="platform_sync" if is_synced_passthrough else "team",
+            multiplier=frozen_multiplier, local_pricing=config.pricing or {},
             next_check_at=datetime.now(timezone.utc) + timedelta(seconds=30))
 
 
@@ -212,7 +221,7 @@ async def waive_failed_usage_record(
     duration_seconds: float | None = None,
     usage: dict | None = None,
 ) -> None:
-    """将失败或取消的计费记录置为 0 元；若因轮询竞态已先扣款，则在同一事务内幂等冲正退回。"""
+    """将失败或取消的计费记录置为 0 元；若上游平台回执已实际扣费（platform_cost > 0），保留已入账扣费以防止成本倒挂。"""
     from services.balance import refund_usage_charge
 
     async with in_transaction() as db:
@@ -220,19 +229,27 @@ async def waive_failed_usage_record(
         if ledger is None:
             return
         ledger.status = status
-        ledger.cost = Decimal("0")
-        update_fields = ["status", "cost", "updated_at"]
-        if ledger.local_charge is not None:
-            ledger.local_charge = Decimal("0")
-            update_fields.append("local_charge")
+        update_fields = ["status", "updated_at"]
         if duration_seconds is not None:
             ledger.duration_seconds = duration_seconds
             update_fields.append("duration_seconds")
         if usage is not None and ledger.settlement_status in {"pending", "review"}:
             ledger.usage = usage
             update_fields.append("usage")
+        platform_billed = (
+            ledger.settlement_status == "settled"
+            and ledger.platform_cost is not None
+            and ledger.platform_cost > 0
+        )
+        if not platform_billed:
+            ledger.cost = Decimal("0")
+            update_fields.append("cost")
+            if ledger.local_charge is not None:
+                ledger.local_charge = Decimal("0")
+                update_fields.append("local_charge")
         await ledger.save(using_db=db, update_fields=update_fields)
-        await refund_usage_charge(ledger.id, user_id=ledger.user_id, db=db)
+        if not platform_billed:
+            await refund_usage_charge(ledger.id, user_id=ledger.user_id, db=db)
 
 
 async def finish_model_call(call, *, completed, usage, duration):
@@ -274,17 +291,26 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         amount = Decimal(0) if status == "not_charged" else receipt.settlement.amount
         if amount is None or receipt.settlement.currency != "CNY":
             raise ValueError("Platform receipt has no supported settled amount")
-        is_failed = ledger.status in {4, 5} or getattr(receipt, "status", None) in {
+        receipt_failed = getattr(receipt, "status", None) in {
             "failed",
             "cancelled",
             "rejected",
             "waived",
         }
+        # 只要上游平台实际已扣费（status == "settled" 且 amount > 0 且平台回执未标记失败），
+        # 即便本地后续解析/业务任务标为 status 4/5，也必须按平台账单入账扣费，严禁成本倒挂。
+        upstream_charged = status == "settled" and amount > 0 and not receipt_failed
+        is_failed = receipt_failed or (ledger.status in {4, 5} and not upstream_charged)
         pricing = row.local_pricing
         local_cost = Decimal(0)
         if status == "settled" and not is_failed:
             usage = receipt.usage or {}
-            if pricing is None:
+            if row.billing_mode == "platform_sync":
+                effective_multiplier = row.multiplier if row.multiplier and row.multiplier > 0 else Decimal("1")
+                local_cost = (amount * effective_multiplier).quantize(
+                    Decimal("0.000001"), rounding=ROUND_HALF_UP
+                )
+            elif pricing is None:
                 # In-flight calls keep the charging rule captured before the switch.
                 if row.billing_mode == "team":
                     local_cost = (amount * row.multiplier).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
@@ -333,7 +359,7 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
             "cost", "platform_cost", "local_charge", "pricing_snapshot",
             "currency", "settlement_status", "usage", "updated_at",
         ]
-        if is_failed or status == "not_charged":
+        if receipt_failed or status == "not_charged":
             if ledger.status not in {4, 5}:
                 ledger.status = 4
                 update_fields.append("status")
