@@ -453,16 +453,35 @@ async def patch_config(config_id: int, config: AiModelConfigPatch, ctx: AuthCont
         and config.model_fields_set <= {"pricing", "thinking", "reasoning_effort", "processing_options", "local_pricing_override", "schema_in_prompt"}
     )
     if is_synced_override:
-        await require_studio_owner(ctx)
+        if settings.AUTH_ENABLED:
+            await require_studio_owner(ctx)
+        elif settings.DEPLOYMENT_ROLE != "studio":
+            raise HTTPException(404)
         if "pricing" in config.model_fields_set and instance.platform_pricing is None and instance.pricing:
             instance.platform_pricing = dict(instance.pricing)
             await instance.save(update_fields=["platform_pricing", "updated_at"])
     else:
         _check_config_ownership(instance, ctx)
+    previous_base = (
+        {k: v for k, v in (instance.pricing or {}).items() if k not in {"discount", "discount_description"}}
+        if isinstance(instance.pricing, dict)
+        else None
+    )
     instance = await ai_model_config_controller.patch(config_id, config)
     if is_synced_override and "pricing" in config.model_fields_set and "local_pricing_override" not in config.model_fields_set:
-        instance.local_pricing_override = True
-        await instance.save(update_fields=["local_pricing_override", "updated_at"])
+        current_base = (
+            {k: v for k, v in (instance.pricing or {}).items() if k not in {"discount", "discount_description"}}
+            if isinstance(instance.pricing, dict)
+            else None
+        )
+        platform_base = (
+            {k: v for k, v in (instance.platform_pricing or {}).items() if k not in {"discount", "discount_description"}}
+            if isinstance(instance.platform_pricing, dict)
+            else previous_base
+        )
+        if current_base != platform_base:
+            instance.local_pricing_override = True
+            await instance.save(update_fields=["local_pricing_override", "updated_at"])
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
 
 

@@ -481,100 +481,123 @@ async def test_reconcile_handles_shanghai_offset_deleted_config_fallback_and_exp
 
 
 @pytest.mark.asyncio
-async def test_failed_platform_calls_never_charge_team_balance_even_on_polling_race(monkeypatch):
+async def test_platform_settled_charge_prevents_inversion_and_waived_receipts_never_charge(monkeypatch):
     from schemas.billing import StatementFilters
     from services.billing.platform import begin_platform_call, finish_model_call
     from services.billing.record_view import BillingRecordView
     from services.billing.statements import billing_statements
 
     monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "studio")
-    team = await Team.create(name="失败免扣团队", balance=Decimal("10.00"))
-    user = await User.create(username="failed-no-charge-user")
+    team = await Team.create(name="防倒挂与失败免扣团队", balance=Decimal("10.00"))
+    user = await User.create(username="anti-inversion-user")
     member = await TeamMember.create(team=team, user=user, role="creator")
-    cfg = await AiModelConfig.create(
-        name="平台文本",
+    synced_cfg = await AiModelConfig.create(
+        name="平台同步文本",
         task_type=7,
+        scope="studio_platform",
         model="claude-sonnet-5-5",
         api_protocol="novelvids",
         api_key="nv_key",
         base_url="https://platform.example/v1",
-        pricing={"type": "text", "input_price_per_1m": 2, "output_price_per_1m": 4},
+        platform_pricing={"type": "text", "input_price_per_1m": 2, "output_price_per_1m": 4},
+        pricing={"type": "text", "input_price_per_1m": 2, "output_price_per_1m": 4, "discount": 1.2},
+        local_pricing_override=False,
     )
 
-    # Case A: Local call fails first (status=4), then upstream settled receipt arrives -> zero charge
-    task_a = await AiTask.create(task_type=7, status=4, request_params={"novel_id": 0, "team_id": team.id, "user_id": user.id})
-    call_a = await begin_platform_call(cfg, billing_type="text", task_id=task_a.id)
-    req_a = uuid4()
-    call_a.platform_request_id = req_a
-    await call_a.save(update_fields=["platform_request_id"])
+    # Case A: Platform genuinely did NOT charge (not_charged / failed) -> zero team charge
+    task_free = await AiTask.create(task_type=7, status=4, request_params={"novel_id": 0, "team_id": team.id, "user_id": user.id})
+    call_free = await begin_platform_call(synced_cfg, billing_type="text", task_id=task_free.id)
+    req_free = uuid4()
+    call_free.platform_request_id = req_free
+    await call_free.save(update_fields=["platform_request_id"])
+    await finish_model_call({"studio_call_id": call_free.id}, completed=False, usage={}, duration=5.0)
+    await settle_platform_call(
+        call_free.id,
+        PlatformReceiptOut(
+            id=req_free,
+            model="claude-sonnet-5-5",
+            status="failed",
+            usage={},
+            settlement={"status": "not_charged", "amount": "0", "currency": "CNY"},
+            pricing={},
+        ),
+    )
+    ledger_free = await ModelUsageRecord.get(id=call_free.usage_record_id)
+    await team.refresh_from_db()
+    assert ledger_free.status == 4 and ledger_free.cost == Decimal("0") and ledger_free.local_charge == Decimal("0")
+    assert team.balance == Decimal("10.00")
+
+    # Case B: Platform completed & charged 1.00 CNY (1.2x multiplier -> 1.20 CNY), even if local post-processing failed -> MUST charge 1.20 CNY (no inversion) and waive_failed_usage_record must NOT refund it
+    task_charged = await AiTask.create(task_type=7, status=4, request_params={"novel_id": 0, "team_id": team.id, "user_id": user.id})
+    call_charged = await begin_platform_call(synced_cfg, billing_type="text", task_id=task_charged.id)
+    assert call_charged.billing_mode == "platform_sync" and call_charged.multiplier == Decimal("1.2")
+    req_charged = uuid4()
+    call_charged.platform_request_id = req_charged
+    await call_charged.save(update_fields=["platform_request_id"])
     await finish_model_call(
-        {"studio_call_id": call_a.id},
+        {"studio_call_id": call_charged.id},
         completed=False,
-        usage={"input_tokens": 4663, "output_tokens": 1938},
-        duration=15.0,
+        usage={"input_tokens": 1000, "output_tokens": 500},
+        duration=12.0,
     )
-    receipt_a = PlatformReceiptOut(
-        id=req_a,
-        model="claude-sonnet-5-5",
-        status="completed",
-        usage={"input_tokens": 4663, "output_tokens": 1938},
-        settlement={"status": "settled", "amount": "0.008612", "currency": "CNY"},
-        pricing={},
+    await settle_platform_call(
+        call_charged.id,
+        PlatformReceiptOut(
+            id=req_charged,
+            model="claude-sonnet-5-5",
+            status="completed",
+            usage={"input_tokens": 1000, "output_tokens": 500},
+            settlement={"status": "settled", "amount": "1.000000", "currency": "CNY"},
+            pricing={},
+        ),
     )
-    await settle_platform_call(call_a.id, receipt_a)
-    ledger_a = await ModelUsageRecord.get(id=call_a.usage_record_id)
+    # Subsequent local failure retry / task failure handler must NOT refund an already platform-charged call
+    await finish_model_call(
+        {"studio_call_id": call_charged.id},
+        completed=False,
+        usage={"input_tokens": 1000, "output_tokens": 500},
+        duration=12.0,
+    )
+    ledger_charged = await ModelUsageRecord.get(id=call_charged.usage_record_id)
     await team.refresh_from_db()
     await member.refresh_from_db()
-    assert ledger_a.status == 4
-    assert ledger_a.cost == Decimal("0") and ledger_a.local_charge == Decimal("0")
-    assert ledger_a.platform_cost == Decimal("0.008612")
-    assert team.balance == Decimal("10.00") and member.total_cost == Decimal("0")
-    assert not await BalanceTransaction.filter(usage_record_id=ledger_a.id).exists()
+    assert ledger_charged.platform_cost == Decimal("1.000000")
+    assert ledger_charged.cost == Decimal("1.200000") and ledger_charged.local_charge == Decimal("1.200000")
+    assert team.balance == Decimal("8.800000") and member.total_cost == Decimal("1.200000")
+    assert await BalanceTransaction.filter(usage_record_id=ledger_charged.id).count() == 1
 
-    # Case B: Polling race settles while status=2, then local finish_model_call(completed=False) fails -> atomic refund
-    task_b = await AiTask.create(task_type=7, status=2, request_params={"novel_id": 0, "team_id": team.id, "user_id": user.id})
-    call_b = await begin_platform_call(cfg, billing_type="text", task_id=task_b.id)
-    req_b = uuid4()
-    call_b.platform_request_id = req_b
-    await call_b.save(update_fields=["platform_request_id"])
-    receipt_b = PlatformReceiptOut(
-        id=req_b,
-        model="claude-sonnet-5-5",
-        status="completed",
-        usage={"input_tokens": 100_000, "output_tokens": 50_000},
-        settlement={"status": "settled", "amount": "0.400000", "currency": "CNY"},
-        pricing={},
+    # Case C: 1.0x multiplier aligns 1:1 with platform receipt amount regardless of stale local tariff numbers
+    await AiModelConfig.filter(id=synced_cfg.id).update(
+        pricing={"type": "text", "input_price_per_1m": 0.01, "output_price_per_1m": 0.01, "discount": 1.0}
     )
-    await settle_platform_call(call_b.id, receipt_b)
+    cfg_1x = await AiModelConfig.get(id=synced_cfg.id)
+    task_1x = await AiTask.create(task_type=7, status=2, request_params={"novel_id": 0, "team_id": team.id, "user_id": user.id})
+    call_1x = await begin_platform_call(cfg_1x, billing_type="text", task_id=task_1x.id)
+    req_1x = uuid4()
+    call_1x.platform_request_id = req_1x
+    await call_1x.save(update_fields=["platform_request_id"])
+    await settle_platform_call(
+        call_1x.id,
+        PlatformReceiptOut(
+            id=req_1x,
+            model="claude-sonnet-5-5",
+            status="completed",
+            usage={"input_tokens": 50000, "output_tokens": 10000},
+            settlement={"status": "settled", "amount": "0.345678", "currency": "CNY"},
+            pricing={},
+        ),
+    )
+    ledger_1x = await ModelUsageRecord.get(id=call_1x.usage_record_id)
     await team.refresh_from_db()
-    assert team.balance == Decimal("9.600000")
+    assert ledger_1x.platform_cost == Decimal("0.345678")
+    assert ledger_1x.cost == Decimal("0.345678") and ledger_1x.local_charge == Decimal("0.345678")
+    assert team.balance == Decimal("8.454322")
 
-    # Local request subsequently fails -> atomically refunds and zeroes user-facing cost
-    await finish_model_call(
-        {"studio_call_id": call_b.id},
-        completed=False,
-        usage={"input_tokens": 100_000, "output_tokens": 50_000},
-        duration=20.0,
-    )
-    await finish_model_call(
-        {"studio_call_id": call_b.id},
-        completed=False,
-        usage={"input_tokens": 100_000, "output_tokens": 50_000},
-        duration=20.0,
-    )
-    ledger_b = await ModelUsageRecord.get(id=call_b.usage_record_id)
-    await team.refresh_from_db()
-    await member.refresh_from_db()
-    assert ledger_b.status == 4
-    assert ledger_b.cost == Decimal("0") and ledger_b.local_charge == Decimal("0")
-    assert team.balance == Decimal("10.000000") and member.total_cost == Decimal("0")
-
-    # Statements & record view exclude refunded consume rows
     statement = await billing_statements.list(StatementFilters(team_id=team.id), 1, 20)
-    assert statement["summary"]["total_transactions"] == 0
-    assert Decimal(statement["summary"]["total_cost"]) == Decimal("0")
+    assert statement["summary"]["total_transactions"] == 2
+    assert Decimal(statement["summary"]["total_cost"]) == Decimal("1.545678")
     from types import SimpleNamespace
-    viewed = await BillingRecordView(ModelUsageRecord.filter(id=ledger_b.id)).list(
+    viewed = await BillingRecordView(ModelUsageRecord.filter(id=ledger_free.id)).list(
         SimpleNamespace(page=1, page_size=10)
     )
     assert viewed["items"][0].cost == 0 and viewed["items"][0].balance_after is None
