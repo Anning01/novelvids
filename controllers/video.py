@@ -235,10 +235,19 @@ def _compose_video_prompt(
     language: str = "zh",
     image_indices: dict[str, int] | None = None,
     image_format: str = "[图{}]",
+    audio_indices: dict[str, int] | None = None,
+    audio_format: str = "@音频{}",
 ) -> str:
     """组合视频生成提示词：分镜提示词 + 参考素材提及 + 风格定调。"""
     from prompts.video import normalize_last_frame_continuity_prompt
-    prompt = render_reference_mentions(normalize_last_frame_continuity_prompt(scene_prompt, language), referenced_media, image_indices=image_indices, image_format=image_format)
+    prompt = render_reference_mentions(
+        normalize_last_frame_continuity_prompt(scene_prompt, language),
+        referenced_media,
+        image_indices=image_indices,
+        image_format=image_format,
+        audio_indices=audio_indices,
+        audio_format=audio_format,
+    )
     style_suffix = video_project_style_suffix(style_key, custom_style_prompt, language)
     if style_suffix:
         prompt = f"{prompt}\n\n{style_suffix}".strip()
@@ -519,6 +528,9 @@ class VideoController(CRUDBase[Video, dict, dict]):
         reference_videos: list[str] = []
         reference_video_names: list[str] = []
         reference_video_duration = 0.0
+        reference_audios: list[str] = []
+        audio_mentions: dict[str, str] = {}
+        reference_audio_durations: dict[str, float] = {}
         seen_references: set[tuple[str, str]] = set()
         referenced_media = select_referenced_media(asset_prompt, references)
         novel = await Novel.get_or_none(id=novel_id)
@@ -566,11 +578,47 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 except FileNotFoundError as error:
                     raise HTTPException(400, detail=localized_message('参考图片不存在：{p1}', p1=f'{error}')) from error
                 continue
+            if reference.type == "audio":
+                from services.video.voice_references import resolve_reference_audio_url
+                if capabilities.max_reference_audios <= 0:
+                    raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+                if not use_reference_audio:
+                    raise HTTPException(400, detail=localized_message('使用参考音频时需开启生成音频'))
+                duration_value = (verified or {}).get("duration") or reference.duration
+                if not duration_value:
+                    raise HTTPException(400, detail=localized_message('无法校验参考音频时长，请重新上传该音频'))
+                audio_duration = float(duration_value)
+                if not capabilities.reference_audio_duration_min <= audio_duration <= capabilities.reference_audio_duration_max:
+                    raise HTTPException(
+                        400,
+                        detail=localized_message(
+                            '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
+                            p1=f'{capabilities.reference_audio_duration_min}',
+                            p3=f'{capabilities.reference_audio_duration_max}',
+                        ),
+                    )
+                raw_audio_name = str(reference.mention_name or reference.name or f"参考音频 {reference_index}")
+                resolved_audio = await resolve_reference_audio_url(
+                    reference.url,
+                    capabilities,
+                    team_id=team_id,
+                    cat_media=cat_media or capabilities.api_protocol.value == "novelvids",
+                    label=raw_audio_name,
+                )
+                reference_audios.append(resolved_audio)
+                audio_mentions[reference.mention_url or reference.url] = resolved_audio
+                reference_audio_durations.setdefault(resolved_audio, audio_duration)
+                continue
             duration_value = (verified or {}).get("duration") or reference.duration
             if not duration_value:
                 raise HTTPException(400, detail=localized_message('无法校验参考视频时长，请重新上传该视频'))
             reference_video_duration += float(duration_value)
-            raw_video_name = str(reference.mention_name or reference.name or f"参考视频 {reference_index}")
+            raw_video_name = str(
+                (reference.name or reference.mention_name)
+                if reference.library_resource_id is not None
+                else (reference.mention_name or reference.name)
+                or f"参考视频 {reference_index}"
+            ) or f"参考视频 {reference_index}"
             reference_video_names.append(raw_video_name.replace("【", "(").replace("】", ")"))
             if reference.url.startswith("/media/"):
                 if cat_media or capabilities.supports_temporary_file_upload:
@@ -611,6 +659,41 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 ),
             )
         image_indices = {mention: ordered_images.index(url) + 1 for mention, url in image_mentions.items()}
+        # Audio URLs are deduplicated by the shared content builder. Use the same
+        # order here, including voice bindings and uploaded reference audios.
+        audio_urls = list(dict.fromkeys([*(item.url for item in voice_references), *reference_audios]))
+        if len(audio_urls) > capabilities.max_reference_audios:
+            raise HTTPException(
+                400,
+                detail=localized_message('当前模型最多接收 {p1} 段参考音频', p1=f'{capabilities.max_reference_audios}'),
+            )
+        audio_durations_by_url: dict[str, float] = {}
+        for item in voice_references:
+            if item.duration is not None:
+                audio_durations_by_url.setdefault(item.url, float(item.duration))
+        for url, audio_duration in reference_audio_durations.items():
+            audio_durations_by_url.setdefault(url, audio_duration)
+        total_audio_duration = sum(audio_durations_by_url.get(url, 0.0) for url in audio_urls)
+        if total_audio_duration > capabilities.reference_audio_total_duration_max + 0.001:
+            raise HTTPException(
+                400,
+                detail=localized_message(
+                    '当前镜头参考音频总时长为 {p1} 秒，当前模型最多允许 {p3} 秒',
+                    p1=f'{total_audio_duration:g}',
+                    p3=f'{capabilities.reference_audio_total_duration_max}',
+                ),
+            )
+        audio_indices = {mention: audio_urls.index(url) + 1 for mention, url in audio_mentions.items()}
+        if image_format.startswith("<Picture") or (
+            not prompt_model
+            and config.video_model_type in ("minimax_h3", "minimax_h3_autodl")
+            and config.api_protocol != "novelvids"
+        ):
+            audio_format = "<Audio {}>"
+        elif image_format == "图{}":
+            audio_format = "音频{}"
+        else:
+            audio_format = "@音频{}"
         effective_custom_style = novel.custom_style_prompt if novel else None
         effective_style_key = novel.style_key if novel else None
         if novel and not effective_custom_style:
@@ -623,11 +706,27 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     with_label=True,
                 )
                 effective_style_key = None
-        provider_prompt = _compose_video_prompt(prompt, referenced_media, effective_style_key,
-            effective_custom_style, language=prompt_language, image_indices=image_indices, image_format=image_format)
+        provider_prompt = _compose_video_prompt(
+            prompt,
+            referenced_media,
+            effective_style_key,
+            effective_custom_style,
+            language=prompt_language,
+            image_indices=image_indices,
+            image_format=image_format,
+            audio_indices=audio_indices,
+            audio_format=audio_format,
+        )
         if current_execution.get() or prompt_model:
             from prompts.video import normalize_last_frame_continuity_prompt
-            provider_prompt = render_reference_mentions(normalize_last_frame_continuity_prompt(prompt, prompt_language), referenced_media, image_indices=image_indices, image_format=image_format)
+            provider_prompt = render_reference_mentions(
+                normalize_last_frame_continuity_prompt(prompt, prompt_language),
+                referenced_media,
+                image_indices=image_indices,
+                image_format=image_format,
+                audio_indices=audio_indices,
+                audio_format=audio_format,
+            )
         if req.generation_mode == "keyframes":
             input_image_count = int(bool(first_frame)) + int(bool(last_frame))
         else:
@@ -636,9 +735,6 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 for subject in subjects
                 for image in subject.get("images", [])
             }.union(reference_images))
-        # Audio URLs are deduplicated by the shared content builder. Use the same
-        # order here, including two asset records that resolve to the same URL.
-        audio_urls = list(dict.fromkeys(item.url for item in voice_references))
         voice_bindings = [
             {"index": audio_urls.index(item.url) + 1, "kind": item.kind, "subjects": list(item.subjects)}
             for item in voice_references

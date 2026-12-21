@@ -93,11 +93,31 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
                 raise ValueError(localized_message('当前档位无法计算预计价格，请联系管理员'))
             references = resolve_clip_references(payload)
             videos = [item for item in references if item.type == 'video']
+            audios = [item for item in references if item.type == 'audio']
             image_count = sum(item.type == 'image' for item in references) + int(payload.mode == 'reference')
             if image_count > caps.max_reference_images:
                 raise ValueError(localized_message('当前模型最多接收 {p1} 张参考图片', p1=caps.max_reference_images))
             if len(videos) > caps.max_reference_videos:
                 raise ValueError(localized_message('当前模型最多接收 {p1} 个参考视频', p1=caps.max_reference_videos))
+            if len(audios) > caps.max_reference_audios:
+                if caps.max_reference_audios <= 0:
+                    raise ValueError(localized_message('当前模型不支持参考音频'))
+                raise ValueError(localized_message('当前模型最多接收 {p1} 段参考音频', p1=caps.max_reference_audios))
+            total_audio_seconds = 0.0
+            for item in audios:
+                if item.duration is not None and math.isfinite(item.duration) and item.duration > 0:
+                    if not caps.reference_audio_duration_min <= item.duration <= caps.reference_audio_duration_max:
+                        raise ValueError(localized_message(
+                            '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
+                            p1=caps.reference_audio_duration_min,
+                            p3=caps.reference_audio_duration_max,
+                        ))
+                    total_audio_seconds += item.duration
+            if total_audio_seconds > caps.reference_audio_total_duration_max + 0.001:
+                raise ValueError(localized_message(
+                    '当前模型参考音频总时长不能超过 {p1} 秒',
+                    p1=caps.reference_audio_total_duration_max,
+                ))
             if pricing.get("billing_unit") != "per_video" and any(item.duration is None or not math.isfinite(item.duration) or item.duration <= 0 for item in videos):
                 raise ValueError(localized_message('参考视频时长尚未确认，暂时无法报价'))
             reference_prices = pricing.get('video_reference_prices')

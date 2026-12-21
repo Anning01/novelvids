@@ -235,7 +235,7 @@ async function fillChapterBlockingMaps() {
         notice.success(count ? tr('已补齐 {p0} 个分镜的空间定位图', { p0: count }) : tr('本集空间定位图已齐全'))
         break
       }
-      await sleep(1500)
+      await sleep(1500, current.signal)
       if (current.signal.aborted) return
     }
   } catch (error) {
@@ -799,7 +799,7 @@ function sceneOutputFormat(scene: Scene, model: VideoGenerationModel | null = se
 function sceneDuration(scene: Scene, model: VideoGenerationModel | null = selectedVideoModelConfig.value) {
   const draftDuration = Math.round(Number(draftFor(scene).duration) || 0)
   if (!model) return Math.max(1, draftDuration)
-  return modelDuration(draftDuration, model.capabilities)
+  return modelDuration(draftDuration, model.capabilities, sceneResolution(scene, model))
 }
 
 function sceneVideoEstimate(scene: Scene) {
@@ -1349,8 +1349,27 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
     aliases: asset.aliases || [],
   })))
   const draft = draftFor(scene)
-  const mediaOptions: ScenePromptMentionOption[] = normalizeSequentialReferenceMedia(withBlockingReference(scene, draft.referenceMedia)).map((reference, index) => {
-    const label = reference.name || tr('{p0} {p1}', { p0: reference.type === 'image' ? '参考图片' : '参考视频', p1: index + 1 })
+  const voiceMappings = sceneVoiceReferenceMappings(scene)
+  const mediaOptions: ScenePromptMentionOption[] = normalizeSequentialReferenceMedia(
+    withBlockingReference(scene, draft.referenceMedia),
+    { audioOffset: voiceMappings.length },
+  ).map((reference, index) => {
+    const label = reference.name || tr('{p0} {p1}', {
+      p0: reference.type === 'image' ? '参考图片' : reference.type === 'audio' ? '参考音频' : '参考视频',
+      p1: index + 1,
+    })
+    if (reference.type === 'audio') {
+      return {
+        id: `reference-audio-${reference.url}`,
+        kind: 'audio' as const,
+        label,
+        syntax: videoReferenceMentionSyntax(reference),
+        aliases: !draft.promptModel && !isSystemReferenceMedia(reference) ? [label] : undefined,
+        group: tr('参考音频'),
+        audioUrl: mediaUrl(reference.url),
+        description: tr('已上传参考音频，点击播放'),
+      }
+    }
     return {
       id: `reference-${reference.type}-${reference.url}`,
       kind: reference.type,
@@ -1362,7 +1381,7 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
       description: reference.type === 'image' ? tr('已上传参考图片') : tr('已上传参考视频'),
     }
   })
-  const audioOptions: ScenePromptMentionOption[] = sceneVoiceReferenceMappings(scene).map((mapping, index) => {
+  const audioOptions: ScenePromptMentionOption[] = voiceMappings.map((mapping, index) => {
     const reference = audioReferencesById.value[mapping.referenceId]
     const subject = mapping.kind === 'narrator' ? tr('旁白') : mapping.subjects.join('、')
     return {
@@ -1408,7 +1427,13 @@ function referenceLimitError(scene: Scene, model = selectedVideoModelConfig.valu
   if (imageCount > model.capabilities.max_reference_images) return tr('参考图片超过 {p0} 张（包含资产图）', { p0: model.capabilities.max_reference_images })
   if (videos.length > model.capabilities.max_reference_videos) return tr('参考视频超过 {p0} 个', { p0: model.capabilities.max_reference_videos })
   if (duration > model.capabilities.reference_video_total_duration_max + 0.001) return tr('参考视频总时长超过 {p0} 秒', { p0: model.capabilities.reference_video_total_duration_max })
-  const audioUsage = referenceAudioUsage(sceneAudioDurations(scene, model), model.capabilities)
+  const audioUsage = referenceAudioUsage(
+    [
+      ...sceneAudioDurations(scene, model),
+      ...referencedMedia.filter(item => item.type === 'audio').map(item => item.duration ?? null),
+    ],
+    model.capabilities,
+  )
   if (audioUsage.error) return audioUsage.error
   return ''
 }
@@ -1436,18 +1461,50 @@ function inspectVideoFile(file: File): Promise<{ duration: number; width: number
   })
 }
 
+function inspectAudioFile(file: File): Promise<{ duration: number }> {
+  return new Promise((resolve, reject) => {
+    const audio = document.createElement('audio')
+    const url = URL.createObjectURL(file)
+    const cleanup = () => URL.revokeObjectURL(url)
+    audio.preload = 'metadata'
+    audio.onloadedmetadata = () => {
+      const result = { duration: audio.duration }
+      cleanup()
+      resolve(result)
+    }
+    audio.onerror = () => {
+      cleanup()
+      reject(new Error(tr('无法读取音频“{p0}”，请确认文件未损坏且格式受支持', { p0: file.name })))
+    }
+    audio.src = url
+  })
+}
+
 async function validateReferenceFiles(scene: Scene, files: File[], model: VideoGenerationModel) {
   const capabilities = model.capabilities
   const existingImages = withBlockingReference(scene, draftFor(scene).referenceMedia).filter(item => item.type === 'image').length
   const existingVideos = draftFor(scene).referenceMedia.filter(item => item.type === 'video')
+  const existingAudioDurations = [
+    ...sceneAudioDurations(scene, model),
+    ...draftFor(scene).referenceMedia.filter(item => item.type === 'audio').map(item => item.duration ?? null),
+  ]
   const imageFiles = files.filter(file => capabilities.reference_image_formats.includes(fileExtension(file)))
   const videoFiles = files.filter(file => capabilities.reference_video_formats.includes(fileExtension(file)))
-  if (imageFiles.length + videoFiles.length !== files.length) throw new Error(tr('仅支持当前模型配置允许的参考图片及 MP4/MOV 视频'))
+  const audioFiles = files.filter(file => ['mp3', 'wav'].includes(fileExtension(file)))
+  if (imageFiles.length + videoFiles.length + audioFiles.length !== files.length) {
+    throw new Error(tr('仅支持当前模型配置允许的参考图片、MP4/MOV 视频及 MP3/WAV 音频'))
+  }
   if (existingImages + imageFiles.length > capabilities.max_reference_images) {
     throw new Error(tr('当前模型最多接收 {p0} 张参考图片，已包含分镜所选资产图', { p0: capabilities.max_reference_images }))
   }
   if (existingVideos.length + videoFiles.length > capabilities.max_reference_videos) {
     throw new Error(tr('当前模型最多接收 {p0} 个参考视频', { p0: capabilities.max_reference_videos }))
+  }
+  if (audioFiles.length && capabilities.max_reference_audios <= 0) {
+    throw new Error(tr('当前模型不支持参考音频，请切换支持参考音频的模型'))
+  }
+  if (existingAudioDurations.length + audioFiles.length > capabilities.max_reference_audios) {
+    throw new Error(tr('参考音频超过 {p0} 个（包含角色和旁白音色）', { p0: capabilities.max_reference_audios }))
   }
   for (const file of imageFiles) {
     if (file.size > capabilities.reference_image_max_size_mb * 1024 * 1024) throw new Error(tr('单张参考图片不能超过 {p0}MB', { p0: capabilities.reference_image_max_size_mb }))
@@ -1474,6 +1531,19 @@ async function validateReferenceFiles(scene: Scene, files: File[], model: VideoG
   if (totalDuration > capabilities.reference_video_total_duration_max + 0.001) {
     throw new Error(tr('当前模型参考视频总时长不能超过 {p0} 秒', { p0: capabilities.reference_video_total_duration_max }))
   }
+  const minAudioDuration = capabilities.reference_audio_duration_min ?? 2
+  let totalAudioDuration = existingAudioDurations.reduce<number>((total, item) => total + (item ?? 0), 0)
+  for (const file of audioFiles) {
+    if (file.size > 15 * 1024 * 1024) throw new Error(tr('单段参考音频不能超过 15MB'))
+    const metadata = await inspectAudioFile(file)
+    if (metadata.duration < minAudioDuration || metadata.duration > capabilities.reference_audio_duration_max) {
+      throw new Error(tr('单条参考音频需为 {p0}–{p1} 秒', { p0: minAudioDuration, p1: capabilities.reference_audio_duration_max }))
+    }
+    totalAudioDuration += metadata.duration
+  }
+  if (audioFiles.length && totalAudioDuration > capabilities.reference_audio_total_duration_max + 0.001) {
+    throw new Error(tr('参考音频总时长超过 {p0} 秒', { p0: capabilities.reference_audio_total_duration_max }))
+  }
 }
 
 async function uploadReferenceMedia(scene: Scene, files: File[]) {
@@ -1487,7 +1557,9 @@ async function uploadReferenceMedia(scene: Scene, files: File[]) {
     const draft = draftFor(scene)
     const existingKeys = new Set(draft.referenceMedia.map(item => `${item.type}:${item.mention_url || item.url}`))
     const additions = uploaded.filter(item => !existingKeys.has(`${item.type}:${item.mention_url || item.url}`))
-    draft.referenceMedia = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
+    draft.referenceMedia = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions], {
+      audioOffset: sceneVoiceReferenceMappings(scene).length,
+    })
     await saveScene(scene, false)
     notice.success(tr('已添加 {p0} 个参考素材', { p0: uploaded.length }))
   } catch (error) {
@@ -1502,11 +1574,21 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
   if (!model) return
   const draft = draftFor(scene)
   const additions = references.filter(item => !draft.referenceMedia.some(current => (item.library_resource_id != null && current.library_resource_id === item.library_resource_id) || current.url === item.url))
-  const combined = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions])
+  const combined = normalizeSequentialReferenceMedia([...draft.referenceMedia, ...additions], {
+    audioOffset: sceneVoiceReferenceMappings(scene).length,
+  })
   const videos = combined.filter(item => item.type === 'video')
   if (withBlockingReference(scene, combined).filter(item => item.type === 'image').length > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
   if (videos.length > model.capabilities.max_reference_videos || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
     notice.error(tr('参考视频数量或总时长超过当前模型限制'))
+    return
+  }
+  const combinedAudios = referenceAudioUsage(
+    [...sceneAudioDurations(scene, model), ...combined.filter(item => item.type === 'audio').map(item => item.duration ?? null)],
+    model.capabilities,
+  )
+  if (combinedAudios.error) {
+    notice.error(combinedAudios.error)
     return
   }
   draft.referenceMedia = combined
@@ -1527,7 +1609,9 @@ async function removeReferenceMedia(scene: Scene, index: number) {
     }
   }
   draft.referenceMedia.splice(index, 1)
-  draft.referenceMedia = normalizeSequentialReferenceMedia(draft.referenceMedia)
+  draft.referenceMedia = normalizeSequentialReferenceMedia(draft.referenceMedia, {
+    audioOffset: sceneVoiceReferenceMappings(scene).length,
+  })
   await saveScene(scene, false)
 }
 
@@ -3255,6 +3339,7 @@ onBeforeUnmount(() => {
                   :asset-image-count="selectedAssetReferenceImageCount(scene)"
                   :assets-use-descriptions="videoInputImageReferences(scene, Infinity).length > videoInputImageReferences(scene).length"
                   :audio-durations="sceneAudioDurations(scene)"
+                  :audio-offset="sceneVoiceReferenceMappings(scene).length"
                   :highlighted-media-index="highlightedMediaIndex(scene)"
                   :disabled="draftFor(scene).videoGenerationMode === 'keyframes'"
                   :uploading="uploadingReferenceSceneIds.has(scene.id)"

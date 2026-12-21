@@ -26,15 +26,21 @@ def reference_dict(resource: VideoResource) -> dict:
 
 
 def reference_kind(resource: VideoResource) -> str:
-    if resource.kind not in {'video', 'image', 'sticker'}:
-        raise HTTPException(422, detail=localized_message('此资源不能作为参考图片或视频'))
-    return 'video' if resource.kind == 'video' else 'image'
+    if resource.kind == 'video':
+        return 'video'
+    if resource.kind in {'image', 'sticker'}:
+        return 'image'
+    if resource.kind in {'bgm', 'sound'}:
+        return 'audio'
+    raise HTTPException(422, detail=localized_message('此资源不能作为参考图片或视频'))
 
 
 def validate_resource_model(resource: VideoResource, capabilities) -> None:
     kind = reference_kind(resource)
     if kind == 'video' and not capabilities.max_reference_videos:
         raise HTTPException(400, detail="当前模型不支持参考视频")
+    if kind == 'audio' and not capabilities.max_reference_audios:
+        raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
     media_kind_for_extension(resource.filename, capabilities)
     if kind == 'image' and not capabilities.max_reference_images:
         raise HTTPException(400, detail=localized_message('当前模型不支持参考图片'))

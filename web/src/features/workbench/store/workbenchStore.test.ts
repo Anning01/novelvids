@@ -6,7 +6,7 @@ import { useWorkbenchStore } from './workbenchStore'
 
 vi.mock('@/api', async importOriginal => ({
   ...await importOriginal<typeof import('@/api')>(),
-  api: { changeSceneArchive: vi.fn(), archiveAsset: vi.fn(), restoreAsset: vi.fn(), createAsset: vi.fn(), createScene: vi.fn(), deleteAsset: vi.fn(), generateVideo: vi.fn(), mergeAssets: vi.fn(), queryVideo: vi.fn(), reuseAsset: vi.fn(), updateAsset: vi.fn(), updateChapter: vi.fn(), updateScene: vi.fn(), scene: vi.fn(), workbenchBootstrap: vi.fn() },
+  api: { activeAssetGenerations: vi.fn(), imageGenerationModels: vi.fn(), videoGenerationModels: vi.fn(), changeSceneArchive: vi.fn(), archiveAsset: vi.fn(), restoreAsset: vi.fn(), createAsset: vi.fn(), createScene: vi.fn(), deleteAsset: vi.fn(), generateVideo: vi.fn(), mergeAssets: vi.fn(), queryVideo: vi.fn(), reuseAsset: vi.fn(), updateAsset: vi.fn(), updateChapter: vi.fn(), updateScene: vi.fn(), scene: vi.fn(), workbenchBootstrap: vi.fn() },
   sleep: vi.fn(),
 }))
 
@@ -570,4 +570,153 @@ it('hides a generated video result through delete and restores it through histor
 
   expect(store.redo()).toBe(true)
   expect(store.nodeByKey('video-91')?.data.ui).toMatchObject({ hidden: true })
+})
+
+it('batch-connects multiple selected assets and media nodes to a shot asset-input in one scene update and one undo step', async () => {
+  store.chapter = { id: store.chapterId, novel_id: 9, number: 1, name: '本章', created_at: '', updated_at: '' }
+  const assetA = { id: 101, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '角色A', main_image: '/a.png', created_at: '', updated_at: '' }
+  const assetB = { id: 102, novel_id: 9, asset_type: AssetTypeEnum.SCENE, canonical_name: '场景B', main_image: '/b.png', created_at: '', updated_at: '' }
+  const scene = { id: 201, chapter_id: store.chapterId, sequence: 1, prompt: '镜1', asset_ids: [], metadata: {}, created_at: '', updated_at: '' }
+  store.assets = [assetA, assetB]
+  store.scenes = [scene]
+  store.rebuildGraph()
+  const note = store.addNote({ x: 10, y: 10 })
+  const img = store.addUploadedMedia('image_media', { filename: 'ref.png', original_filename: '参考图.png', content_type: 'image/png' }, { x: 20, y: 20 })
+  vi.mocked(api.updateScene).mockClear()
+  vi.mocked(api.updateScene).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: { ...scene, asset_ids: [101, 102] },
+  })
+
+  const count = store.connectMediaNodes(
+    ['asset-101', 'asset-102', img.key, note.key, 'shot-201'],
+    'shot-201',
+    { sourceHandle: 'asset-output', targetHandle: 'asset-input' },
+  )
+
+  expect(count).toBe(3)
+  await vi.waitFor(() => expect(api.updateScene).toHaveBeenCalledWith(201, expect.objectContaining({ asset_ids: [101, 102] }), undefined))
+  expect(vi.mocked(api.updateScene).mock.calls.filter(([, patch]) => 'asset_ids' in patch)).toHaveLength(1)
+  expect(store.mediaEdges.filter(edge => edge.target === 'shot-201')).toHaveLength(1)
+  expect(store.mediaEdges.find(edge => edge.target === 'shot-201')?.source).toBe(img.key)
+})
+
+it('batch-connects multiple selected reference assets to another asset input port without duplicates', () => {
+  store.chapter = { id: store.chapterId, novel_id: 9, number: 1, name: '本章', created_at: '', updated_at: '' }
+  const a1 = { id: 111, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '甲', main_image: '/1.png', created_at: '', updated_at: '' }
+  const a2 = { id: 112, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '乙', main_image: '/2.png', created_at: '', updated_at: '' }
+  const target = { id: 113, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '目标', main_image: '/3.png', created_at: '', updated_at: '' }
+  store.assets = [a1, a2, target]
+  store.rebuildGraph()
+
+  const first = store.connectMediaNodes(
+    ['asset-111', 'asset-112', 'asset-113', 'asset-111'],
+    'asset-113',
+    { sourceHandle: 'asset-output', targetHandle: 'asset-input' },
+  )
+  expect(first).toBe(2)
+  expect(store.mediaEdges.filter(edge => edge.target === 'asset-113').map(edge => edge.source)).toEqual(['asset-111', 'asset-112'])
+
+  // Re-connecting already-connected nodes is a no-op
+  const second = store.connectMediaNodes(
+    ['asset-111', 'asset-112'],
+    'asset-113',
+    { sourceHandle: 'asset-output', targetHandle: 'asset-input' },
+  )
+  expect(second).toBe(0)
+})
+
+it('revalidates cached models in the background and clears cache immediately on team switch', async () => {
+  const { useAuthStore } = await import('@/features/auth/authStore')
+  const auth = useAuthStore()
+  auth.activeTeamId = 1
+
+  const emptyBootstrap = (chapterId: number) => ({
+    code: 0,
+    message: 'ok',
+    data: {
+      chapter: { id: chapterId, novel_id: 9, number: chapterId, name: `第${chapterId}章`, created_at: '', updated_at: '' },
+      project_config: { workflow_kind: 'script' as const, storyboard_enabled: false, aspect_ratio: '9:16', resolution: '720p', style_key: null, custom_style_prompt: '' },
+      remake_source: null,
+      assets: [{ id: 1, novel_id: 9, asset_type: AssetTypeEnum.PERSON, canonical_name: '苏灿', main_image: '/1.png', created_at: '', updated_at: '' }],
+      scenes: [],
+      videos: {},
+      canvas_layout: null,
+    },
+  })
+
+  const sampleVideoModel = {
+    config_id: 11,
+    name: '默认视频模型',
+    model: 'h3_video',
+    model_type: 'minimax_h3',
+    concurrency: 2,
+    capabilities: {
+      resolutions: ['768p', '1080p'],
+      aspect_ratios: ['16:9', '9:16'],
+      aspect_ratios_by_mode: { reference: ['16:9', '9:16'] },
+      output_formats: ['mp4'],
+      generation_modes: ['reference'],
+      duration_min: 4,
+      duration_max: 30,
+      duration_max_by_resolution: { '768p': 30, '1080p': 15 },
+      supports_auto_duration: false,
+      supports_audio: false,
+      supports_return_last_frame: true,
+      max_reference_images: 9,
+      max_reference_videos: 0,
+      max_reference_audios: 3,
+      reference_video_duration_max: 15,
+      reference_video_total_duration_max: 30,
+      reference_audio_duration_max: 15,
+      reference_audio_total_duration_max: 30,
+      reference_image_formats: ['png'],
+      reference_video_formats: ['mp4'],
+      reference_video_codecs: ['h264'],
+      reference_video_audio_codecs: ['aac'],
+      reference_video_resolutions: ['720p'],
+      reference_image_max_size_mb: 30,
+      reference_video_max_size_mb: 100,
+      reference_media_duration_min: 1,
+      reference_media_ratio_min: 0.25,
+      reference_media_ratio_max: 4,
+      reference_media_side_min: 240,
+      reference_media_side_max: 6000,
+      reference_video_pixels_min: 57600,
+      reference_video_pixels_max: 16777216,
+      reference_video_fps_min: 15,
+      reference_video_fps_max: 120,
+      default_resolution: '768p',
+      default_aspect_ratio: '16:9',
+      default_output_format: 'mp4',
+      default_generate_audio: false,
+    },
+  }
+
+  vi.mocked(api.workbenchBootstrap).mockResolvedValueOnce(emptyBootstrap(1))
+  vi.mocked(api.activeAssetGenerations).mockResolvedValue({ code: 0, message: 'ok', data: [] })
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [sampleVideoModel] })
+  vi.mocked(api.imageGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [] })
+
+  await store.load(9, 1)
+  expect(store.videoModelOptions).toHaveLength(1)
+
+  // Second chapter load uses cached options immediately, then background-refreshes newly enabled models
+  const updatedVideo = { ...sampleVideoModel, config_id: 88, name: '新启用视频模型' }
+  vi.mocked(api.workbenchBootstrap).mockResolvedValueOnce(emptyBootstrap(2))
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [sampleVideoModel, updatedVideo] })
+  vi.mocked(api.imageGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [] })
+
+  await store.load(9, 2)
+  await vi.waitFor(() => expect(store.videoModelOptions).toHaveLength(2))
+
+  // Switching team discards team 1's cached models immediately before loading team 2
+  auth.activeTeamId = 2
+  vi.mocked(api.workbenchBootstrap).mockResolvedValueOnce(emptyBootstrap(3))
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [updatedVideo] })
+  vi.mocked(api.imageGenerationModels).mockResolvedValueOnce({ code: 0, message: 'ok', data: [] })
+
+  await store.load(9, 3)
+  expect(store.videoModelOptions.map(m => m.config_id)).toEqual([88])
 })

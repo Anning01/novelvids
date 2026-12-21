@@ -1073,5 +1073,22 @@
   "团队可用余额不足：余额 {p1} 元，其中 {p2} 元任务在途，本次需要 {p3} 元，请充值或等待在途任务结算": "Insufficient available team balance: balance is ¥{p1} with ¥{p2} reserved by in-flight tasks; this request requires ¥{p3}. Please top up or wait for pending tasks to settle.",
   "同名自定义风格已存在": "A custom style with this name already exists",
   "自定义风格不存在": "Custom visual style not found",
-  "覆盖重拆": "Replace existing"
+  "覆盖重拆": "Replace existing",
+  "配置不存在或无权操作": "Configuration not found or access denied",
+  "当前视频模型在 {p0} 分辨率下仅支持 {p1}-{p3} 秒": "At {p0} resolution, this video model supports {p1}–{p3} seconds only",
+  "当前模型不支持参考音频": "This model does not support reference audio.",
+  "当前模型最多接收 {p1} 段参考音频": "This model accepts at most {p1} reference audio clips.",
+  "当前模型要求单段参考音频时长为 {p1}-{p3} 秒": "Each reference audio clip must be {p1}–{p3} seconds for this model.",
+  "当前模型参考音频总时长不能超过 {p1} 秒": "Total reference audio duration cannot exceed {p1} seconds for this model.",
+  "单段参考音频不能超过 {p1}MB": "Each reference audio clip cannot exceed {p1} MB.",
+  "无法读取音频流，请确认文件是有效的 MP3 或 WAV 音频": "Unable to read an audio stream. Make sure the file is a valid MP3 or WAV audio file.",
+  "仅支持当前视频模型允许的参考图片、MP4/MOV 视频或 MP3/WAV 音频": "Only supported reference images, MP4/MOV videos, or MP3/WAV audio files are allowed for this model.",
+  "使用参考音频时需开启生成音频": "Enable audio generation when using reference audio.",
+  "无法校验参考音频时长，请重新上传该音频": "Unable to verify reference audio duration. Please upload the audio file again.",
+  "暂时无法连接开放平台发起一键授权，请稍后重试或手动填写 API Key": "Could not connect to the platform to start one-click authorization. Please retry later or enter an API key manually.",
+  "无效的授权会话": "Invalid authorization session.",
+  "暂时无法查询开放平台授权状态": "Unable to check platform authorization status right now.",
+  "开放平台未返回有效密钥，请重试或手动粘贴 API Key": "The platform did not return a valid API key. Please retry or paste an API key manually.",
+  "单次批量查询任务数量不能超过 100 个": "Cannot query more than 100 tasks in a single batch request.",
+  "无效的任务 ID": "Invalid task ID."
 }

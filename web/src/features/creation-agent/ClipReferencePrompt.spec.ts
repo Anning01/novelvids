@@ -70,12 +70,19 @@ it('keeps references beside the only upload control below the editor', async () 
   wrapper.unmount()
 })
 
-it('inserts an uploaded image by clicking its sequential thumbnail', async () => {
-  const wrapper = render('镜头中的人物')
+it('inserts an uploaded image or audio by clicking its sequential chip', async () => {
+  const withAudio: VideoReferenceMedia[] = [
+    ...references,
+    { type: 'audio', url: '/media/bgm.mp3', name: '录音.mp3', mention_name: '音频1', duration: 5 },
+  ]
+  const wrapper = render('镜头中的人物', withAudio)
   await flushPromises()
   await wrapper.get('[aria-label="引用 图片1"]').trigger('click')
   expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain('@{图片1}')
+  await wrapper.get('[aria-label="引用 音频1"]').trigger('click')
+  expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain('@{音频1}')
   expect(wrapper.findAll('.clip-reference-insert img')).toHaveLength(2)
+  expect(wrapper.findAll('.clip-reference-insert .reference-audio-thumb')).toHaveLength(1)
   wrapper.unmount()
 })
 
@@ -112,15 +119,17 @@ it('removing the first image clears its mention and re-indexes remaining 图片2
   wrapper.unmount()
 })
 
-it('always names uploaded images and videos sequentially by order instead of raw filenames', () => {
+it('always names uploaded images, videos, and audios sequentially by order instead of raw filenames', () => {
   const first = nameClipReference({ type: 'image', url: '/a', name: '微信图片_20261211220024_78_11.jpg' }, [])
   expect(first).toMatchObject({ name: '图片1', mention_name: '图片1' })
   const second = nameClipReference({ type: 'image', url: '/b', name: '女主.png' }, [first])
   expect(second).toMatchObject({ name: '图片2', mention_name: '图片2' })
   const video = nameClipReference({ type: 'video', url: '/v1.mp4', name: '动作参考_片段.mp4' }, [first, second])
   expect(video).toMatchObject({ name: '视频1', mention_name: '视频1' })
-  const afterRemoveFirst = normalizeSequentialReferenceMedia([second, video])
-  expect(afterRemoveFirst.map(item => item.mention_name)).toEqual(['图片1', '视频1'])
+  const audio = nameClipReference({ type: 'audio', url: '/a1.mp3', name: '录音_003.mp3', duration: 5 }, [first, second, video])
+  expect(audio).toMatchObject({ name: '音频1', mention_name: '音频1' })
+  const afterRemoveFirst = normalizeSequentialReferenceMedia([second, video, audio])
+  expect(afterRemoveFirst.map(item => item.mention_name)).toEqual(['图片1', '视频1', '音频1'])
 })
 
 it('reports long descriptions without silently truncating them', async () => {
@@ -140,5 +149,9 @@ it('submits the keyboard shortcut only after IME composition completes', async (
 })
 
 it('displays saved protocol references as readable sequential names without changing prose', () => {
-  expect(displayClipPrompt('保持 @{参考图片:%2Fmedia%2Fa.png} 的构图。', references)).toBe('保持 @{图片1} 的构图。')
+  const mixed: VideoReferenceMedia[] = [
+    ...references,
+    { type: 'audio', url: '/media/bgm.mp3', name: '音频1', mention_name: '音频1', duration: 5 },
+  ]
+  expect(displayClipPrompt('保持 @{参考图片:%2Fmedia%2Fa.png} 的构图并配合 @{参考音频:%2Fmedia%2Fbgm.mp3}。', mixed)).toBe('保持 @{图片1} 的构图并配合 @{音频1}。')
 })

@@ -605,6 +605,15 @@ it('resolves hand-typed @图片N / @{视频N} aliases on focusout without partia
       group: '参考视频',
       previewUrl: '/media/motion.mp4',
     },
+    {
+      id: 'ref-aud-2',
+      kind: 'audio',
+      label: '音频2',
+      syntax: '@{参考音频:%2Fmedia%2Fbgm.mp3}',
+      aliases: ['音频2'],
+      group: '参考音频',
+      audioUrl: '/media/bgm.mp3',
+    },
   ]
 
   const wrapper = mount(ScenePromptEditor, {
@@ -614,14 +623,15 @@ it('resolves hand-typed @图片N / @{视频N} aliases on focusout without partia
   })
   try {
     const input = wrapper.get('.scene-prompt-editor__input')
-    input.element.textContent = '让@图片1中的人物按@{视频1}动作转身，忽略@图片10'
+    input.element.textContent = '让@图片1中的人物按@{视频1}动作转身，配合@音频2鼓点，忽略@图片10与@音频20'
     await input.trigger('input')
     await input.trigger('focusout')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(
-      '让@{参考图片:%2Fmedia%2Fone.png}中的人物按@{参考视频:%2Fmedia%2Fmotion.mp4}动作转身，忽略@图片10',
+      '让@{参考图片:%2Fmedia%2Fone.png}中的人物按@{参考视频:%2Fmedia%2Fmotion.mp4}动作转身，配合@{参考音频:%2Fmedia%2Fbgm.mp3}鼓点，忽略@图片10与@音频20',
     )
     expect(wrapper.find('[data-mention-id="ref-img-1"]').exists()).toBe(true)
     expect(wrapper.find('[data-mention-id="ref-vid-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-mention-id="ref-aud-2"]').exists()).toBe(true)
   } finally {
     wrapper.unmount()
   }

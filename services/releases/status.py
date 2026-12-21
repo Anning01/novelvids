@@ -46,6 +46,7 @@ async def latest_release(force: bool = False):
                     summary=str(manifest["summary"])[:240],
                     summary_en=str(manifest["summary_en"])[:240],
                     online=manifest.get("update_format") == 1,
+                    source_commit=str(manifest.get("source_commit") or ""),
                     published_at=str(release.get("published_at") or ""),
                     html_url=str(release.get("html_url") or f"https://github.com/{REPO}/releases/tag/{tag}"),
                 )

@@ -185,3 +185,141 @@ it('supports voice audio preview in picker mode via the floating mini player', a
   pauseSpy.mockRestore()
  }
 })
+
+it.each(['light','dark'])('supports deleting directly from card actions and the detail drawer with permission hints (%s)', async theme => {
+ document.documentElement.dataset.appTheme=theme
+ const voice:CatalogResource={...item,key:'voice:21',catalog:'voice',id:21,kind:'voice',name:'团队音色',origin:'team',is_public:false,editable:true,deletable:true}
+ vi.mocked(catalogApi.list).mockResolvedValue(page([voice]) as never)
+ vi.mocked(catalogApi.delete).mockResolvedValue({data:[{id:21,deleted:true}]} as never)
+ const wrapper=render();await flushPromises()
+ await wrapper.get('[aria-label="删除 团队音色"]').trigger('click');await flushPromises()
+ expect(appConfirm).toHaveBeenCalled()
+ expect(catalogApi.delete).toHaveBeenCalledWith(['voice:21'])
+
+ vi.mocked(catalogApi.delete).mockClear()
+ await wrapper.get('[aria-label="查看 团队音色 详情"]').trigger('click');await flushPromises()
+ const detailDelete=wrapper.get('.catalog-detail-actions').findAll('button').find(button=>button.text().includes('删除'))!
+ expect(detailDelete.attributes('disabled')).toBeUndefined()
+ await detailDelete.trigger('click');await flushPromises()
+ expect(catalogApi.delete).toHaveBeenCalledWith(['voice:21'])
+ expect(wrapper.find('.catalog-details').exists()).toBe(false)
+ wrapper.unmount()
+})
+
+it.each(['light','dark'])('hides card quick-delete and explains why public resources cannot be deleted by creators (%s)', async theme => {
+ document.documentElement.dataset.appTheme=theme
+ const publicVoice:CatalogResource={...item,key:'voice:22',catalog:'voice',id:22,kind:'voice',name:'公共音色',origin:'system',is_public:true,editable:false,deletable:false}
+ vi.mocked(catalogApi.list).mockResolvedValue(page([publicVoice]) as never)
+ const wrapper=render();const auth=useAuthStore();auth.enabled=true;auth.memberships=[{team_id:1,role:'creator'}] as never
+ await flushPromises()
+ expect(wrapper.find('[aria-label="删除 公共音色"]').exists()).toBe(false)
+ await wrapper.get('[aria-label="查看 公共音色 详情"]').trigger('click');await flushPromises()
+ const detailDelete=wrapper.get('.catalog-detail-actions').findAll('button').find(button=>button.text().includes('删除'))!
+ expect(detailDelete.attributes('disabled')).toBeDefined()
+ expect(detailDelete.attributes('title')).toContain('公共资源仅超级管理员可删除')
+ wrapper.unmount()
+})
+
+it('handles super admin with viewer team membership, mixed batch selection, busy guard, cancel, and partial delete failure', async () => {
+ const teamVoice:CatalogResource={...item,key:'voice:31',catalog:'voice',id:31,kind:'voice',name:'团队音色A',origin:'team',is_public:false,editable:true,deletable:true}
+ const publicVoice:CatalogResource={...item,key:'voice:32',catalog:'voice',id:32,kind:'voice',name:'公共音色B',origin:'system',is_public:true,editable:false,deletable:false}
+ const personalVoice:CatalogResource={...item,key:'voice:33',catalog:'voice',id:33,kind:'voice',name:'个人音色C',origin:'personal',is_public:false,editable:false,deletable:false}
+ const deletingMedia:CatalogResource={...item,key:'media:34',catalog:'media',id:34,kind:'video',name:'删除中视频',origin:'team',is_public:false,editable:true,deletable:true,state:'deleting'}
+ const failedMedia:CatalogResource={...item,key:'media:35',catalog:'media',id:35,kind:'video',name:'失败重试视频',origin:'team',is_public:false,editable:true,deletable:true,state:'delete_failed'}
+ vi.mocked(catalogApi.list).mockResolvedValue(page([teamVoice,publicVoice,personalVoice,deletingMedia,failedMedia]) as never)
+
+ // 1) Creator: mixed batch selection disables batch delete until public item is unchecked; deleting state hidden; delete_failed retryable
+ const wrapper=render()
+ const auth=useAuthStore();auth.enabled=true;auth.memberships=[{team_id:1,role:'creator'}] as never
+ await flushPromises()
+ expect(wrapper.find('[aria-label="删除 删除中视频"]').exists()).toBe(false)
+ expect(wrapper.find('[aria-label="删除 失败重试视频"]').exists()).toBe(true)
+ expect(wrapper.find('[aria-label="删除 个人音色C"]').exists()).toBe(false)
+
+ await wrapper.get('[aria-label="选择 团队音色A"]').trigger('click')
+ await wrapper.get('[aria-label="选择 公共音色B"]').trigger('click')
+ const batchDelete=wrapper.get('.catalog-batch-delete')
+ expect(batchDelete.attributes('disabled')).toBeDefined()
+ expect(batchDelete.attributes('title')).toContain('公共资源仅超级管理员可删除')
+
+ await wrapper.get('[aria-label="选择 公共音色B"]').trigger('click')
+ expect(batchDelete.attributes('disabled')).toBeUndefined()
+
+ // 2) Cancelling confirmation does not call delete API
+ vi.mocked(appConfirm).mockResolvedValueOnce(false)
+ await batchDelete.trigger('click');await flushPromises()
+ expect(catalogApi.delete).not.toHaveBeenCalled()
+
+ // 3) Partial failure shows alert and preserves selection for retry
+ vi.mocked(catalogApi.delete).mockResolvedValueOnce({data:[{id:31,deleted:false}]} as never)
+ await batchDelete.trigger('click');await flushPromises()
+ expect(wrapper.get('[role="alert"]').text()).toContain('部分文件删除失败')
+ expect(wrapper.get('.catalog-results').text()).toContain('已选 1 个')
+
+ // Recover from alert via 重新加载 before testing busy guard
+ await wrapper.findAll('button').find(b=>b.text().includes('重新加载'))!.trigger('click');await flushPromises()
+
+ // 4) Busy guard blocks duplicate delete clicks while a delete request is in flight
+ let resolveDelete!:(value:unknown)=>void
+ vi.mocked(catalogApi.delete).mockImplementationOnce(()=>new Promise(resolve=>{resolveDelete=resolve}) as never)
+ vi.mocked(appConfirm).mockClear()
+ await wrapper.get('[aria-label="删除 失败重试视频"]').trigger('click')
+ await flushPromises()
+ await wrapper.get('[aria-label="删除 失败重试视频"]').trigger('click')
+ expect(appConfirm).toHaveBeenCalledTimes(1)
+ resolveDelete({data:[{id:35,deleted:true}]})
+ await flushPromises()
+ wrapper.unmount()
+
+ // 5) Super admin with viewer membership in active team can still delete public resources
+ vi.mocked(catalogApi.list).mockResolvedValue(page([{...publicVoice,editable:true,deletable:true}]) as never)
+ vi.mocked(catalogApi.delete).mockResolvedValueOnce({data:[{id:32,deleted:true}]} as never)
+ const superWrapper=render(true,true)
+ await flushPromises()
+ await superWrapper.get('[aria-label="删除 公共音色B"]').trigger('click');await flushPromises()
+ expect(catalogApi.delete).toHaveBeenLastCalledWith(['voice:32'])
+ superWrapper.unmount()
+})
+
+it('stops active audio when deleting the playing item in list view and keeps unrelated details open', async () => {
+ const playSpy=vi.spyOn(HTMLMediaElement.prototype,'play').mockResolvedValue(undefined)
+ const pauseSpy=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{})
+ try {
+  const voiceA:CatalogResource={...item,key:'voice:41',catalog:'voice',id:41,kind:'voice',name:'音色A',url:'/a.mp3',origin:'team',editable:true,deletable:true}
+  const voiceB:CatalogResource={...item,key:'voice:42',catalog:'voice',id:42,kind:'voice',name:'音色B',url:'/b.mp3',origin:'team',editable:true,deletable:true}
+  vi.mocked(catalogApi.list).mockResolvedValue(page([voiceA,voiceB]) as never)
+  vi.mocked(catalogApi.delete).mockResolvedValue({data:[{id:42,deleted:true}]} as never)
+  const wrapper=render();await flushPromises()
+  await wrapper.findAll('.catalog-tabs button').find(b=>b.text()==='参考音色')!.trigger('click');await flushPromises()
+  expect(wrapper.find('.catalog-list').exists()).toBe(true)
+
+  // Open details for A, play B, then delete B from list row without closing A's details
+  await wrapper.get('[aria-label="试听 音色B"]').trigger('click');await flushPromises()
+  expect(wrapper.find('.catalog-mini-player').exists()).toBe(true)
+  await wrapper.findAll('article')[0]!.get('h3 button').trigger('click');await flushPromises()
+  expect(wrapper.get('.catalog-details').text()).toContain('音色A')
+
+  // Play B again and delete B directly via list row quick delete
+  await wrapper.get('[aria-label="试听 音色B"]').trigger('click');await flushPromises()
+  vi.mocked(catalogApi.list).mockResolvedValueOnce(page([voiceA]) as never)
+  await wrapper.get('[aria-label="删除 音色B"]').trigger('click');await flushPromises()
+  expect(catalogApi.delete).toHaveBeenCalledWith(['voice:42'])
+  expect(wrapper.find('.catalog-mini-player').exists()).toBe(false)
+  expect(wrapper.find('.catalog-details').exists()).toBe(false)
+  wrapper.unmount()
+ } finally {
+  playSpy.mockRestore()
+  pauseSpy.mockRestore()
+ }
+})
+
+it('never renders delete actions in picker mode', async () => {
+ const deletableVoice:CatalogResource={...item,key:'voice:51',catalog:'voice',id:51,kind:'voice',name:'可选音色',origin:'team',editable:true,deletable:true}
+ vi.mocked(catalogApi.list).mockResolvedValue(page([deletableVoice]) as never)
+ const wrapper=mount(ResourceCatalogBrowser,{props:{pick:true,allowedKinds:['voice']},global:{plugins:[createPinia()],components:{AppButton}}})
+ await flushPromises()
+ expect(wrapper.find('[aria-label="删除 可选音色"]').exists()).toBe(false)
+ await wrapper.get('input[type="checkbox"]').trigger('click')
+ expect(wrapper.find('.catalog-batch-delete').exists()).toBe(false)
+ wrapper.unmount()
+})

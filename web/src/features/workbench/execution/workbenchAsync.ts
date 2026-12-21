@@ -1,3 +1,5 @@
+import { waitForTaskPollSlot } from '@/shared/taskPollScheduler'
+
 function abortError() {
   return new DOMException('Aborted', 'AbortError')
 }
@@ -56,7 +58,7 @@ export async function pollUntilTerminal<T extends { status: number }>(
     if (!state) { await waitForInterval(options.signal, delay); continue }
     if (options.signal.aborted) throw abortError()
     if (options.terminalStatuses.has(state.status)) return state
-    await waitForInterval(options.signal, options.intervalMs)
+    await waitForTaskPollSlot(options.intervalMs, options.signal)
   }
 }
 

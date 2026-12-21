@@ -104,6 +104,12 @@ async def oss_finalize(
     )
 
 
+def _save_uploaded_stream(source, file_path: str) -> None:
+    Path(file_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(file_path, "wb") as buffer:
+        shutil.copyfileobj(source, buffer)
+
+
 @router.post("/upload", summary="多文件上传", response_model=ResponseSchema[dict])
 async def upload_files(
     files: list[UploadFile] = File(...),
@@ -130,9 +136,8 @@ async def upload_files(
             filename = f"{unique_id}_{truncated_name}{ext_part}"
             file_path = os.path.join(settings.MEDIA_PATH, filename)
 
-            # 保存文件
-            with open(file_path, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
+            # 在线程池中流式落盘，避免阻塞事件循环
+            await asyncio.to_thread(_save_uploaded_stream, file.file, file_path)
 
             analysis = await asyncio.to_thread(
                 analyze_document,

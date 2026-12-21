@@ -8,7 +8,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -236,13 +238,41 @@ class HybridProvider(OSSProvider):
         target = self.primary if self.primary.enabled else self.temp_oss
         await target.put_bytes(key, data, content_type, cache_control=cache_control)
 
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        if self._should_use_temp_oss(key, size_bytes=content_length):
+            self._mark_temp_key(key)
+            await self.temp_oss.put_stream(
+                key,
+                stream,
+                content_type,
+                content_length=content_length,
+                cache_control=cache_control,
+            )
+            return
+        target = self.primary if self.primary.enabled else self.temp_oss
+        await target.put_stream(
+            key,
+            stream,
+            content_type,
+            content_length=content_length,
+            cache_control=cache_control,
+        )
+
     async def put_file(
         self,
         key: str,
         source: Path,
         content_type: str,
     ) -> None:
-        size = source.stat().st_size
+        size = await asyncio.to_thread(lambda: source.stat().st_size)
         if self._should_use_temp_oss(key, size_bytes=size):
             self._mark_temp_key(key)
             await self.temp_oss.put_file(key, source, content_type)

@@ -287,6 +287,46 @@ describe('SceneVideoParameterPicker', () => {
     wrapper.unmount()
     surface.remove()
   })
+
+  it('caps duration range by selected resolution and clamps duration when switching to a stricter resolution', async () => {
+    const h3Model: VideoGenerationModel = {
+      ...model,
+      name: 'MiniMax H3',
+      capabilities: {
+        ...model.capabilities,
+        resolutions: ['768p', '1080p'],
+        default_resolution: '768p',
+        duration_min: 4,
+        duration_max: 30,
+        duration_max_by_resolution: { '768p': 30, '1080p': 15 },
+      },
+    }
+    const wrapper = mount(SceneVideoParameterPicker, {
+      props: {
+        model: h3Model,
+        mode: 'reference',
+        duration: 24,
+        aspectRatio: '16:9',
+        resolution: '768p',
+        returnLastFrame: false,
+      },
+      global: { components: { AppButton }, stubs: { Teleport: true } },
+    })
+
+    await wrapper.get('button').trigger('click')
+    expect(wrapper.get('.duration-range-hint').text()).toBe('4s – 30s')
+    expect(wrapper.get('.duration-slider').attributes('max')).toBe('30')
+
+    const resolutionButtons = wrapper.get('[role="radiogroup"][aria-label="视频清晰度"]').findAll('[role="radio"]')
+    await resolutionButtons.find(b => b.text() === '1080p')!.trigger('click')
+    expect(wrapper.emitted('update:resolution')).toEqual([['1080p']])
+    expect(wrapper.emitted('update:duration')).toEqual([[15]])
+
+    await wrapper.setProps({ resolution: '1080p', duration: 15 })
+    expect(wrapper.get('.duration-range-hint').text()).toBe('4s – 15s')
+    expect(wrapper.get('.duration-slider').attributes('max')).toBe('15')
+    wrapper.unmount()
+  })
 })
 
 it('dismisses on a press in the surrounding editor even when it stops pointer events', async () => {

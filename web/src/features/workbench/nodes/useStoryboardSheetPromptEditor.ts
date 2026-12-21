@@ -292,7 +292,7 @@ export function useStoryboardSheetPromptEditor(
           applyUpdatedScene(updated)
           break
         }
-        await sleep(1500)
+        await sleep(1500, current.signal)
         if (current.signal.aborted) return
       }
     } catch (error) {

@@ -48,9 +48,13 @@ function referenceModes(value: unknown): Record<string, ShotReferenceMode> {
   )
 }
 
-export function normalizeShotDuration(seconds: number, caps?: VideoGenerationCapabilities) {
+export function normalizeShotDuration(
+  seconds: number,
+  caps?: VideoGenerationCapabilities,
+  resolution?: string | null,
+) {
   const duration = Number.isFinite(seconds) ? seconds : 6
-  return caps ? modelDuration(duration, caps) : Math.max(1, Math.min(45, duration))
+  return caps ? modelDuration(duration, caps, resolution) : Math.max(1, Math.min(45, duration))
 }
 
 export function normalizeShotConfig(
@@ -71,7 +75,7 @@ export function normalizeShotConfig(
   const resolution = resolutions.includes(savedResolution) ? savedResolution
     : resolutions.includes(projectDefaults.resolution) ? projectDefaults.resolution : caps?.default_resolution ?? '720p'
   return {
-    duration: normalizeShotDuration(Number(scene.duration ?? 6), caps),
+    duration: normalizeShotDuration(Number(scene.duration ?? 6), caps, resolution),
     aspectRatio,
     resolution,
     outputFormat: stringValue(workbench.outputFormat) || 'mp4',
@@ -119,7 +123,7 @@ export function shotGenerationOptions(
     : capabilities.default_output_format
   const roundedDuration = Math.round(config.duration)
   const duration = capabilities
-    ? modelDuration(roundedDuration, capabilities)
+    ? modelDuration(roundedDuration, capabilities, resolution)
     : roundedDuration
   return {
     generation_mode: generationMode,

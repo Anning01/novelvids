@@ -25,7 +25,11 @@ export function clipReferenceMentions(references: VideoReferenceMedia[]): Materi
       previewUrl: mediaUrl(reference.url),
       hasImage: reference.type === 'image',
       mediaKind: reference.type,
-      mode: reference.type === 'image' ? 'reference_image' : 'reference_video',
+      mode: reference.type === 'image'
+        ? 'reference_image'
+        : reference.type === 'audio'
+          ? 'reference_audio'
+          : 'reference_video',
     }
   })
 }

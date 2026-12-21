@@ -17,6 +17,7 @@ import {
   Layers,
   Mic,
   Pencil,
+  Percent,
   Plus,
   Power,
   RefreshCw,
@@ -169,6 +170,13 @@ const videoModelTypes = ref<ConfigEnumItem[]>([])
 const loading = ref(true)
 const togglingId = ref<number | null>(null)
 const togglingGroupKey = ref<string | null>(null)
+const batchToggling = ref(false)
+const showBatchDiscount = ref(false)
+const batchDiscountScope = ref<'group' | 'category' | 'all'>('category')
+const batchDiscountValue = ref('1')
+const batchDiscountSaving = ref(false)
+const batchDiscountError = ref('')
+const BATCH_DISCOUNT_PRESETS = ['0.5', '0.8', '1', '1.2', '1.5', '2'] as const
 const settingDefaultId = ref<number | null>(null)
 const selectedGroupKey = ref<string>('all')
 const searchQuery = ref('')
@@ -189,8 +197,51 @@ const showPlatformAccount = ref(false)
 const platformKey = ref('')
 const platformError = ref('')
 const authorizingPlatform = ref(false)
+const PLATFORM_AUTH_POLL_INTERVAL_MS = 2000
+const PLATFORM_AUTH_MAX_POLLS = 150
 let consumingAuthReturn = false
+let platformAuthPollRunId = 0
+let platformAuthPollTimer: ReturnType<typeof setTimeout> | null = null
 let initialLoad: Promise<void> | undefined
+
+function stopPlatformAuthPolling() {
+  platformAuthPollRunId += 1
+  if (platformAuthPollTimer !== null) {
+    clearTimeout(platformAuthPollTimer)
+    platformAuthPollTimer = null
+  }
+}
+
+function waitPlatformAuthPollTick(ms: number, runId: number): Promise<boolean> {
+  return new Promise(resolve => {
+    platformAuthPollTimer = setTimeout(() => {
+      platformAuthPollTimer = null
+      resolve(runId === platformAuthPollRunId)
+    }, ms)
+  })
+}
+
+function buildPlatformAuthDeviceLabel(): string {
+  if (typeof window === 'undefined') return '猫影工作台'
+  const host = (window.location.host || '').trim()
+  return host ? `猫影工作台 (${host})`.slice(0, 80) : '猫影工作台'
+}
+
+function ensureCatStudioEntryClient(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim()
+  if (!trimmed || !trimmed.includes('/cat/studio-entry')) return trimmed
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    const parsed = new URL(trimmed, base)
+    if (parsed.pathname.includes('/cat/studio-entry') && !parsed.searchParams.get('client')) {
+      parsed.searchParams.set('client', 'maoying')
+      return /^https?:\/\//i.test(trimmed) ? parsed.toString() : `${parsed.pathname}${parsed.search}${parsed.hash}`
+    }
+  } catch {
+    // keep original URL when unparseable
+  }
+  return trimmed
+}
 
 function buildCurrentSettingsReturnUrl(): string {
   if (typeof window === 'undefined') return ''
@@ -232,42 +283,79 @@ async function stripPlatformAuthQueryParams() {
   }
 }
 
-async function consumePlatformAuthReturnQuery() {
-  if (!canConnectPlatform.value || consumingAuthReturn) return
-  const cancelled = String(route.query.cat_auth_cancelled || '').trim()
-  const sid = String(route.query.cat_auth_session || '').trim()
-  if (cancelled && !sid) {
-    await stripPlatformAuthQueryParams()
-    return
-  }
-  if (!sid) return
+async function pollPlatformAuthUntilSettled(sid: string) {
+  stopPlatformAuthPolling()
+  const runId = platformAuthPollRunId
   consumingAuthReturn = true
   authorizingPlatform.value = true
   platformBusy.value = true
   platformError.value = ''
   try {
-    await stripPlatformAuthQueryParams()
-    const { data } = await api.pollStudioPlatformAuth(sid)
-    if (data.status === 'connected') {
-      platformConnected.value = true
-      platformKeyRevision.value += 1
-      platformKey.value = ''
-      showPlatformKey.value = false
-      await initialLoad
-      configs.value = (await api.configs()).data.items
-      notice.success(tr('已完成一键授权并同步 {p0} 个平台模型', { p0: data.synced ?? 0 }))
-      return
+    for (let attempt = 0; attempt < PLATFORM_AUTH_MAX_POLLS; attempt += 1) {
+      if (runId !== platformAuthPollRunId) return
+      const { data } = await api.pollStudioPlatformAuth(sid)
+      if (runId !== platformAuthPollRunId) return
+      if (data.status === 'connected') {
+        platformConnected.value = true
+        platformKeyRevision.value += 1
+        platformKey.value = ''
+        showPlatformKey.value = false
+        await initialLoad
+        configs.value = (await api.configs()).data.items
+        notice.success(tr('已完成一键授权并同步 {p0} 个平台模型', { p0: data.synced ?? 0 }))
+        return
+      }
+      if (data.status === 'cancelled') {
+        platformError.value = ''
+        return
+      }
+      if (data.status === 'expired') {
+        platformError.value = tr('一键授权会话已过期，请重新点击授权或手动粘贴 API Key')
+        notice.error(platformError.value)
+        return
+      }
+      const shouldContinue = await waitPlatformAuthPollTick(PLATFORM_AUTH_POLL_INTERVAL_MS, runId)
+      if (!shouldContinue) return
     }
     platformError.value = tr('一键授权会话已过期，请重新点击授权或手动粘贴 API Key')
     notice.error(platformError.value)
   } catch (error) {
+    if (runId !== platformAuthPollRunId) return
     platformError.value = error instanceof Error ? error.message : tr('一键授权状态核验失败，请重试或手动粘贴 API Key')
     notice.error(platformError.value)
   } finally {
+    if (runId === platformAuthPollRunId) {
+      authorizingPlatform.value = false
+      platformBusy.value = false
+      consumingAuthReturn = false
+    }
+  }
+}
+
+async function consumePlatformAuthReturnQuery() {
+  if (!canConnectPlatform.value || consumingAuthReturn) return
+  const rawCancelled = String(route.query.cat_auth_cancelled || '').trim().toLowerCase()
+  const cancelled = Boolean(rawCancelled && rawCancelled !== '0' && rawCancelled !== 'false')
+  const sid = String(route.query.cat_auth_session || '').trim()
+  if (cancelled && !sid) {
+    stopPlatformAuthPolling()
     authorizingPlatform.value = false
     platformBusy.value = false
-    consumingAuthReturn = false
+    platformError.value = ''
+    await stripPlatformAuthQueryParams()
+    return
   }
+  if (!sid) return
+  await stripPlatformAuthQueryParams()
+  if (cancelled) {
+    stopPlatformAuthPolling()
+    authorizingPlatform.value = false
+    platformBusy.value = false
+    platformError.value = ''
+    void api.pollStudioPlatformAuth(sid).catch(() => {})
+    return
+  }
+  await pollPlatformAuthUntilSettled(sid)
 }
 
 async function startOneClickPlatformAuth() {
@@ -276,8 +364,12 @@ async function startOneClickPlatformAuth() {
   authorizingPlatform.value = true
   try {
     const returnTo = buildCurrentSettingsReturnUrl()
-    const { data } = await api.startStudioPlatformAuth(returnTo || undefined)
-    platformAuthNavigation.redirectTo(data.authorize_url)
+    const deviceLabel = buildPlatformAuthDeviceLabel()
+    const { data } = await api.startStudioPlatformAuth(returnTo || undefined, deviceLabel)
+    platformAuthNavigation.redirectTo(ensureCatStudioEntryClient(data.authorize_url))
+    if (!returnTo && data.session_id) {
+      void pollPlatformAuthUntilSettled(data.session_id)
+    }
   } catch (error) {
     authorizingPlatform.value = false
     platformError.value = error instanceof Error ? error.message : tr('暂时无法连接开放平台发起一键授权，请稍后重试或手动填写 API Key')
@@ -314,6 +406,7 @@ async function synchronizePlatform(key?: string, automatic = false) {
 
 function closePlatformDialog() {
   if (platformBusy.value) return
+  stopPlatformAuthPolling()
   authorizingPlatform.value = false
   showPlatformKey.value = false
   revealPlatformKey.value = false
@@ -325,7 +418,7 @@ async function initializePlatform() {
   try {
     const [{ data }] = await Promise.all([api.studioPlatform(), initialLoad])
     platformConnected.value = data.connected
-    platformKeyManagementUrl.value = data.key_management_url || ''
+    platformKeyManagementUrl.value = ensureCatStudioEntryClient(data.key_management_url || '')
     if (platformConnected.value && !configs.value.some(item => item.scope === 'studio_platform')) {
       await synchronizePlatform(undefined, true)
     }
@@ -1053,9 +1146,31 @@ async function deactivate(item: AiModelConfig) {
   } finally { togglingId.value = null }
 }
 
+function hasConfigurablePricing(item: AiModelConfig) {
+  return Boolean(item.pricing?.type || item.platform_pricing?.type)
+}
+
+const manageableCategoryConfigs = computed(() => selectedConfigs.value.filter(canToggle))
+const manageableCategoryInactiveCount = computed(() => manageableCategoryConfigs.value.filter(item => !item.is_active).length)
+const manageableCategoryActiveCount = computed(() => manageableCategoryConfigs.value.filter(item => item.is_active).length)
+const manageableGroupConfigs = computed(() => {
+  const grp = activeGroupSummary.value
+  if (!grp) return []
+  return selectedConfigs.value.filter(item => (itemGroupKey(item) || (item.group_name || '').trim()) === grp.key && canToggle(item))
+})
+const manageableAllConfigs = computed(() => configs.value.filter(canToggle))
+const pricedGroupConfigs = computed(() => manageableGroupConfigs.value.filter(hasConfigurablePricing))
+const pricedCategoryConfigs = computed(() => manageableCategoryConfigs.value.filter(hasConfigurablePricing))
+const pricedAllConfigs = computed(() => manageableAllConfigs.value.filter(hasConfigurablePricing))
+const batchDiscountTargets = computed(() => {
+  if (batchDiscountScope.value === 'group') return pricedGroupConfigs.value
+  if (batchDiscountScope.value === 'all') return pricedAllConfigs.value
+  return pricedCategoryConfigs.value
+})
+
 async function toggleCurrentGroup(enable: boolean) {
   const grp = activeGroupSummary.value
-  if (!grp || togglingGroupKey.value !== null) return
+  if (!grp || togglingGroupKey.value !== null || batchToggling.value) return
   togglingGroupKey.value = grp.key
   try {
     await api.toggleConfigGroup(grp.key, enable)
@@ -1068,6 +1183,84 @@ async function toggleCurrentGroup(enable: boolean) {
     notice.error((error as Error).message)
   } finally {
     togglingGroupKey.value = null
+  }
+}
+
+async function toggleAllInCategory(enable: boolean) {
+  if (batchToggling.value || togglingGroupKey.value !== null) return
+  const targets = manageableCategoryConfigs.value.filter(item => item.is_active !== enable)
+  if (!targets.length) return
+  const confirmed = await appConfirm({
+    title: enable
+      ? tr('启用「{p0}」全部 {p1} 个未启用模型？', { p0: selectedCategory.value.label, p1: targets.length })
+      : tr('停用「{p0}」全部 {p1} 个已启用模型？', { p0: selectedCategory.value.label, p1: targets.length }),
+    message: enable
+      ? tr('将一键启用当前分类下所有可管理的未启用模型配置。')
+      : tr('停用后这些模型将无法用于新的生成任务，可随时重新启用。'),
+    confirmLabel: enable ? tr('启用全部') : tr('停用全部'),
+    ...(enable ? {} : { tone: 'warning' as const }),
+  })
+  if (!confirmed) return
+  batchToggling.value = true
+  try {
+    const res = await api.batchToggleConfigs(targets.map(item => item.id), enable)
+    const updatedIds = new Set(res.data?.updated_ids || targets.map(item => item.id))
+    configs.value = configs.value.map(row => updatedIds.has(row.id) ? { ...row, is_active: enable } : row)
+    notice.success(enable
+      ? tr('已启用当前分类 {p0} 个模型', { p0: updatedIds.size })
+      : tr('已停用当前分类 {p0} 个模型', { p0: updatedIds.size }))
+  } catch (error) {
+    notice.error((error as Error).message)
+  } finally {
+    batchToggling.value = false
+  }
+}
+
+function openBatchDiscount(defaultScope?: 'group' | 'category' | 'all') {
+  const scope = defaultScope ?? (activeGroupSummary.value && pricedGroupConfigs.value.length ? 'group' : 'category')
+  batchDiscountScope.value = scope === 'group' && !pricedGroupConfigs.value.length ? 'category' : scope
+  const targets = batchDiscountTargets.value
+  const discounts = new Set(targets.map(item => Number(item.pricing?.discount ?? item.platform_pricing?.discount ?? 1)))
+  batchDiscountValue.value = discounts.size === 1 ? String([...discounts][0]) : '1'
+  batchDiscountError.value = ''
+  showBatchDiscount.value = true
+}
+
+function closeBatchDiscount() {
+  if (batchDiscountSaving.value) return
+  showBatchDiscount.value = false
+  batchDiscountError.value = ''
+}
+
+async function submitBatchDiscount() {
+  if (batchDiscountSaving.value) return
+  const normalized = batchDiscountValue.value.trim().normalize('NFKC').replace(/。/g, '.')
+  const multiplier = Number(normalized)
+  if (!/^\+?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(normalized) || !Number.isFinite(multiplier) || multiplier <= 0) {
+    batchDiscountError.value = tr('请输入大于 0 的收费倍率，例如 1.2。')
+    return
+  }
+  const targets = batchDiscountTargets.value
+  if (!targets.length) {
+    batchDiscountError.value = tr('当前范围没有可设置的模型')
+    return
+  }
+  batchDiscountSaving.value = true
+  batchDiscountError.value = ''
+  try {
+    const res = await api.batchSetConfigDiscount(targets.map(item => item.id), multiplier)
+    const updatedIds = new Set(res.data?.updated_ids || targets.map(item => item.id))
+    configs.value = configs.value.map((row) => {
+      if (!updatedIds.has(row.id)) return row
+      const base = row.pricing?.type ? row.pricing : row.platform_pricing
+      return base ? { ...row, pricing: { ...base, discount: multiplier } as ModelPricing } : row
+    })
+    showBatchDiscount.value = false
+    notice.success(tr('已为 {p0} 个模型统一设置倍率为 {p1}x', { p0: updatedIds.size, p1: multiplier }))
+  } catch (error) {
+    batchDiscountError.value = (error as Error).message || tr('批量设置倍率失败，请稍后重试')
+  } finally {
+    batchDiscountSaving.value = false
   }
 }
 
@@ -1141,8 +1334,15 @@ watch(
   },
 )
 
+function onWindowPageShow(event: PageTransitionEvent) {
+  if (event.persisted && !consumingAuthReturn) {
+    authorizingPlatform.value = false
+  }
+}
+
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown)
+  window.addEventListener('pageshow', onWindowPageShow)
   initialLoad = load()
   if (canConnectPlatform.value) {
     void initializePlatform()
@@ -1150,7 +1350,9 @@ onMounted(() => {
   }
 })
 onUnmounted(() => {
+  stopPlatformAuthPolling()
   window.removeEventListener('keydown', onWindowKeydown)
+  window.removeEventListener('pageshow', onWindowPageShow)
 })
 </script>
 
@@ -1282,7 +1484,44 @@ onUnmounted(() => {
           <h2>{{ selectedCategory.label }}</h2>
           <p>{{ selectedCategory.description }}</p>
         </div>
-        <AppButton variant="secondary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加 {p0}', { p0: selectedCategory.label }) }}</AppButton>
+        <div class="model-section-actions">
+          <AppButton
+            v-if="manageableCategoryInactiveCount > 0"
+            variant="secondary"
+            size="sm"
+            type="button"
+            data-test="batch-enable-all"
+            :loading="batchToggling"
+            :disabled="batchToggling || togglingGroupKey !== null"
+            @click="toggleAllInCategory(true)"
+          >
+            <Power :size="14" />{{ tr('启用全部') }}
+          </AppButton>
+          <AppButton
+            v-if="manageableCategoryActiveCount > 0"
+            variant="soft"
+            size="sm"
+            type="button"
+            data-test="batch-disable-all"
+            :loading="batchToggling"
+            :disabled="batchToggling || togglingGroupKey !== null"
+            @click="toggleAllInCategory(false)"
+          >
+            <Power :size="14" />{{ tr('停用全部') }}
+          </AppButton>
+          <AppButton
+            v-if="pricedCategoryConfigs.length > 0"
+            variant="secondary"
+            size="sm"
+            type="button"
+            data-test="batch-discount-open"
+            :disabled="batchToggling || togglingGroupKey !== null"
+            @click="openBatchDiscount(activeGroupSummary && pricedGroupConfigs.length ? 'group' : 'category')"
+          >
+            <Percent :size="14" />{{ tr('统一设置倍率') }}
+          </AppButton>
+          <AppButton variant="secondary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加 {p0}', { p0: selectedCategory.label }) }}</AppButton>
+        </div>
       </header>
 
       <div v-if="loading" class="model-state">{{ tr('正在读取模型配置…') }}</div>
@@ -1360,25 +1599,36 @@ onUnmounted(() => {
               </div>
               <p v-if="activeGroupSummary.description" class="group-detail-banner__desc">{{ activeGroupSummary.description }}</p>
             </div>
-            <div v-if="canConnectPlatform" class="group-detail-banner__actions">
+            <div v-if="canConnectPlatform || pricedGroupConfigs.length > 0" class="group-detail-banner__actions">
               <AppButton
-                v-if="activeGroupSummary.activeCount < activeGroupSummary.totalCount"
+                v-if="pricedGroupConfigs.length > 0"
+                variant="secondary"
+                size="sm"
+                type="button"
+                data-test="group-discount-open"
+                :disabled="togglingGroupKey !== null || batchToggling"
+                @click="openBatchDiscount('group')"
+              >
+                <Percent :size="14" />{{ tr('统一设置倍率') }}
+              </AppButton>
+              <AppButton
+                v-if="canConnectPlatform && activeGroupSummary.activeCount < activeGroupSummary.totalCount"
                 variant="secondary"
                 size="sm"
                 type="button"
                 :loading="togglingGroupKey === activeGroupSummary.key"
-                :disabled="togglingGroupKey !== null"
+                :disabled="togglingGroupKey !== null || batchToggling"
                 @click="toggleCurrentGroup(true)"
               >
                 <Power :size="14" />{{ tr('启用整组') }}
               </AppButton>
               <AppButton
-                v-if="activeGroupSummary.activeCount > 0"
+                v-if="canConnectPlatform && activeGroupSummary.activeCount > 0"
                 variant="soft"
                 size="sm"
                 type="button"
                 :loading="togglingGroupKey === activeGroupSummary.key"
-                :disabled="togglingGroupKey !== null"
+                :disabled="togglingGroupKey !== null || batchToggling"
                 @click="toggleCurrentGroup(false)"
               >
                 <Power :size="14" />{{ tr('停用整组') }}
@@ -1458,6 +1708,98 @@ onUnmounted(() => {
         <AppButton variant="primary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加第一个配置') }}</AppButton>
       </div>
     </section>
+    <ElDialog
+      class="resource-library-dialog"
+      :model-value="showBatchDiscount"
+      :title="tr('统一设置收费倍率')"
+      width="min(480px, calc(100vw - 32px))"
+      align-center
+      append-to-body
+      destroy-on-close
+      :show-close="!batchDiscountSaving"
+      :close-on-click-modal="!batchDiscountSaving"
+      :close-on-press-escape="!batchDiscountSaving"
+      @update:model-value="value => { if (!value) closeBatchDiscount() }"
+    >
+      <form class="batch-discount-form" @submit.prevent="submitBatchDiscount">
+        <div class="batch-discount-field">
+          <span>{{ tr('生效范围') }}</span>
+          <div class="batch-discount-scopes" role="radiogroup" :aria-label="tr('生效范围')">
+            <button
+              v-if="activeGroupSummary && pricedGroupConfigs.length"
+              type="button"
+              class="batch-discount-scope-btn"
+              :class="{ 'is-active': batchDiscountScope === 'group' }"
+              :aria-pressed="batchDiscountScope === 'group'"
+              :disabled="batchDiscountSaving"
+              @click="batchDiscountScope = 'group'"
+            >
+              <strong>{{ tr('当前渠道分组') }}</strong>
+              <small>{{ activeGroupSummary.shortName }} · {{ pricedGroupConfigs.length }} {{ tr('个模型') }}</small>
+            </button>
+            <button
+              type="button"
+              class="batch-discount-scope-btn"
+              :class="{ 'is-active': batchDiscountScope === 'category' }"
+              :aria-pressed="batchDiscountScope === 'category'"
+              :disabled="batchDiscountSaving"
+              @click="batchDiscountScope = 'category'"
+            >
+              <strong>{{ tr('当前分类全部') }}</strong>
+              <small>{{ selectedCategory.label }} · {{ pricedCategoryConfigs.length }} {{ tr('个模型') }}</small>
+            </button>
+            <button
+              v-if="pricedAllConfigs.length > pricedCategoryConfigs.length"
+              type="button"
+              class="batch-discount-scope-btn"
+              :class="{ 'is-active': batchDiscountScope === 'all' }"
+              :aria-pressed="batchDiscountScope === 'all'"
+              :disabled="batchDiscountSaving"
+              @click="batchDiscountScope = 'all'"
+            >
+              <strong>{{ tr('全部模型配置') }}</strong>
+              <small>{{ tr('全部分类') }} · {{ pricedAllConfigs.length }} {{ tr('个模型') }}</small>
+            </button>
+          </div>
+        </div>
+
+        <label class="batch-discount-field">
+          <span>{{ tr('收费倍率（1=原价，0.9=9折，大于 1=加价倍数）') }}</span>
+          <input
+            v-model="batchDiscountValue"
+            name="batch-billing-multiplier"
+            type="text"
+            inputmode="decimal"
+            :disabled="batchDiscountSaving"
+            :placeholder="tr('例如 1、0.8、1.2')"
+            required
+          />
+        </label>
+
+        <div class="batch-discount-presets" role="group" :aria-label="tr('常用倍率')">
+          <button
+            v-for="preset in BATCH_DISCOUNT_PRESETS"
+            :key="preset"
+            type="button"
+            class="batch-discount-preset-btn"
+            :class="{ 'is-active': batchDiscountValue.trim() === preset }"
+            :disabled="batchDiscountSaving"
+            @click="batchDiscountValue = preset; batchDiscountError = ''"
+          >{{ preset }}x</button>
+        </div>
+
+        <p class="batch-discount-hint">{{ tr('仅统一更新收费倍率，不覆盖平台同步的基准单价，也不改变模型启停状态。') }}</p>
+        <p v-if="batchDiscountError" class="platform-connection-error" role="alert">{{ batchDiscountError }}</p>
+
+        <div class="platform-connection-footer">
+          <AppButton type="button" variant="secondary" :disabled="batchDiscountSaving" @click="closeBatchDiscount">{{ tr('取消') }}</AppButton>
+          <AppButton type="submit" variant="primary" :loading="batchDiscountSaving" :disabled="batchDiscountSaving || !batchDiscountTargets.length">
+            {{ tr('应用到 {p0} 个模型', { p0: batchDiscountTargets.length }) }}
+          </AppButton>
+        </div>
+      </form>
+    </ElDialog>
+
     <div v-if="showCreate" class="model-modal-backdrop" @click.self="showCreate = false">
       <form
         ref="modelDialog"
@@ -2039,4 +2381,21 @@ onUnmounted(() => {
 .pricing-enable-sub-btn:hover { background: var(--app-accent-soft); }
 .pricing-sub-toggle-btn { padding: 2px 8px; border: 1px solid var(--app-border); border-radius: 6px; background: var(--app-surface); color: var(--app-text-muted); font-size: 10.5px; cursor: pointer; }
 .pricing-sub-toggle-btn:hover { color: var(--app-text); border-color: var(--app-border-strong, #cfd3df); }
+.model-section-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.batch-discount-form { display: grid; gap: 14px; padding: 18px 22px 22px; color: var(--app-text); }
+.batch-discount-field { display: grid; gap: 8px; font-size: 12px; font-weight: 600; color: var(--app-text); }
+.batch-discount-field input { width: 100%; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface); color: var(--app-text); font: inherit; font-weight: 500; transition: border-color .15s ease, box-shadow .15s ease; }
+.batch-discount-field input:focus-visible { outline: none; border-color: var(--app-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-accent) 14%, transparent); }
+.batch-discount-scopes { display: grid; gap: 8px; }
+.batch-discount-scope-btn { display: grid; gap: 2px; padding: 10px 12px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface-muted); color: var(--app-text); text-align: left; cursor: pointer; font: inherit; transition: border-color .15s ease, background-color .15s ease; }
+.batch-discount-scope-btn strong { font-size: 12.5px; font-weight: 650; }
+.batch-discount-scope-btn small { font-size: 11px; font-weight: 450; color: var(--app-text-muted); }
+.batch-discount-scope-btn:hover:not(:disabled) { border-color: var(--app-accent); }
+.batch-discount-scope-btn.is-active { border-color: var(--app-accent); background: var(--app-accent-soft); }
+.batch-discount-scope-btn.is-active strong { color: var(--app-accent); }
+.batch-discount-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.batch-discount-preset-btn { height: 28px; padding: 0 10px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-surface-muted); color: var(--app-text-secondary); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; transition: border-color .14s ease, color .14s ease, background-color .14s ease; }
+.batch-discount-preset-btn:hover:not(:disabled) { border-color: var(--app-accent); color: var(--app-accent); }
+.batch-discount-preset-btn.is-active { border-color: var(--app-accent); color: var(--app-accent); background: var(--app-accent-soft); }
+.batch-discount-hint { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--app-text-muted); }
 </style>

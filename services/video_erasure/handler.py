@@ -43,6 +43,31 @@ from utils.messages import localized_message
 
 logger = logging.getLogger(__name__)
 POLL_INTERVAL_SECONDS = 3.0
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+async def _stream_file_slice(
+    path: Path,
+    *,
+    offset: int = 0,
+    length: int | None = None,
+    chunk_size: int = _UPLOAD_CHUNK_BYTES,
+):
+    fh = await asyncio.to_thread(path.open, "rb")
+    try:
+        if offset > 0:
+            await asyncio.to_thread(fh.seek, offset)
+        remaining = length
+        while remaining is None or remaining > 0:
+            read_size = chunk_size if remaining is None else min(chunk_size, remaining)
+            chunk = await asyncio.to_thread(fh.read, read_size)
+            if not chunk:
+                break
+            if remaining is not None:
+                remaining -= len(chunk)
+            yield chunk
+    finally:
+        await asyncio.to_thread(fh.close)
 
 
 @asynccontextmanager
@@ -57,12 +82,12 @@ async def _materialize_source(source_media_ref: str):
         await oss.download_to_file(source_media_ref, tmp_path)
         yield tmp_path
     finally:
-        tmp_path.unlink(missing_ok=True)
+        await asyncio.to_thread(tmp_path.unlink, True)
 
 
 async def _upload_direct_wenew(client: httpx.AsyncClient, base_url: str, api_key: str, path: Path, filename: str) -> str:
     root = base_url.rstrip("/").split("/api/v1/", 1)[0].removesuffix("/api/v1")
-    size = path.stat().st_size
+    size = await asyncio.to_thread(lambda: path.stat().st_size)
     headers = {"Authorization": f"Bearer {api_key}"}
     sign = await client.post(f"{root}/api/v1/upload/sign", headers=headers, json={"filename": filename, "size_bytes": size})
     if sign.is_error:
@@ -72,17 +97,27 @@ async def _upload_direct_wenew(client: httpx.AsyncClient, base_url: str, api_key
     parts = ticket.get("parts")
     if isinstance(parts, list) and parts:
         part_size = int(ticket.get("part_size_bytes") or size)
-        with path.open("rb") as fh:
-            for part in parts:
-                part_num = int(part["part_number"])
-                fh.seek((part_num - 1) * part_size)
-                put_resp = await client.put(part["upload_url"], content=fh.read(part_size), headers=dict(part.get("headers") or upload_headers))
-                put_resp.raise_for_status()
+        for part in parts:
+            part_num = int(part["part_number"])
+            part_offset = max(0, (part_num - 1) * part_size)
+            part_length = max(0, min(part_size, size - part_offset)) if part_size > 0 else 0
+            part_headers = dict(part.get("headers") or upload_headers)
+            part_headers.setdefault("Content-Length", str(part_length))
+            put_resp = await client.put(
+                part["upload_url"],
+                content=_stream_file_slice(path, offset=part_offset, length=part_length),
+                headers=part_headers,
+            )
+            put_resp.raise_for_status()
     else:
         upload_headers.setdefault("Content-Type", "video/mp4")
-        with path.open("rb") as fh:
-            put_resp = await client.put(ticket["upload_url"], content=fh.read(), headers=upload_headers)
-            put_resp.raise_for_status()
+        upload_headers.setdefault("Content-Length", str(size))
+        put_resp = await client.put(
+            ticket["upload_url"],
+            content=_stream_file_slice(path, length=size),
+            headers=upload_headers,
+        )
+        put_resp.raise_for_status()
     upload_id = ticket.get("upload_id")
     if not isinstance(upload_id, str) or not upload_id:
         raise RuntimeError(localized_message("视频上传未返回 upload_id"))
@@ -97,15 +132,18 @@ async def _download_result_video(download_url: str) -> tuple[Path, int]:
         async with httpx.AsyncClient(timeout=300, follow_redirects=True) as client:
             async with client.stream("GET", download_url) as response:
                 response.raise_for_status()
-                with tmp_path.open("wb") as handle:
-                    async for chunk in response.aiter_bytes(1024 * 1024):
+                handle = await asyncio.to_thread(tmp_path.open, "wb")
+                try:
+                    async for chunk in response.aiter_bytes(_UPLOAD_CHUNK_BYTES):
                         total += len(chunk)
-                        handle.write(chunk)
+                        await asyncio.to_thread(handle.write, chunk)
+                finally:
+                    await asyncio.to_thread(handle.close)
         if total <= 0:
             raise RuntimeError(localized_message("处理后的视频文件为空"))
         return tmp_path, total
     except Exception:
-        tmp_path.unlink(missing_ok=True)
+        await asyncio.to_thread(tmp_path.unlink, True)
         raise
 
 

@@ -1,15 +1,39 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from auth.deps import AuthContext, require_roles, require_task_access
-from controllers.ai_task import ai_task_controller
+from auth.deps import AuthContext, get_auth_context, require_roles, require_task_access
+from controllers.ai_task import MAX_BATCH_TASK_IDS, ai_task_controller
 from schemas.ai_task import AiTaskOut
+from utils.messages import localized_message
 from utils.response_format import ResponseSchema
 
 router = APIRouter()
 
 _EDITOR = Depends(require_roles("admin", "creator"))
+
+
+@router.get(
+    "/batch",
+    summary="批量查询任务状态",
+    response_model=ResponseSchema[dict[str, AiTaskOut]],
+)
+async def get_tasks_batch(
+    ids: str = Query("", max_length=8192, description="逗号分隔的任务 UUID 列表"),
+    ctx: AuthContext = Depends(get_auth_context),
+):
+    raw_tokens = [part.strip() for part in (ids or "").split(",") if part.strip()]
+    unique_tokens = list(dict.fromkeys(raw_tokens))
+    if len(unique_tokens) > MAX_BATCH_TASK_IDS:
+        raise HTTPException(status_code=422, detail=localized_message("单次批量查询任务数量不能超过 100 个"))
+    parsed_ids: list[UUID] = []
+    for token in unique_tokens:
+        try:
+            parsed_ids.append(UUID(token))
+        except ValueError:
+            raise HTTPException(status_code=422, detail=localized_message("无效的任务 ID")) from None
+    tasks = await ai_task_controller.get_batch(parsed_ids, ctx)
+    return ResponseSchema(data=tasks)
 
 
 @router.get(

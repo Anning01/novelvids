@@ -107,7 +107,7 @@ const selectedGenerationScenes = computed(() => {
   if (!model) return []
   return eligibleScenes.value
     .filter(scene => selectedIds.value.includes(scene.id))
-    .map(scene => ({ ...scene, duration: modelDuration(scene.duration, model.capabilities) }))
+    .map(scene => ({ ...scene, duration: modelDuration(scene.duration, model.capabilities, selectedResolution.value) }))
 })
 const totalDuration = computed(() => selectedGenerationScenes.value.reduce((sum, scene) => sum + scene.duration, 0))
 const estimatedTotal = computed(() => selectedGenerationScenes.value.reduce((sum, scene) => sum + estimateVideoCost(

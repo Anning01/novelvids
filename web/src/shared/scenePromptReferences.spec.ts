@@ -94,16 +94,21 @@ describe('scenePromptReferences', () => {
   })
 })
 
-it('preserves library identity and stable mention address when reopening saved references', async () => {
+it('preserves library identity, audio references, and stable mention address when reopening saved references', async () => {
   const { readVideoReferenceMedia } = await import('./scenePromptReferences')
   const saved = readVideoReferenceMedia([
     { type: 'video', url: 'https://cdn.invalid/motion.mp4', mention_url: 'uploads/1/motion.mp4', library_resource_id: 7, name: 'Motion', duration: 4 },
     { type: 'image', url: '/media/legacy.png' },
     { type: 'video', url: '/media/invalid.mp4', library_resource_id: -1 },
-    { type: 'audio', url: '/media/a.wav' },
+    { type: 'audio', url: '/media/a.wav', name: '音频1', mention_name: '音频1', duration: 5.5 },
+    { type: 'text', url: '/media/a.txt' },
   ])
-  expect(saved).toHaveLength(3)
+  expect(saved).toHaveLength(4)
   expect(saved[0]).toMatchObject({ library_resource_id: 7, mention_url: 'uploads/1/motion.mp4', duration: 4 })
   expect(saved[1]?.library_resource_id).toBeUndefined()
   expect(saved[2]?.library_resource_id).toBeUndefined()
+  expect(saved[3]).toMatchObject({ type: 'audio', url: '/media/a.wav', name: '音频1', mention_name: '音频1', duration: 5.5 })
+  expect(videoReferenceMentionSyntax(saved[3]!)).toBe('@{参考音频:%2Fmedia%2Fa.wav}')
+  expect(referencedVideoMedia('鼓点跟随 @{参考音频:%2Fmedia%2Fa.wav}', saved)).toEqual([saved[3]])
+  expect(referencedVideoMedia('鼓点跟随 @音频1 推进', saved)).toEqual([saved[3]])
 })

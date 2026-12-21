@@ -12,20 +12,28 @@ export function isSystemReferenceMedia(reference: Pick<VideoReferenceMedia, 'url
   return reference.url.startsWith('/api/') && reference.url.endsWith('/blocking-image')
 }
 
-export function sequentialReferenceLabel(kind: 'image' | 'video', number: number): string {
-  return `${kind === 'image' ? tr('图片') : tr('视频')}${number}`
+export function sequentialReferenceLabel(kind: 'image' | 'video' | 'audio', number: number): string {
+  return `${kind === 'image' ? tr('图片') : kind === 'audio' ? tr('音频') : tr('视频')}${number}`
 }
 
 /**
  * Normalize uploaded/selected reference media so user items are always named sequentially
- * by type (图片1, 图片2... / 视频1, 视频2...), never exposing raw OS/chat filenames.
+ * by type (图片1, 图片2... / 视频1, 视频2... / 音频1, 音频2...), never exposing raw OS/chat filenames.
  */
-export function normalizeSequentialReferenceMedia<T extends VideoReferenceMedia = VideoReferenceMedia>(items: readonly T[]): Array<T & Pick<VideoReferenceMedia, 'name' | 'mention_name'>> {
+export function normalizeSequentialReferenceMedia<T extends VideoReferenceMedia = VideoReferenceMedia>(
+  items: readonly T[],
+  options: { audioOffset?: number } = {},
+): Array<T & Pick<VideoReferenceMedia, 'name' | 'mention_name'>> {
   let imageNumber = 0
   let videoNumber = 0
+  let audioNumber = Math.max(0, Math.trunc(options.audioOffset ?? 0))
   return items.map((item) => {
     if (isSystemReferenceMedia(item)) return item
-    const nextNumber = item.type === 'video' ? ++videoNumber : ++imageNumber
+    const nextNumber = item.type === 'video'
+      ? ++videoNumber
+      : item.type === 'audio'
+        ? ++audioNumber
+        : ++imageNumber
     const label = sequentialReferenceLabel(item.type, nextNumber)
     if (item.name === label && item.mention_name === label) return item
     return {

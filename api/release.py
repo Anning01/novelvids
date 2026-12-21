@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from api.config import require_studio_owner
-from services.releases import LOCAL, git_runtime_info, refresh_local_release, version_key
+from services.releases import LOCAL, git_runtime_info, refresh_local_release, resolve_installed_version, version_key
 from services.releases.status import latest_release, updater
 from utils.response_format import ResponseSchema
 
@@ -28,7 +28,7 @@ async def status(response: Response, force: bool = Query(default=False)):
     response.headers["Cache-Control"] = "no-store"
     latest = await latest_release(force=force)
     upd = await updater()
-    installed_ver = LOCAL["version"]
+    installed_ver = resolve_installed_version(latest)
     has_update = False
     if latest and latest.get("version"):
         try:

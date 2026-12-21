@@ -13,6 +13,7 @@ import AppButton from '@/components/AppButton.vue'
 import AppSegmentedSwitch from '@/components/AppSegmentedSwitch.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
+import { maxVideoDuration, modelDuration } from '@/shared/videoDuration'
 import AgentActivity from '@/features/creation-agent/AgentActivity.vue'
 import { useAuthStore } from '@/features/auth/authStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
@@ -68,17 +69,26 @@ const resolutions = computed(() => taskType.value === 'video' ? videoModel.value
 const durations = computed(() => {
   const caps = videoModel.value?.capabilities
   if (!caps) return []
-  if (caps.duration_choices?.length) return caps.duration_choices.map(String)
-  return Array.from({ length: caps.duration_max - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
+  const maxDuration = maxVideoDuration(caps, resolution.value)
+  if (caps.duration_choices?.length) {
+    const allowed = caps.duration_choices.filter(value => value <= maxDuration)
+    return (allowed.length ? allowed : caps.duration_choices).map(String)
+  }
+  return Array.from({ length: maxDuration - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
 })
 const referenceLimits = computed(() => {
-  if (taskType.value === 'image') return { image: 10, video: 0 }
+  if (taskType.value === 'image') return { image: 10, video: 0, audio: 0 }
   const caps = videoModel.value?.capabilities
-  return { image: caps?.max_reference_images ?? 0, video: caps?.max_reference_videos ?? 0 }
+  return {
+    image: caps?.max_reference_images ?? 0,
+    video: caps?.max_reference_videos ?? 0,
+    audio: caps?.max_reference_audios ?? 0,
+  }
 })
 const uploadAccept = computed(() => [
   referenceLimits.value.image > 0 && 'image/*',
   referenceLimits.value.video > 0 && 'video/*',
+  referenceLimits.value.audio > 0 && 'audio/mpeg,audio/mp3,audio/wav,audio/x-wav,.mp3,.wav',
 ].filter(Boolean).join(','))
 const quoteInput = computed(() => {
   if (!model.value || !ratio.value || !resolution.value || !gifParametersValid.value) return null
@@ -145,10 +155,14 @@ watch(imageModel, value => {
 function normalizeGifInterval() {
   if (gifIntervalValid.value) frameInterval.value = Math.min(gifIntervalMax.value, Math.round(Number(frameInterval.value) / gifIntervalStep.value) * gifIntervalStep.value)
 }
-watch([model, ratios, resolutions], () => {
+watch([model, ratios, resolutions, resolution], () => {
   if (!ratios.value.includes(ratio.value)) ratio.value = model.value?.capabilities.default_aspect_ratio === 'adaptive' ? ratios.value[0] ?? '' : model.value?.capabilities.default_aspect_ratio ?? ''
   if (!resolutions.value.includes(resolution.value)) resolution.value = resolutions.value[0] ?? ''
-  if (!durations.value.includes(duration.value)) duration.value = durations.value[0] ?? '5'
+  if (!durations.value.includes(duration.value)) {
+    const caps = videoModel.value?.capabilities
+    const clamped = caps ? String(modelDuration(Number(duration.value) || caps.duration_min, caps, resolution.value)) : ''
+    duration.value = durations.value.includes(clamped) ? clamped : (durations.value[0] ?? '5')
+  }
 })
 async function loadModels() {
   const current = epoch
@@ -216,18 +230,28 @@ async function upload(event: Event) {
   try {
     for (const file of files) {
       if (current !== epoch || selected !== modelId.value) return
-      const kind = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name) ? 'video' : 'image'
+      const kind = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name)
+        ? 'video'
+        : file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name)
+          ? 'audio'
+          : 'image'
       if (!isVideo && kind !== 'image') {
         throw new Error('图片创作仅支持参考图片')
       }
       const maximum = limits[kind]
       if (maximum <= 0) {
-        throw new Error(kind === 'video' ? tr('当前模型不支持参考视频，请切换支持参考视频的模型') : tr('当前模型不支持参考图片'))
+        throw new Error(kind === 'video'
+          ? tr('当前模型不支持参考视频，请切换支持参考视频的模型')
+          : kind === 'audio'
+            ? tr('当前模型不支持参考音频，请切换支持参考音频的模型')
+            : tr('当前模型不支持参考图片'))
       }
       if (references.value.filter(item => item.type === kind).length >= maximum) {
         throw new Error(kind === 'image'
           ? tr('当前模型最多接收 {p0} 张参考图片', { p0: maximum })
-          : tr('当前模型最多接收 {p0} 个参考视频', { p0: maximum }))
+          : kind === 'audio'
+            ? tr('当前模型最多接收 {p0} 段参考音频', { p0: maximum })
+            : tr('当前模型最多接收 {p0} 个参考视频', { p0: maximum }))
       }
       const result = await api.uploadVideoReference(file, Number(selected))
       if (current !== epoch || selected !== modelId.value) return

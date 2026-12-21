@@ -1,9 +1,9 @@
 {
-  "version": "3.0.0",
+  "version": "3.7.0",
   "minimum": {
     "pixel_tier_images": "1.1.0"
   },
-  "summary": "工作台 3.0.0，新增视觉风格库、分镜空间定位图和短剧出海译制，支持批量重绘资产与按镜头编辑分镜。",
-  "summary_en": "Studio 3.0.0 adds a visual style library, shot blocking maps, multilingual dubbing and subtitles, batch asset regeneration, and shot-level editing.",
+  "summary": "工作台 3.7.0，支持 Cat Connect 一键授权与默认模型自动绑定、模型批量开关与统一倍率、参考音频自动编号引用、按分辨率限制视频时长及任务批量轮询与流式上传优化。",
+  "summary_en": "Studio 3.7.0 adds Cat Connect one-click authorization with automatic default binding, batch model toggles and rate multipliers, reference audio auto-mentions, per-resolution video duration caps, and batched task polling with streaming uploads.",
   "update_format": 1
 }

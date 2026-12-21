@@ -114,7 +114,14 @@ function upsertVariant(variant: AssetVariant) {
   emit('loaded', variants.value)
 }
 
-defineExpose({ upsertVariant })
+function syncVariant(variant: AssetVariant) {
+  const existingIndex = variants.value.findIndex(item => item.id === variant.id)
+  if (existingIndex === -1) variants.value.push(variant)
+  else variants.value.splice(existingIndex, 1, variant)
+  emit('loaded', variants.value)
+}
+
+defineExpose({ upsertVariant, syncVariant })
 
 async function removeVariant(variant: AssetVariant) {
   if (!await appConfirm({

@@ -31,6 +31,7 @@ import { sceneAssetIds } from '../graph/sceneAssets'
 import { activeVideoForScene, isTerminalVideo, sceneHasRunningVideo, sceneWithActiveVideo } from '../graph/videoVersions'
 import { assetImageMediaMetadata, assetSelectedImageCandidates, assetForWorkbenchNode, assetNodeKey, assetTypeLabel, isReusableAssetPlaceholder, patchAssetImageMediaMetadata, REUSABLE_ASSET_PLACEHOLDER_KEY } from '../config/assetConfig'
 import { newImageSettings, newVideoSettings } from '../config/generationPreferences'
+import { useAuthStore } from '@/features/auth/authStore'
 import { normalizeWatermarkConfig, type WatermarkConfig } from '../config/watermarkConfig'
 import { moveOrder, normalizeComposerConfig, orderedComposerInputs, type ComposerConfig, type ComposerMoveDirection } from '../config/composerConfig'
 import { nodeCapabilities } from '../config/nodeCapabilities'
@@ -147,6 +148,7 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     modelOptions: [] as EnumItem[],
     videoModelOptions: [] as VideoGenerationModel[],
     imageModelOptions: [] as ImageGenerationModel[],
+    cachedModelsTeamKey: null as string | null,
     nodes: [] as WorkbenchNode[],
     removedAgentDrafts: {} as Record<string, WorkbenchNode>,
     edges: [] as WorkbenchEdge[],
@@ -462,12 +464,26 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       this.loading = true; this.novelId = novelId; this.chapterId = chapterId
       this.assetGenerationErrors = {}
       this.removedAgentDrafts = {}
-      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.assetGenerations = {}; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.videoModelOptions = []; this.imageModelOptions = []; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
+      this.nodes = []; this.edges = []; this.manualNodes = []; this.mediaEdges = []; this.history = []; this.future = []; this.assetGenerations = {}; this.busySceneIds = []; this.busyComposerKeys = []; this.pollingVideoIds = []; this.pollingRemakeTaskId = null; this.projectConfig = defaultProjectConfig(); this.remakeSource = null; this.viewport = { x: 0, y: 0, zoom: 1 }; this.clearSelection()
+      let teamKey = ''
+      try {
+        teamKey = String(useAuthStore().activeTeamId ?? '')
+      } catch {
+        teamKey = ''
+      }
+      if (this.cachedModelsTeamKey !== teamKey) {
+        this.videoModelOptions = []
+        this.imageModelOptions = []
+        this.modelOptions = []
+        this.cachedModelsTeamKey = null
+      }
+      const hasCachedModels = this.cachedModelsTeamKey === teamKey
+        && (this.videoModelOptions.length > 0 || this.imageModelOptions.length > 0)
       try {
         const [bootstrapResponse, videoConfigResponse, imageConfigResponse, activeGenerations] = await Promise.all([
           bootstrap ?? api.workbenchBootstrap(novelId, chapterId),
-          api.videoGenerationModels(),
-          api.imageGenerationModels(),
+          hasCachedModels ? Promise.resolve({ data: this.videoModelOptions }) : api.videoGenerationModels(),
+          hasCachedModels ? Promise.resolve({ data: this.imageModelOptions }) : api.imageGenerationModels(),
           api.activeAssetGenerations(novelId),
         ])
         if (!this.loadEpoch.isCurrent(epoch)) return
@@ -479,10 +495,34 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
         this.videoModelOptions = videoConfigResponse.data
         this.modelOptions = this.videoModelOptions.map(item => toGroupedWorkbenchOption(item))
         this.imageModelOptions = imageConfigResponse.data
+        this.cachedModelsTeamKey = teamKey
         this.videos = bootstrapResponse.data.videos
         this.rebuildGraph()
         const savedNodes = this.loadSavedLayout(bootstrapResponse.data.canvas_layout)
         this.resumeAssetGenerations(activeGenerations.data, savedNodes)
+        if (hasCachedModels) {
+          void Promise.all([
+            Promise.resolve(api.videoGenerationModels()),
+            Promise.resolve(api.imageGenerationModels()),
+          ]).then(([freshVideos, freshImages]) => {
+            if (!this.loadEpoch.isCurrent(epoch) || !freshVideos?.data || !freshImages?.data) return
+            const changed = JSON.stringify(freshVideos.data) !== JSON.stringify(this.videoModelOptions)
+              || JSON.stringify(freshImages.data) !== JSON.stringify(this.imageModelOptions)
+            this.videoModelOptions = freshVideos.data
+            this.modelOptions = this.videoModelOptions.map(item => toGroupedWorkbenchOption(item))
+            this.imageModelOptions = freshImages.data
+            this.cachedModelsTeamKey = teamKey
+            if (changed) {
+              for (const item of this.nodes) {
+                if (item.kind === 'shot') {
+                  item.data = { ...item.data, modelOptions: this.modelOptions, videoModelOptions: this.videoModelOptions }
+                } else if (item.kind === 'asset') {
+                  item.data = { ...item.data, imageModelOptions: this.imageModelOptions }
+                }
+              }
+            }
+          }).catch(() => undefined)
+        }
         Object.entries(this.videos).forEach(([sceneId, videos]) => videos
           .filter(video => !isTerminalVideo(video))
           .forEach(video => { void this.resumeVideoPolling(Number(sceneId), video.id) }))
@@ -1041,10 +1081,16 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
       const saved = readVideoReferenceMedia(this.scenes.find(item => item.id === sceneId)?.metadata?.video_reference_media)
         .filter(item => item.library_resource_id)
       const references = disambiguateMaterialMentionNames(sources.map(value => ({ ...value, name: value.node!.title.trim() || value.node!.key })))
-        .filter(value => ['video_media', 'image_media'].includes(value.node!.kind) && Number(value.node!.data.library_resource_id)
-          && (!value.edge.config?.inputMode || ['auto', value.node!.kind === 'image_media' ? 'reference_image' : 'reference_video'].includes(String(value.edge.config.inputMode))))
-        .map(value => ({ type: (value.node!.kind === 'video_media' ? 'video' : 'image') as 'video' | 'image', url: String(value.node!.data.storage_ref || value.node!.data.url), name: value.name, mention_name: value.name,
-          library_resource_id: Number(value.node!.data.library_resource_id), duration: Number(value.node!.data.durationSeconds) || undefined }))
+        .filter(value => ['video_media', 'image_media', 'audio_media'].includes(value.node!.kind) && Number(value.node!.data.library_resource_id)
+          && (!value.edge.config?.inputMode || ['auto', value.node!.kind === 'image_media' ? 'reference_image' : value.node!.kind === 'audio_media' ? 'reference_audio' : 'reference_video'].includes(String(value.edge.config.inputMode))))
+        .map(value => ({
+          type: (value.node!.kind === 'video_media' ? 'video' : value.node!.kind === 'audio_media' ? 'audio' : 'image') as 'video' | 'image' | 'audio',
+          url: String(value.node!.data.storage_ref || value.node!.data.url),
+          name: value.name,
+          mention_name: value.name,
+          library_resource_id: Number(value.node!.data.library_resource_id),
+          duration: Number(value.node!.data.durationSeconds) || undefined,
+        }))
       const unique = new Map<number, VideoReferenceMedia>()
       for (const reference of [...saved, ...references]) {
         const id = reference.library_resource_id!
@@ -1163,11 +1209,19 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
     setMediaResource(key: string, resource: AudioReference | DigitalHuman) {
       const item = this.nodeByKey(key)
       if (!item || (item.kind !== 'audio_reference' && item.kind !== 'digital_human')) return
+      const previousReference = item.kind === 'audio_reference' ? sceneReferenceFromNode(item, this.videos) : null
       this.checkpoint()
       item.data.resource = resource
       item.title = item.kind === 'audio_reference' && 'nickname' in resource ? resource.nickname : 'occupation' in resource ? `${resource.country} · ${resource.occupation}` : item.title
       this.manualNodes = this.nodes.filter(isPersistableManualNode)
       this.persistLayout()
+      if (item.kind === 'audio_reference') {
+        for (const edgeItem of this.mediaEdges) {
+          if (edgeItem.source !== key || edgeItem.type !== 'asset_reference') continue
+          const targetNode = this.nodeByKey(edgeItem.target)
+          if (targetNode?.kind === 'shot') void this.syncShotReferenceMedia(targetNode.id, previousReference)
+        }
+      }
       notice.success(item.kind === 'audio_reference' ? tr('参考音频已选择') : tr('数字人已选择'))
     },
     addNote(position?: Point) {
@@ -1431,6 +1485,151 @@ export const useWorkbenchStore = defineStore('novel-workbench', {
                 ? tr('视频已加入成片输入')
                 : tr('参考资源已连接到视频'))
       return true
+    },
+    connectMediaNodes(
+      sources: string[],
+      target: string,
+      handles: { sourceHandle?: string | null; targetHandle?: string | null } = {},
+    ): number {
+      const uniqueSources = [...new Set(sources.filter(key => Boolean(key) && key !== target))]
+      if (!uniqueSources.length) return 0
+      if (uniqueSources.length === 1) {
+        return this.connectMediaNode(uniqueSources[0]!, target, handles) ? 1 : 0
+      }
+      const targetNode = this.nodeByKey(target)
+      if (!targetNode) return 0
+      if (!nodeCapabilities(targetNode.kind).target && workbenchNodeHandles(targetNode.kind, targetNode.data).target.length === 0) return 0
+      if (targetNode.kind === 'video_enhancement') {
+        return this.connectMediaNode(uniqueSources[0]!, target, handles) ? 1 : 0
+      }
+      const hasExplicitHandles = Boolean(handles.sourceHandle || handles.targetHandle)
+      const usesHandles = (sourceHandle: string, targetHandle: string) => !hasExplicitHandles
+        || (handles.sourceHandle === sourceHandle && handles.targetHandle === targetHandle)
+
+      let sceneToSave: Scene | null = null
+      let nextAssetIds: number[] | null = null
+      let nextVariantBindings: Record<string, number | null | (number | null)[]> | null = null
+      let sceneDirty = false
+      const pendingEdges: WorkbenchEdge[] = []
+      const pendingMediaSources = new Set<string>()
+      let needsShotRefSync = false
+      let connectedCount = 0
+      let nextStamp = nextMediaEdgeStamp(this.edges)
+      let composerOrderBase = this.mediaEdges.filter(item => item.target === target && item.targetHandle !== 'watermark-input').length
+
+      for (const source of uniqueSources) {
+        const sourceNode = this.nodeByKey(source)
+        if (!sourceNode || !nodeCapabilities(sourceNode.kind).source) continue
+        const isShotSelfReference = sourceNode.kind === 'shot'
+          && targetNode.kind === 'shot'
+          && source !== target
+          && handles.sourceHandle === 'asset-output'
+          && handles.targetHandle === 'asset-input'
+          && Boolean(shotCompletedActiveVideo(sourceNode, this.videos))
+        const isShotReference = targetNode.kind === 'shot'
+          && ((['asset', 'audio_reference', 'digital_human', 'image_media', 'video_media', 'audio_media', 'video_result'].includes(sourceNode.kind)
+            && usesHandles('asset-output', 'asset-input'))
+            || isShotSelfReference)
+        const isAssetReference = targetNode.kind === 'asset'
+          && ['asset', 'digital_human', 'image_media'].includes(sourceNode.kind)
+          && source !== target
+          && usesHandles('asset-output', 'asset-input')
+        const isSheetReference = targetNode.kind === 'image_media'
+          && isAutoSceneReferenceNode(targetNode)
+          && targetNode.data.mention_url === SHEET_ID
+          && ['asset', 'digital_human', 'image_media'].includes(sourceNode.kind)
+          && source !== target
+          && usesHandles('asset-output', 'asset-input')
+        const isComposerShot = targetNode.kind === 'video_composer'
+          && sourceNode.kind === 'shot'
+          && usesHandles('sequence-output', 'shot-input')
+        const isComposerVideo = targetNode.kind === 'video_composer'
+          && ['shot', 'video_result', 'video_media', 'video_enhancement'].includes(sourceNode.kind)
+          && usesHandles('output-output', 'video-input')
+        if (!isShotReference && !isAssetReference && !isSheetReference && !isComposerShot && !isComposerVideo) continue
+
+        if ((isShotReference || isSheetReference) && sourceNode.kind === 'asset') {
+          const scene: Scene | null = sceneToSave ?? (isSheetReference
+            ? (this.scenes.find(item => item.id === Number(targetNode.data.scene_id)) ?? null)
+            : (targetNode.data.scene as Scene | undefined) ?? null)
+          if (!scene) continue
+          if (this.edges.some(item => item.source === source && item.target === target)) continue
+          sceneToSave = scene
+          if (nextAssetIds === null) nextAssetIds = [...sceneAssetIds(scene)]
+          if (nextVariantBindings === null) nextVariantBindings = { ...readSceneVariantBindings(scene.metadata?.asset_variant_ids) }
+
+          const variantId = typeof sourceNode.data.variant_id === 'number' ? sourceNode.data.variant_id : null
+          const hasVariants = Boolean((sourceNode.data.asset as Asset | undefined)?.variants?.length)
+          if (!nextAssetIds.includes(sourceNode.id)) {
+            nextAssetIds.push(sourceNode.id)
+            if (variantId !== null || hasVariants) {
+              nextVariantBindings[sourceNode.id] = variantId
+            }
+            sceneDirty = true
+            connectedCount += 1
+            continue
+          }
+          // Same asset already bound (possibly via another variant in this batch or existing scene): merge variant selection
+          const assetObj = sourceNode.data.asset as Asset | undefined
+          const defaultVariantId = assetObj?.variants
+            ?.filter(v => this.chapter && v.chapter_numbers?.includes(this.chapter.number))
+            .sort((a, b) => b.id - a.id)[0]?.id ?? null
+          const existingSelection = Object.hasOwn(nextVariantBindings, sourceNode.id)
+            ? selectedVariantIds(nextVariantBindings[sourceNode.id])
+            : [defaultVariantId]
+          if (!existingSelection.includes(variantId)) {
+            nextVariantBindings[sourceNode.id] = compactVariantSelection([...existingSelection, variantId])
+            sceneDirty = true
+            connectedCount += 1
+            continue
+          }
+          if (!isSheetReference) continue
+        }
+
+        if (this.mediaEdges.some(item => item.source === source && item.target === target) || pendingMediaSources.has(source)) continue
+        pendingMediaSources.add(source)
+        const stamp = nextStamp++
+        const isOutputBinding = isComposerShot || isComposerVideo
+        const orderIndex = isOutputBinding ? composerOrderBase++ : 0
+        const edgeType = isOutputBinding ? 'output_binding' : 'asset_reference'
+        const item = edge(-stamp, `media-edge-${stamp}`, source, target, edgeType, orderIndex)
+        if (isAssetReference || isShotReference || isSheetReference) {
+          item.sourceHandle = 'asset-output'
+          item.targetHandle = 'asset-input'
+        } else if (isComposerShot) {
+          item.sourceHandle = 'sequence-output'
+          item.targetHandle = 'shot-input'
+        } else if (isComposerVideo) {
+          item.sourceHandle = 'output-output'
+          item.targetHandle = 'video-input'
+        }
+        pendingEdges.push(item)
+        if (isShotReference && sceneReferenceFromNode(sourceNode, this.videos)) {
+          needsShotRefSync = true
+        }
+        connectedCount += 1
+      }
+
+      if (!connectedCount) return 0
+      this.checkpoint()
+      if (pendingEdges.length) {
+        this.mediaEdges.push(...pendingEdges)
+        this.edges.push(...pendingEdges)
+        this.persistLayout()
+      }
+      if (sceneDirty && sceneToSave && nextAssetIds) {
+        const patch: Partial<Scene> = { asset_ids: nextAssetIds }
+        if (nextVariantBindings && Object.keys(nextVariantBindings).length) {
+          patch.metadata = { ...sceneToSave.metadata, asset_variant_ids: nextVariantBindings }
+        }
+        void this.saveScene(sceneToSave.id, patch)
+          .catch(error => notice.error(error instanceof Error ? error.message : tr('连接失败')))
+      }
+      if (needsShotRefSync) {
+        void this.syncShotReferenceMedia(targetNode.id)
+      }
+      notice.success(tr('已批量连接 {p0} 个资源', { p0: connectedCount }))
+      return connectedCount
     },
     deleteMediaEdge(edgeKey: string) {
       const connection = this.mediaEdges.find(item => item.key === edgeKey)

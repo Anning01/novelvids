@@ -3,7 +3,7 @@ import { tr, dateLocale } from '@/i18n'
 import { appConfirm } from '@/shared/confirmDialog'
 import { imageReferenceCount } from '@/shared/assetImageDependencies'
 
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Boxes,
   Check,
@@ -198,6 +198,9 @@ const autoDesigning = ref(false)
 let deferredVoiceAutosave = false
 const formHydrated = ref(false)
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+let inFlightAutoSave: Promise<void> | null = null
+let queuedAutoSaveContext: PendingAutoSaveContext | null = null
+let suppressAutoSaveCount = 0
 const promptTouched = ref(false)
 const promptLanguage = ref<'zh' | 'en'>('en')
 const promptSourceAsset = ref<Asset | null>(null)
@@ -218,7 +221,7 @@ const restoringRecordId = ref('')
 const deletingRecordId = ref('')
 const selectedVariant = ref<AssetVariant | null>(null)
 const variantDraft = ref<AssetVariantDraft | null>(null)
-const variantStripRef = ref<{ upsertVariant: (variant: AssetVariant) => void } | null>(null)
+const variantStripRef = ref<{ upsertVariant: (variant: AssetVariant) => void; syncVariant: (variant: AssetVariant) => void } | null>(null)
 const lightboxImage = ref('')
 const lightboxHistory = ref(false)
 const lightboxAlt = ref('')
@@ -903,7 +906,20 @@ function isCurrentGeneration(record: AssetGenerationRecord) {
   return Boolean(record.is_current || (record.images[0] && record.images[0] === generatedImage.value))
 }
 
+function suppressAutoSaveForTick() {
+  suppressAutoSaveCount++
+  void nextTick(() => {
+    suppressAutoSaveCount = Math.max(0, suppressAutoSaveCount - 1)
+  })
+}
+
 function selectVariantPreview(variant: AssetVariant | null) {
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer)
+    autoSaveTimer = null
+    void persistEdits(captureAutoSaveContext())
+  }
+  suppressAutoSaveForTick()
   formDrafts.set(activeFormKey(), captureFormSnapshot())
   selectedVariant.value = variant
   variantDraft.value = null
@@ -1017,6 +1033,7 @@ async function refreshGeneratedResult(assetId: number, variantId?: number) {
     const variants = (await api.assetVariants(assetId)).data
     const refreshedVariant = variants.find(item => item.id === variantId)
     if (refreshedVariant) {
+      suppressAutoSaveForTick()
       selectedVariant.value = refreshedVariant
       variantDraft.value = {
         id: refreshedVariant.id,
@@ -1404,28 +1421,32 @@ function onWindowKeydown(event: KeyboardEvent) {
   emit('close')
 }
 
-function buildBaseAssetMetadata(existingMetadata: Record<string, unknown>): Record<string, unknown> {
+function buildBaseAssetMetadata(
+  existingMetadata: Record<string, unknown>,
+  snapshot: AssetEditorFormSnapshot = captureFormSnapshot(),
+): Record<string, unknown> {
+  const groupPortrait = props.kind === 'character' && snapshot.reference_layout === 'group_portrait'
   const metadata: Record<string, unknown> = {
     ...existingMetadata,
-    creation_mode: mode.value,
-    clarity: imageParameters.value.clarity,
-    aspect_ratio: imageParameters.value.aspectRatio,
-    resolution: imageParameters.value.clarity,
-    output_format: imageParameters.value.outputFormat,
+    creation_mode: snapshot.creation_mode,
+    clarity: snapshot.image_parameters.clarity,
+    aspect_ratio: snapshot.image_parameters.aspect_ratio,
+    resolution: snapshot.image_parameters.clarity,
+    output_format: snapshot.image_parameters.output_format,
     generation_count: 1,
-    model_config_id: Number(modelId.value) || undefined,
-    generation_reference_images: [...referenceImages.value],
+    model_config_id: snapshot.model_config_id || undefined,
+    generation_reference_images: [...snapshot.generation_reference_images],
   }
   if (props.kind === 'character') {
     Object.assign(metadata, {
-      gender: isGroupPortrait.value ? '' : gender.value,
-      age_group: isGroupPortrait.value ? '' : age.value,
-      voice: isGroupPortrait.value ? '' : voice.value,
-      voice_reference_id: isGroupPortrait.value ? null : voiceReferenceId.value,
-      reference_layout: referenceLayout.value,
+      gender: groupPortrait ? '' : snapshot.gender,
+      age_group: groupPortrait ? '' : snapshot.age_group,
+      voice: groupPortrait ? '' : snapshot.voice,
+      voice_reference_id: groupPortrait ? null : snapshot.voice_reference_id,
+      reference_layout: snapshot.reference_layout,
     })
   } else if (props.kind === 'scene') {
-    metadata.reference_layout = referenceLayout.value === SCENE_SINGLE_VIEW ? SCENE_SINGLE_VIEW : SCENE_FOUR_VIEW
+    metadata.reference_layout = snapshot.reference_layout === SCENE_SINGLE_VIEW ? SCENE_SINGLE_VIEW : SCENE_FOUR_VIEW
   }
   return metadata
 }
@@ -1548,44 +1569,165 @@ async function autoDesignVoice() {
   }
 }
 
-async function persistEdits(targetAsset: Asset | null | undefined = props.asset, sourceAsset: Asset | null = promptSourceAsset.value) {
-  if (!targetAsset || !formHydrated.value) return
+function buildVariantMetadata(
+  existingMetadata: Record<string, unknown>,
+  snapshot: AssetEditorFormSnapshot,
+  generationReferenceImages: string[],
+): Record<string, unknown> {
+  return {
+    ...existingMetadata,
+    creation_mode: snapshot.creation_mode,
+    clarity: snapshot.image_parameters.clarity,
+    aspect_ratio: snapshot.image_parameters.aspect_ratio,
+    resolution: snapshot.image_parameters.clarity,
+    output_format: snapshot.image_parameters.output_format,
+    generation_count: snapshot.image_parameters.generation_count,
+    model_config_id: snapshot.model_config_id || undefined,
+    gender: snapshot.gender,
+    age_group: snapshot.age_group,
+    voice: snapshot.voice,
+    voice_reference_id: snapshot.voice_reference_id,
+    reference_layout: snapshot.reference_layout,
+    generation_reference_images: generationReferenceImages,
+    identity_reference_omitted: snapshot.identity_reference_omitted ?? false,
+    [VARIANT_EDITOR_FORM_KEY]: snapshot,
+  }
+}
+
+type PendingAutoSaveContext = {
+  asset: Asset | null | undefined
+  sourceAsset: Asset | null
+  variant: AssetVariant | null
+  draft: AssetVariantDraft | null
+  snapshot: AssetEditorFormSnapshot
+  hasPendingReferences: boolean
+  hydrated: boolean
+}
+
+function captureAutoSaveContext(
+  targetAsset: Asset | null | undefined = props.asset,
+  sourceAsset: Asset | null = promptSourceAsset.value,
+): PendingAutoSaveContext {
+  return {
+    asset: targetAsset,
+    sourceAsset,
+    variant: selectedVariant.value,
+    draft: variantDraft.value
+      ? { ...variantDraft.value, chapter_numbers: [...variantDraft.value.chapter_numbers] }
+      : null,
+    snapshot: captureFormSnapshot(),
+    hasPendingReferences: pendingReferenceImages.value.length > 0,
+    hydrated: formHydrated.value,
+  }
+}
+
+async function persistEdits(context: PendingAutoSaveContext = captureAutoSaveContext()) {
+  const targetAsset = context.asset
+  const sourceAsset = context.sourceAsset
+  if (!targetAsset || !context.hydrated) return
   if (autoDesigning.value) {
     deferredVoiceAutosave = true
     return
   }
-  if (autoSaving.value || voiceSaving.value || saving.value || generationRunning.value) return
-  if (selectedVariant.value || variantDraft.value || pendingReferenceImages.value.length) return
-  if (mode.value !== 'ai') return
-  if (!name.value.trim()) return
-  const targetId = targetAsset.id
-  const expectedBaseTraits = (sourceAsset?.id === targetId ? sourceAsset : targetAsset).base_traits ?? null
-  const existingMetadata = targetAsset.metadata && typeof targetAsset.metadata === 'object'
-    ? targetAsset.metadata as Record<string, unknown>
-    : {}
-  const payload: Partial<Asset> = {
-    asset_type: config.value.type,
-    canonical_name: name.value.trim(),
-    description: description.value.trim(),
-    base_traits: promptTouched.value
-      ? prompt.value.trim()
-      : (sourceAsset?.id === targetId ? sourceAsset?.base_traits : targetAsset.base_traits) || prompt.value.trim(),
-    metadata: buildBaseAssetMetadata(existingMetadata),
-    is_global: false,
+  if (autoSaving.value) {
+    queuedAutoSaveContext = context
+    return
   }
-  autoSaving.value = true
+  if (voiceSaving.value || saving.value || generationRunning.value) return
+  if (context.hasPendingReferences || context.snapshot.creation_mode !== 'ai') return
+  const run = async () => {
+    let savedVariant: AssetVariant | null = null
+    let savedAsset: Asset | null = null
+    if (context.variant && context.draft && !context.draft.is_new) {
+      if (!context.draft.name.trim()) return
+      const targetId = targetAsset.id
+      const targetVariant = context.variant
+      const snapshot = context.snapshot
+      const metadata = buildVariantMetadata(
+        asRecord(targetVariant.metadata),
+        snapshot,
+        snapshot.generation_reference_images,
+      )
+      const variantPayload: Partial<AssetVariant> & { name: string } = {
+        name: context.draft.name.trim(),
+        description: context.draft.description,
+        chapter_numbers: context.draft.chapter_numbers,
+        base_traits: snapshot.base_traits,
+        images: targetVariant.images || [],
+        metadata,
+      }
+      autoSaving.value = true
+      try {
+        const updated = (await api.updateAssetVariant(
+          targetId,
+          targetVariant.id,
+          variantPayload,
+          targetVariant.base_traits ?? null,
+        )).data
+        savedVariant = updated
+        formDrafts.set(`variant:${updated.id}`, snapshot)
+        if (props.asset?.id === targetId) {
+          variantStripRef.value?.syncVariant(updated)
+          if (selectedVariant.value?.id === updated.id) {
+            selectedVariant.value = updated
+          }
+        }
+      } catch (error) {
+        notice.error((error as Error).message || tr('自动保存失败，草稿已保留'))
+      } finally {
+        autoSaving.value = false
+      }
+    } else if (!context.variant && !context.draft) {
+      if (!context.snapshot.canonical_name.trim()) return
+      const targetId = targetAsset.id
+      const expectedBaseTraits = (sourceAsset?.id === targetId ? sourceAsset : targetAsset).base_traits ?? null
+      const existingMetadata = targetAsset.metadata && typeof targetAsset.metadata === 'object'
+        ? targetAsset.metadata as Record<string, unknown>
+        : {}
+      const payload: Partial<Asset> = {
+        asset_type: config.value.type,
+        canonical_name: context.snapshot.canonical_name.trim(),
+        description: context.snapshot.description.trim(),
+        base_traits: context.snapshot.prompt_touched
+          ? context.snapshot.base_traits.trim()
+          : (sourceAsset?.id === targetId ? sourceAsset?.base_traits : targetAsset.base_traits) || context.snapshot.base_traits.trim(),
+        metadata: buildBaseAssetMetadata(existingMetadata, context.snapshot),
+        is_global: false,
+      }
+      autoSaving.value = true
+      try {
+        const response = await api.updateAsset(targetId, payload, expectedBaseTraits)
+        savedAsset = response.data
+        if (props.asset?.id === targetId) {
+          promptSourceAsset.value = response.data
+        }
+        if (isPanelMode.value) {
+          emit('saved', response.data)
+        }
+      } catch (error) {
+        notice.error((error as Error).message || tr('自动保存失败，草稿已保留'))
+      } finally {
+        autoSaving.value = false
+      }
+    }
+    const nextContext = queuedAutoSaveContext
+    queuedAutoSaveContext = null
+    if (nextContext) {
+      if (savedVariant && nextContext.variant?.id === savedVariant.id) {
+        nextContext.variant = savedVariant
+      }
+      if (savedAsset && nextContext.asset?.id === savedAsset.id) {
+        nextContext.sourceAsset = savedAsset
+      }
+      await persistEdits(nextContext)
+    }
+  }
+  const task = run()
+  inFlightAutoSave = task
   try {
-    const response = await api.updateAsset(targetId, payload, expectedBaseTraits)
-    if (props.asset?.id === targetId) {
-      promptSourceAsset.value = response.data
-    }
-    if (isPanelMode.value) {
-      emit('saved', response.data)
-    }
-  } catch (error) {
-    notice.error((error as Error).message || tr('自动保存失败，草稿已保留'))
+    await task
   } finally {
-    autoSaving.value = false
+    if (inFlightAutoSave === task) inFlightAutoSave = null
   }
 }
 
@@ -1599,6 +1741,11 @@ function scheduleAutoSave() {
 
 async function submit(regenerate = false) {
   if (!canSubmit.value || saving.value || generationRunning.value || autoDesigning.value) return
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer)
+    autoSaveTimer = null
+  }
+  queuedAutoSaveContext = null
   if (regenerate) {
     generationRequested.value = true
     generationError.value = ''
@@ -1608,6 +1755,10 @@ async function submit(regenerate = false) {
   }
   saving.value = true
   try {
+    if (inFlightAutoSave) {
+      await inFlightAutoSave
+      if (!props.open) return
+    }
     const generationReferenceImages = mode.value === 'ai'
       ? await prepareReferenceImages()
       : [...referenceImages.value]
@@ -1616,24 +1767,7 @@ async function submit(regenerate = false) {
       const variant = selectedVariant.value
       const snapshot = captureFormSnapshot()
       const existingMetadata = asRecord(variant?.metadata)
-      const metadata: Record<string, unknown> = {
-        ...existingMetadata,
-        creation_mode: snapshot.creation_mode,
-        clarity: snapshot.image_parameters.clarity,
-        aspect_ratio: snapshot.image_parameters.aspect_ratio,
-        resolution: snapshot.image_parameters.clarity,
-        output_format: snapshot.image_parameters.output_format,
-        generation_count: snapshot.image_parameters.generation_count,
-        model_config_id: snapshot.model_config_id || undefined,
-        gender: snapshot.gender,
-        age_group: snapshot.age_group,
-        voice: snapshot.voice,
-        voice_reference_id: snapshot.voice_reference_id,
-        reference_layout: snapshot.reference_layout,
-        generation_reference_images: generationReferenceImages,
-        identity_reference_omitted: snapshot.identity_reference_omitted ?? false,
-        [VARIANT_EDITOR_FORM_KEY]: snapshot,
-      }
+      const metadata = buildVariantMetadata(existingMetadata, snapshot, generationReferenceImages)
       let images = variant?.images || []
       if (snapshot.creation_mode === 'upload' && uploadFile.value) {
         const uploaded = await api.upload(uploadFile.value)
@@ -1645,7 +1779,7 @@ async function submit(regenerate = false) {
       }
       const variantPayload: Partial<AssetVariant> & { name: string } = {
         name: draft.name.trim(),
-        description: draft.description || undefined,
+        description: variant ? draft.description : (draft.description || undefined),
         chapter_numbers: draft.chapter_numbers,
         base_traits: snapshot.base_traits,
         images,
@@ -1654,6 +1788,7 @@ async function submit(regenerate = false) {
       const updated = variant
         ? (await api.updateAssetVariant(props.asset.id, variant.id, variantPayload, variant.base_traits ?? null)).data
         : (await api.createAssetVariant(props.asset.id, variantPayload)).data
+      suppressAutoSaveForTick()
       selectedVariant.value = updated
       variantDraft.value = {
         id: updated.id,
@@ -1803,7 +1938,7 @@ watch(() => props.asset?.id, (_nextId, prevId) => {
     clearTimeout(autoSaveTimer)
     autoSaveTimer = null
     const prevAsset = promptSourceAsset.value?.id === prevId ? promptSourceAsset.value : null
-    if (prevAsset) void persistEdits(prevAsset, prevAsset)
+    if (prevAsset) void persistEdits(captureAutoSaveContext(prevAsset, prevAsset))
   }
   reset()
   void loadSources()
@@ -1829,9 +1964,26 @@ watch(selectedModel, model => {
   }
 }, { immediate: true })
 watch(
-  [name, description, prompt, gender, age, referenceLayout, modelId, () => referenceImages.value.join('|'), () => imageParameters.value.clarity, () => imageParameters.value.aspectRatio, () => imageParameters.value.outputFormat, () => imageParameters.value.generationCount],
+  [
+    name,
+    description,
+    prompt,
+    gender,
+    age,
+    referenceLayout,
+    modelId,
+    () => referenceImages.value.join('|'),
+    () => imageParameters.value.clarity,
+    () => imageParameters.value.aspectRatio,
+    () => imageParameters.value.outputFormat,
+    () => imageParameters.value.generationCount,
+    () => variantDraft.value && !variantDraft.value.is_new
+      ? `${variantDraft.value.id}|${variantDraft.value.name}|${variantDraft.value.description}|${variantDraft.value.chapter_numbers.join(',')}`
+      : '',
+  ],
   () => {
-    if (!props.open || !props.asset || !formHydrated.value || voiceSaving.value) return
+    if (!props.open || !props.asset || !formHydrated.value || voiceSaving.value || suppressAutoSaveCount > 0) return
+    if (variantDraft.value?.is_new) return
     if (autoDesigning.value) deferredVoiceAutosave = true
     else scheduleAutoSave()
   },
@@ -2186,6 +2338,7 @@ onUnmounted(() => {
           <span v-else />
           <div class="asset-dialog__footer-actions">
             <AppButton v-if="!isPanelMode || !isEditing" type="button" variant="secondary" @click="emit('close')">{{ tr('取消') }}</AppButton>
+            <AppButton v-if="isEditing && mode === 'ai' && variantContextActive" type="submit" variant="secondary" :disabled="!canSubmit || saving || stageGenerating || autoDesigning" :loading="saving && !generationRequested">{{ tr('保存此版本') }}</AppButton>
             <AppButton v-if="isEditing && mode === 'ai'" type="button" variant="primary" :disabled="!canSubmit || stageGenerating || autoDesigning" :loading="stageGenerating" @click="submit(true)"><RefreshCw v-if="!stageGenerating" :size="15" />{{ stageGenerating ? generationStatusText : tr('生成图片') }}<BillingPriceTag v-if="!stageGenerating" :cost="estimatedCost" :pricing="selectedModel?.pricing" /></AppButton>
             <AppButton v-else type="submit" variant="primary" :disabled="!canSubmit || stageGenerating || autoDesigning" :loading="saving && !generationRequested"><Sparkles v-if="!isEditing && !saving && mode === 'ai'" :size="15" />{{ variantContextActive ? mode === 'upload' ? tr('上传并保存') : mode === 'library' ? tr('选择并保存') : tr('保存此版本') : isEditing ? tr('保存修改') : mode === 'ai' ? tr('开始生成') : tr('确认添加') }}<BillingPriceTag v-if="!isEditing && mode === 'ai' && !saving" :cost="estimatedCost" :pricing="selectedModel?.pricing" /></AppButton>
           </div>

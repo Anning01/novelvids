@@ -131,6 +131,42 @@ async def _provider_audio_url(
     return url
 
 
+async def resolve_reference_audio_url(
+    raw_url: str,
+    capabilities: VideoModelCapabilities,
+    *,
+    team_id: int | None,
+    cat_media: bool,
+    label: str = "参考音频",
+) -> str:
+    url = resolve_media_url(raw_url) or raw_url
+    if cat_media and url.startswith(("/media/", "data:audio/")):
+        return url
+    if url.startswith("/media/"):
+        if not capabilities.supports_audio_data_uri:
+            if not oss.enabled and capabilities.supports_temporary_file_upload:
+                return await asyncio.to_thread(_audio_data_uri, _local_audio_path(url))
+            if not oss.enabled:
+                raise HTTPException(
+                    400,
+                    detail=localized_message('当前模型不支持本地音频 Base64，请启用 OSS 或为音色“{p1}”提供公网 URL', p1=f'{label}'),
+                )
+            path = _local_audio_path(url)
+            extension = path.suffix.lower()
+            content_type = "audio/mpeg" if extension == ".mp3" else "audio/wav"
+            key = make_upload_key(team_id, path.name)
+            await oss.put_file(key, path, content_type)
+            return resolve_media_url(key) or oss.public_url(key)
+        return await asyncio.to_thread(_audio_data_uri, _local_audio_path(url))
+    if url.startswith("data:audio/") and not capabilities.supports_audio_data_uri:
+        if capabilities.supports_temporary_file_upload:
+            return url
+        raise HTTPException(400, detail=localized_message('当前模型的参考音频仅支持公网 URL'))
+    if not url.startswith(("http://", "https://", "data:audio/")):
+        raise HTTPException(400, detail=localized_message('音色“{p1}”没有可用的公网 URL', p1=f'{label}'))
+    return url
+
+
 async def resolve_voice_references(
     *,
     scene: Scene,

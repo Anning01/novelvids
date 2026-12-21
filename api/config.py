@@ -1,5 +1,6 @@
 
 from utils.messages import localized_message
+import math
 import re
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
@@ -95,8 +96,60 @@ class GroupToggleInput(BaseModel):
     is_active: bool
 
 
+class BatchToggleConfigsInput(BaseModel):
+    config_ids: list[int] = Field(..., min_length=1, max_length=500)
+    is_active: bool
+
+    @field_validator("config_ids")
+    @classmethod
+    def validate_config_ids(cls, value: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped or any(item <= 0 for item in deduped):
+            raise ValueError("config_ids must contain positive integers")
+        return deduped
+
+
+class BatchDiscountInput(BaseModel):
+    config_ids: list[int] = Field(..., min_length=1, max_length=500)
+    discount: float
+
+    @field_validator("config_ids")
+    @classmethod
+    def validate_config_ids(cls, value: list[int]) -> list[int]:
+        deduped = list(dict.fromkeys(value))
+        if not deduped or any(item <= 0 for item in deduped):
+            raise ValueError("config_ids must contain positive integers")
+        return deduped
+
+    @field_validator("discount")
+    @classmethod
+    def validate_discount(cls, value: float) -> float:
+        if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+            raise ValueError("discount must be a positive finite number")
+        return value
+
+
+async def _load_and_authorize_batch(config_ids: list[int], ctx: AuthContext) -> list[AiModelConfig]:
+    rows = await AiModelConfig.filter(id__in=config_ids)
+    if len(rows) != len(config_ids):
+        raise HTTPException(status_code=404, detail=localized_message("配置不存在或无权操作"))
+    checked_studio_owner = False
+    for row in rows:
+        if row.scope == SYNC_SCOPE:
+            if not checked_studio_owner:
+                if settings.AUTH_ENABLED:
+                    await require_studio_owner(ctx)
+                elif settings.DEPLOYMENT_ROLE != "studio":
+                    raise HTTPException(404)
+                checked_studio_owner = True
+        else:
+            _check_config_ownership(row, ctx)
+    return rows
+
+
 class PlatformAuthorizeStartInput(BaseModel):
     return_to: str | None = Field(default=None, max_length=1024)
+    device_label: str | None = Field(default=None, max_length=120)
 
 
 class PlatformAuthorizePollInput(BaseModel):
@@ -149,7 +202,12 @@ async def start_studio_platform_authorize(
     payload: PlatformAuthorizeStartInput | None = Body(default=None),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return ResponseSchema(data=await start_platform_authorization(payload.return_to if payload else None))
+    return ResponseSchema(
+        data=await start_platform_authorization(
+            payload.return_to if payload else None,
+            device_label=payload.device_label if payload else None,
+        )
+    )
 
 
 @router.post("/studio-platform/authorize/poll", dependencies=[_STUDIO_OWNER])
@@ -460,6 +518,20 @@ async def activate_config(config_id: int, ctx: AuthContext = _ADMIN):
         _check_config_ownership(instance, ctx)
     instance = await ai_model_config_controller.activate(config_id)
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
+
+
+@router.post("/batch-toggle", summary="批量启用或停用模型配置", response_model=ResponseSchema)
+async def batch_toggle_configs(payload: BatchToggleConfigsInput, ctx: AuthContext = _ADMIN):
+    await _load_and_authorize_batch(payload.config_ids, ctx)
+    updated_ids = await ai_model_config_controller.batch_toggle(payload.config_ids, payload.is_active)
+    return ResponseSchema(data={"is_active": payload.is_active, "updated": len(updated_ids), "updated_ids": updated_ids})
+
+
+@router.post("/batch-discount", summary="批量统一设置模型收费倍率", response_model=ResponseSchema)
+async def batch_set_config_discount(payload: BatchDiscountInput, ctx: AuthContext = _ADMIN):
+    await _load_and_authorize_batch(payload.config_ids, ctx)
+    updated_ids = await ai_model_config_controller.batch_set_discount(payload.config_ids, payload.discount)
+    return ResponseSchema(data={"discount": payload.discount, "updated": len(updated_ids), "updated_ids": updated_ids})
 
 
 @router.post("/groups/{group_key}/toggle", summary="一键启用或停用整组模型", response_model=ResponseSchema)

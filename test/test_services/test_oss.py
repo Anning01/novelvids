@@ -327,3 +327,52 @@ def test_presigned_get_urls_remain_stable_across_polling_within_window(monkeypat
     monkeypatch.setattr("services.oss.s3.time.time", lambda: base_ts + 3605)
     assert aliyun.public_url("uploads/drama-dubbing/sources/1/139.mp4") != aliyun_u1
     assert s3.public_url("uploads/drama-dubbing/sources/1/139.mp4") != r2_u1
+
+
+@pytest.mark.asyncio
+async def test_oss_put_file_and_document_reader_stream_without_read_bytes(monkeypatch, tmp_path):
+    from pathlib import Path
+    from config import settings
+    from services import document as doc_service
+    from services.oss import base as oss_base
+
+    src = tmp_path / "novel.txt"
+    text = "第一章 风起\n\n" + ("少年策马穿过长街。" * 200)
+    src.write_bytes(text.encode("utf-8-sig"))
+
+    media_root = tmp_path / "media"
+    media_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(media_root))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read_bytes forbidden")))
+
+    class StreamRecorder(oss_base.OSSProvider):
+        name = "stream-recorder"
+        enabled = True
+
+        def __init__(self) -> None:
+            self.chunks: list[bytes] = []
+            self.lengths: list[int | None] = []
+
+        async def put_stream(self, key, stream, content_type, *, content_length=None, cache_control=None):
+            self.lengths.append(content_length)
+            async for chunk in stream:
+                self.chunks.append(chunk)
+
+        async def download_to_file(self, key, destination: Path) -> None:
+            destination.write_bytes(b"".join(self.chunks))
+
+    recorder = StreamRecorder()
+    await recorder.put_file("uploads/1/novel.txt", src, "text/plain")
+    assert recorder.lengths == [src.stat().st_size]
+    assert b"".join(recorder.chunks).decode("utf-8-sig") == text
+
+    local = oss_base.LocalProvider()
+    await local.put_file("uploads/local/copy.txt", src, "text/plain")
+    copied_out = tmp_path / "downloaded.txt"
+    await local.download_to_file("uploads/local/copy.txt", copied_out)
+    assert doc_service.read_plain_text(str(copied_out)) == text
+
+    monkeypatch.setattr(doc_service, "oss", recorder)
+    analyzed = await doc_service.analyze_oss_document("uploads/1/novel.txt", "novel.txt")
+    assert "少年策马穿过长街" in analyzed["text_content"]
+    assert analyzed["chapter_validation"]["valid"] is True

@@ -1,6 +1,7 @@
 
 import { tr } from '@/i18n'
 import type { VideoInputImageReference, VideoReferenceMedia } from '@/types'
+import { extractMentionedReferenceNames } from './referenceMediaNaming'
 
 const BRACED_ASSET_MENTION_PATTERN = /@\{([^}]+)\}/gu
 
@@ -13,7 +14,7 @@ export interface VideoInputAssetImageSource {
 }
 
 export function videoReferenceMentionSyntax(reference: Pick<VideoReferenceMedia, 'type' | 'url' | 'mention_url'>) {
-  const label = reference.type === 'image' ? '参考图片' : '参考视频'
+  const label = reference.type === 'image' ? '参考图片' : reference.type === 'audio' ? '参考音频' : '参考视频'
   return `@{${label}:${encodeURIComponent(reference.mention_url || reference.url)}}`
 }
 
@@ -21,7 +22,9 @@ export function referencedVideoMedia(prompt: string, media: VideoReferenceMedia[
   const seen = new Set<string>()
   return media.filter((reference) => {
     const identity = `${reference.type}:${reference.url}`
-    if (seen.has(identity) || !prompt.includes(videoReferenceMentionSyntax(reference))) return false
+    const mentionName = reference.mention_name || (reference.type === 'audio' ? reference.name : undefined)
+    const hasNamedMention = Boolean(mentionName && extractMentionedReferenceNames(prompt, [mentionName]).length > 0)
+    if (seen.has(identity) || (!prompt.includes(videoReferenceMentionSyntax(reference)) && !hasNamedMention)) return false
     seen.add(identity)
     return true
   })
@@ -127,7 +130,7 @@ export function readVideoReferenceMedia(value: unknown): VideoReferenceMedia[] {
   return value.flatMap(item => {
     if (!item || typeof item !== 'object') return []
     const media = item as Record<string, unknown>
-    if ((media.type !== 'image' && media.type !== 'video') || typeof media.url !== 'string' || !media.url) return []
+    if ((media.type !== 'image' && media.type !== 'video' && media.type !== 'audio') || typeof media.url !== 'string' || !media.url) return []
     return [{
       library_resource_id: typeof media.library_resource_id === 'number' && Number.isInteger(media.library_resource_id) && media.library_resource_id > 0 ? media.library_resource_id : undefined,
       mention_name: typeof media.mention_name === 'string' ? media.mention_name : undefined,
