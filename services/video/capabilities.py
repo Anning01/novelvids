@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from utils.messages import localized_message
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
@@ -67,7 +67,16 @@ class VideoModelCapabilities:
     default_output_format: str = "mp4"
     default_generate_audio: bool = True
     duration_choices: tuple[int, ...] = ()
+    duration_max_by_resolution: dict[str, int] = field(default_factory=dict)
     api_protocol: ImageApiProtocol = ImageApiProtocol.volcengine_ark
+
+    def max_duration_for(self, resolution: str | None = None) -> int:
+        if resolution and self.duration_max_by_resolution:
+            target = resolution.strip().lower()
+            for key, value in self.duration_max_by_resolution.items():
+                if key.strip().lower() == target:
+                    return max(self.duration_min, min(self.duration_max, int(value)))
+        return self.duration_max
 
     def public_dict(self) -> dict:
         return {
@@ -82,6 +91,7 @@ class VideoModelCapabilities:
             "duration_choices": list(self.duration_choices),
             "duration_min": self.duration_min,
             "duration_max": self.duration_max,
+            "duration_max_by_resolution": dict(self.duration_max_by_resolution),
             "supports_auto_duration": self.supports_auto_duration,
             "supports_audio": self.supports_audio,
             "max_reference_images": self.max_reference_images,
@@ -416,6 +426,7 @@ def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
     public = VideoGenerationCapabilitiesOut.model_validate(raw, strict=True)
     if (not 1 <= public.duration_min <= public.duration_max <= 3600
             or any(not public.duration_min <= item <= public.duration_max for item in public.duration_choices)
+            or any(not public.duration_min <= item <= public.duration_max for item in public.duration_max_by_resolution.values())
             or public.default_resolution not in public.resolutions or public.default_aspect_ratio not in public.aspect_ratios
             or public.default_output_format not in public.output_formats
             or not public.output_formats or not set(public.output_formats).issubset({"mp4", "mov"})
@@ -563,10 +574,21 @@ def validate_selection(
     if capabilities.duration_choices and selected_duration not in capabilities.duration_choices:
         choices = "、".join(map(str, capabilities.duration_choices))
         raise HTTPException(400, f"当前视频模型支持的时长为 {choices} 秒")
-    if selected_duration != -1 and not capabilities.duration_min <= selected_duration <= capabilities.duration_max:
+    max_duration = capabilities.max_duration_for(selected_resolution)
+    if selected_duration != -1 and not capabilities.duration_min <= selected_duration <= max_duration:
+        if max_duration < capabilities.duration_max:
+            raise HTTPException(
+                status_code=400,
+                detail=localized_message(
+                    '当前视频模型在 {p0} 分辨率下仅支持 {p1}-{p3} 秒',
+                    p0=selected_resolution,
+                    p1=f'{capabilities.duration_min}',
+                    p3=f'{max_duration}',
+                ),
+            )
         raise HTTPException(
             status_code=400,
-            detail=localized_message('当前视频模型仅支持 {p1}-{p3} 秒', p1=f'{capabilities.duration_min}', p3=f'{capabilities.duration_max}'),
+            detail=localized_message('当前视频模型仅支持 {p1}-{p3} 秒', p1=f'{capabilities.duration_min}', p3=f'{max_duration}'),
         )
     if selected_duration == -1 and not capabilities.supports_auto_duration:
         raise HTTPException(status_code=400, detail=localized_message('当前视频模型不支持自动时长'))

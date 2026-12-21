@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { modelDuration } from '@/shared/videoDuration'
+import { maxVideoDuration, modelDuration } from '@/shared/videoDuration'
 import { tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { ChevronDown, ChevronUp, Clock, Volume2 } from 'lucide-vue-next'
@@ -88,15 +88,19 @@ const selectedOutputFormat = computed(() => {
   return supportedFormats.value.includes(def) ? def : (supportedFormats.value[0] || 'mp4')
 })
 
+const maxDuration = computed(() => capabilities.value
+  ? maxVideoDuration(capabilities.value, selectedResolution.value)
+  : 30)
+
 const selectedDuration = computed(() => {
   const caps = capabilities.value
   const seconds = Math.round(props.duration || caps?.duration_min || 4)
-  return caps ? modelDuration(seconds, caps) : Math.max(4, Math.min(30, seconds))
+  return caps ? modelDuration(seconds, caps, selectedResolution.value) : Math.max(4, Math.min(30, seconds))
 })
 
 const durationSliderPercent = computed(() => {
   const min = capabilities.value?.duration_min || 4
-  const max = capabilities.value?.duration_max || 30
+  const max = maxDuration.value
   if (max <= min) return 100
   return Math.max(0, Math.min(100, ((selectedDuration.value - min) / (max - min)) * 100))
 })
@@ -267,8 +271,16 @@ function updateDuration(event: Event) {
   const raw = Number((event.target as HTMLInputElement).value)
   if (!Number.isFinite(raw)) return
   const min = capabilities.value?.duration_min || 4
-  const max = capabilities.value?.duration_max || 30
+  const max = maxDuration.value
   emit('update:duration', Math.max(min, Math.min(max, Math.round(raw))))
+}
+
+function selectResolution(resolution: string) {
+  emit('update:resolution', resolution)
+  const caps = capabilities.value
+  if (!caps) return
+  const clamped = modelDuration(selectedDuration.value, caps, resolution)
+  if (clamped !== selectedDuration.value) emit('update:duration', clamped)
 }
 
 onBeforeUnmount(close)
@@ -315,7 +327,7 @@ onBeforeUnmount(close)
           <div class="section-header">
             <h3>{{ tr('视频时长') }}</h3>
             <span class="duration-range-hint">
-              {{ capabilities?.duration_min || 4 }}s – {{ capabilities?.duration_max || 30 }}s
+              {{ capabilities?.duration_min || 4 }}s – {{ maxDuration }}s
             </span>
           </div>
 
@@ -345,7 +357,7 @@ onBeforeUnmount(close)
               class="duration-slider"
               type="range"
               :min="capabilities?.duration_min || 4"
-              :max="capabilities?.duration_max || 30"
+              :max="maxDuration"
               :value="selectedDuration"
               :style="{ '--slider-pct': `${durationSliderPercent}%` }"
               :aria-label="tr('视频时长 {p0} 秒', { p0: selectedDuration })"
@@ -356,7 +368,7 @@ onBeforeUnmount(close)
                 type="number"
                 class="duration-number-input"
                 :min="capabilities?.duration_min || 4"
-                :max="capabilities?.duration_max || 30"
+                :max="maxDuration"
                 :value="selectedDuration"
                 :aria-label="tr('输入视频时长秒数')"
                 @change="updateDuration"
@@ -383,7 +395,7 @@ onBeforeUnmount(close)
               :class="{ 'is-selected': selectedResolution === resolution }"
               role="radio"
               :aria-checked="selectedResolution === resolution"
-              @click="emit('update:resolution', resolution)"
+              @click="selectResolution(resolution)"
             >
               {{ resolution }}
             </button>

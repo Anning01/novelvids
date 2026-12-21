@@ -9,9 +9,14 @@ import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
 import { formatGroupRateBadge, toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { notice } from '@/shared/notice'
+import { appConfirm } from '@/shared/confirmDialog'
 import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 
 vi.mock('@/shared/notice', () => ({ notice: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+vi.mock('@/shared/confirmDialog', () => ({
+  appConfirm: vi.fn().mockResolvedValue(true),
+  appConfirmState: { open: false },
+}))
 
 describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
   beforeEach(() => {
@@ -342,6 +347,7 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
 
     expect(startSpy).toHaveBeenCalledOnce()
     expect(startSpy.mock.calls[0]?.[0]).toContain('#/settings')
+    expect(startSpy.mock.calls[0]?.[1]).toContain('猫影工作台')
     expect(openSpy).not.toHaveBeenCalled()
     expect(redirectSpy).toHaveBeenCalledWith(
       'http://localhost:3100/authorize-studio?return_to=http%3A%2F%2Flocalhost%3A3000%2F%23%2Fsettings&session=sess-demo-12345',
@@ -354,6 +360,35 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
     expect(pollSpy).toHaveBeenCalledWith('sess-demo-12345')
     expect(superRouter.currentRoute.value.query.cat_auth_session).toBeUndefined()
     expect(notice.success).toHaveBeenCalledWith('已完成一键授权并同步 232 个平台模型')
+
+    // 4. Verify studio-entry URL gets client=maoying and cancelled status stops polling cleanly without error toast
+    vi.mocked(notice.error).mockClear()
+    startSpy.mockResolvedValueOnce({
+      code: 0,
+      message: '',
+      data: {
+        session_id: 'sess-cancel-999',
+        authorize_url: 'http://127.0.0.1:8080/v1/cat/studio-entry?action=authorize&session=sess-cancel-999',
+        expires_in: 600,
+      },
+    })
+    await authBtn.trigger('click')
+    await flushPromises()
+    expect(redirectSpy).toHaveBeenLastCalledWith(
+      'http://127.0.0.1:8080/v1/cat/studio-entry?action=authorize&session=sess-cancel-999&client=maoying',
+    )
+
+    pollSpy.mockResolvedValueOnce({
+      code: 0,
+      message: '',
+      data: { status: 'cancelled' },
+    })
+    await superRouter.push({ path: '/settings', query: { cat_auth_session: 'sess-cancel-999' } })
+    await flushPromises()
+
+    expect(pollSpy).toHaveBeenLastCalledWith('sess-cancel-999')
+    expect(notice.error).not.toHaveBeenCalled()
+    expect(authBtn.attributes('disabled')).toBeUndefined()
     superWrapper.unmount()
   })
 
@@ -567,6 +602,137 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
     expect(cardTexts[0]).toContain('福利低倍率新分组模型')
     expect(cardTexts[1]).toContain('高倍率老分组模型')
     expect(cardTexts[2]).toContain('无倍率分组模型')
+
+    wrapper.unmount()
+  })
+
+  it.each(['light', 'dark'])('supports enabling/disabling all models in category and batch-setting billing multiplier (%s)', async theme => {
+    document.documentElement.dataset.appTheme = theme
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 1, label: '文本' }, { value: 2, label: '生图' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+
+    const items = [
+      {
+        id: 301,
+        name: 'grok-4.6',
+        model: 'grok-4.6',
+        scope: 'studio_platform',
+        task_type: 1,
+        task_types: [1],
+        api_protocol: 'novelvids',
+        is_active: false,
+        concurrency: 10,
+        group_id: 21,
+        group_key: 'grp-grok',
+        group_name: 'Grok 对话·特惠（1.8折）',
+        group_multiplier: 0.18,
+        pricing: { type: 'text', input_price_per_1m: 0.36, output_price_per_1m: 1.08, discount: 1 },
+      },
+      {
+        id: 302,
+        name: 'gpt-5-mini',
+        model: 'gpt-5-mini',
+        scope: 'studio_platform',
+        task_type: 1,
+        task_types: [1],
+        api_protocol: 'novelvids',
+        is_active: true,
+        concurrency: 10,
+        group_id: 22,
+        group_key: 'grp-gpt',
+        group_name: 'ChatGPT 福利专享',
+        group_multiplier: 0.05,
+        pricing: { type: 'text', input_price_per_1m: 0.1, output_price_per_1m: 0.4, discount: 1 },
+      },
+      {
+        id: 303,
+        name: 'Seedream 5.0',
+        model: 'seedream-5',
+        scope: 'studio_platform',
+        task_type: 2,
+        task_types: [2],
+        api_protocol: 'novelvids',
+        is_active: true,
+        concurrency: 5,
+        group_id: 31,
+        group_key: 'grp-img',
+        group_name: 'Seedream 生图',
+        group_multiplier: 0.6,
+        pricing: { type: 'image', prices: { '1K': 0.18 }, discount: 1 },
+      },
+    ]
+    vi.spyOn(api, 'configs').mockResolvedValue({ data: { items } } as never)
+    const batchToggleSpy = vi.spyOn(api, 'batchToggleConfigs').mockImplementation(async (ids, isActive) => ({
+      code: 0,
+      message: 'ok',
+      data: { is_active: isActive, updated: ids.length, updated_ids: ids },
+    }))
+    const batchDiscountSpy = vi.spyOn(api, 'batchSetConfigDiscount').mockImplementation(async (ids, discount) => ({
+      code: 0,
+      message: 'ok',
+      data: { discount, updated: ids.length, updated_ids: ids },
+    }))
+    vi.mocked(appConfirm).mockResolvedValue(true)
+
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: ConfigPage }] })
+    const wrapper = mount(ConfigPage, {
+      attachTo: document.body,
+      global: {
+        plugins: [pinia, router],
+        components: { AppButton },
+        stubs: {
+          ElDialog: { props: ['modelValue', 'title'], template: '<section v-if="modelValue" class="el-dialog-stub"><slot /></section>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    // 1) Enable all inactive models in current LLM category (only 301 is inactive)
+    await wrapper.get('[data-test="batch-enable-all"]').trigger('click')
+    await flushPromises()
+    expect(appConfirm).toHaveBeenCalled()
+    expect(batchToggleSpy).toHaveBeenCalledWith([301], true)
+    expect(wrapper.find('[data-test="batch-enable-all"]').exists()).toBe(false)
+
+    // 2) Open batch multiplier dialog from a specific channel group -> defaults to group scope (only 301)
+    const grokNav = wrapper.findAll('.group-nav-item').find(btn => btn.text().includes('Grok'))!
+    await grokNav.trigger('click')
+    await wrapper.get('[data-test="group-discount-open"]').trigger('click')
+    await flushPromises()
+
+    // Reject invalid multiplier (0)
+    await wrapper.get('input[name="batch-billing-multiplier"]').setValue('0')
+    await wrapper.get('.batch-discount-form').trigger('submit')
+    await flushPromises()
+    expect(batchDiscountSpy).not.toHaveBeenCalled()
+    expect(wrapper.get('.batch-discount-form [role="alert"]').text()).toContain('请输入大于 0 的收费倍率')
+
+    // Switch scope to 全部分类 (301, 302, 303), enter 1.35, submit
+    const allScopeBtn = wrapper.findAll('.batch-discount-scope-btn').find(btn => btn.text().includes('全部模型配置'))!
+    await allScopeBtn.trigger('click')
+    await wrapper.get('input[name="batch-billing-multiplier"]').setValue('1.35')
+    await wrapper.get('.batch-discount-form').trigger('submit')
+    await flushPromises()
+
+    expect(batchDiscountSpy).toHaveBeenCalledWith([301, 302, 303], 1.35)
+    expect(wrapper.text()).toContain('倍率 1.35x')
+
+    // 3) Disable all active models in LLM category (301, 302)
+    await wrapper.get('[data-test="batch-disable-all"]').trigger('click')
+    await flushPromises()
+    expect(batchToggleSpy).toHaveBeenLastCalledWith([301, 302], false)
 
     wrapper.unmount()
   })

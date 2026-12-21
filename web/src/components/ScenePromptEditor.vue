@@ -204,7 +204,7 @@ function findNextMention(value: string, start: number) {
       ? [assetReference[1]! + (assetReference[2] || ''), ...(option.aliases || []).map(name =>
           assetReference[2] && !name.includes('#') ? name + assetReference[2] : name)]
       : option.aliases || []
-    const allowBareAt = Boolean(assetReference) || (!option.displayOnly && (option.kind === 'image' || option.kind === 'video'))
+    const allowBareAt = Boolean(assetReference) || (!option.displayOnly && (option.kind === 'image' || option.kind === 'video' || option.kind === 'audio'))
     const syntaxes = [option.syntax, ...qualifiedNames.map(name => `@{${name}}`),
       ...(allowBareAt ? qualifiedNames.map(name => `@${name}`) : [])]
     for (const syntax of syntaxes) {

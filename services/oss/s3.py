@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -20,7 +21,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
 
-from services.oss.base import OSSProvider
+from services.oss.base import OSSProvider, iter_file_chunks
 
 _MAX_DIRECT_UPLOAD = 5 * 1024 * 1024 * 1024  # 5GB
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -369,9 +370,12 @@ class S3Provider(OSSProvider):
     async def download_to_file(self, key: str, destination: Path) -> None:
         async with self.open_download(key) as response:
             response.raise_for_status()
-            with destination.open("wb") as target:
+            target = await asyncio.to_thread(destination.open, "wb")
+            try:
                 async for chunk in response.aiter_bytes(chunk_size=1024 * 1024):
                     await asyncio.to_thread(target.write, chunk)
+            finally:
+                await asyncio.to_thread(target.close)
 
     async def put_bytes(
         self,
@@ -390,27 +394,33 @@ class S3Provider(OSSProvider):
             response = await client.put(url, content=data, headers=headers)
             response.raise_for_status()
 
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        extra: dict[str, str] = {"Content-Type": content_type}
+        if content_length is not None:
+            extra["Content-Length"] = str(content_length)
+        if cache_control:
+            extra["Cache-Control"] = cache_control
+        url, headers = self._sign_headers("PUT", key, payload_hash="UNSIGNED-PAYLOAD", extra_headers=extra)
+        async with httpx.AsyncClient(timeout=300) as client:
+            response = await client.put(url, content=stream, headers=headers)
+            response.raise_for_status()
+
     async def put_file(
         self,
         key: str,
         source: Path,
         content_type: str,
     ) -> None:
-        size = source.stat().st_size
-        extra = {
-            "Content-Type": content_type,
-            "Content-Length": str(size),
-        }
-        url, headers = self._sign_headers("PUT", key, payload_hash="UNSIGNED-PAYLOAD", extra_headers=extra)
-
-        async def chunks():
-            with source.open("rb") as stream:
-                while chunk := await asyncio.to_thread(stream.read, 1024 * 1024):
-                    yield chunk
-
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.put(url, content=chunks(), headers=headers)
-            response.raise_for_status()
+        size = await asyncio.to_thread(lambda: source.stat().st_size)
+        await self.put_stream(key, iter_file_chunks(source), content_type, content_length=size)
 
     async def delete(self, key: str) -> None:
         url, headers = self._sign_headers("DELETE", key)

@@ -864,3 +864,51 @@ async def test_seedance_distinguishes_lost_responses_from_requests_not_sent(monk
     with pytest.raises(SeedanceGenerationError) as error:
         await SeedanceGenerator(config).submit(prompt='test')
     assert error.value.submission_uncertain is uncertain
+
+
+def test_platform_video_capabilities_preserves_and_enforces_duration_max_by_resolution():
+    from fastapi import HTTPException
+    from services.video.capabilities import CAPABILITIES, platform_video_capabilities, validate_selection
+
+    raw = {
+        **CAPABILITIES[VideoGenerationModelTypeEnum.minimax_h3].public_dict(),
+        "resolutions": ["768p", "1080p"],
+        "default_resolution": "768p",
+        "duration_min": 4,
+        "duration_max": 30,
+        "duration_max_by_resolution": {"768p": 30, "1080p": 15},
+    }
+    caps = platform_video_capabilities(raw)
+    assert caps.duration_max_by_resolution == {"768p": 30, "1080p": 15}
+    assert caps.public_dict()["duration_max_by_resolution"] == {"768p": 30, "1080p": 15}
+    assert caps.max_duration_for("768p") == 30
+    assert caps.max_duration_for("1080p") == 15
+
+    ok = validate_selection(
+        caps,
+        generation_mode="reference",
+        resolution="768p",
+        aspect_ratio="16:9",
+        duration=25,
+        output_format="mp4",
+        generate_audio=False,
+    )
+    assert ok.duration == 25
+
+    with pytest.raises(HTTPException) as exc:
+        validate_selection(
+            caps,
+            generation_mode="reference",
+            resolution="1080p",
+            aspect_ratio="16:9",
+            duration=20,
+            output_format="mp4",
+            generate_audio=False,
+        )
+    assert exc.value.status_code == 400
+    assert "1080p" in exc.value.detail
+    assert "4-15" in exc.value.detail
+
+    bad_raw = {**raw, "duration_max_by_resolution": {"1080p": 45}}
+    with pytest.raises(ValueError):
+        platform_video_capabilities(bad_raw)

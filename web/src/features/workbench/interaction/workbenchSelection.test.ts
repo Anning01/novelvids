@@ -34,14 +34,17 @@ describe('applyNodeSelectionChanges', () => {
     expect(selectionGestureMoved({ x: 20, y: 20 }, { x: 24, y: 20 })).toBe(true)
   })
 
-  it('does not treat form-control clicks as node-selection clicks', () => {
+  it('does not treat form-control or handle clicks as node-selection clicks', () => {
     const button = document.createElement('button')
     const option = document.createElement('span')
     option.setAttribute('role', 'option')
+    const handle = document.createElement('div')
+    handle.className = 'vue-flow__handle'
     const plain = document.createElement('div')
 
     expect(isInteractiveSelectionTarget(button)).toBe(true)
     expect(isInteractiveSelectionTarget(option)).toBe(true)
+    expect(isInteractiveSelectionTarget(handle)).toBe(true)
     expect(isInteractiveSelectionTarget(plain)).toBe(false)
   })
 })

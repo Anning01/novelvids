@@ -1,8 +1,10 @@
 """Design a sample for one saved character or form and bind it safely."""
 
+import asyncio
 from dataclasses import dataclass
 import logging
 from pathlib import Path
+import shutil
 from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
@@ -177,7 +179,7 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
                                    kind="voice_design", execute=execute)
     with TemporaryDirectory(prefix="voice-design-") as directory:
         path = Path(directory) / "sample.wav"
-        path.write_bytes(sample.data)
+        await asyncio.to_thread(path.write_bytes, sample.data)
         duration = await _validate_audio_file(path)
         return await _bind_sample(
             payload,
@@ -190,6 +192,11 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
         )
 
 
+def _copy_voice_sample_file(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+
+
 async def _bind_sample(payload, ctx, project, path, duration, draft, *, keep_local: bool = False):
     remote = oss.enabled and not keep_local
     destination = Path(settings.MEDIA_PATH) / "audio-references" / f"{uuid4().hex}.wav"
@@ -198,8 +205,7 @@ async def _bind_sample(payload, ctx, project, path, duration, draft, *, keep_loc
         if remote:
             await oss.put_file(key, path, "audio/wav")
         else:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(path.read_bytes())
+            await asyncio.to_thread(_copy_voice_sample_file, path, destination)
         async with creation_write(project.id):
             current_project, target = await _target(payload, ctx)
             if current_project.id != project.id or current_project.team_id != project.team_id:
@@ -221,7 +227,7 @@ async def _bind_sample(payload, ctx, project, path, duration, draft, *, keep_loc
             if remote:
                 await oss.delete(key)
             else:
-                destination.unlink(missing_ok=True)
+                await asyncio.to_thread(destination.unlink, True)
         except Exception as error:
             logger.warning("Voice sample cleanup failed type=%s", type(error).__name__)
         raise

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { AtSign, Film, ImageIcon, ImagePlus, LoaderCircle, Play, Plus, X } from 'lucide-vue-next'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { AtSign, Film, ImageIcon, ImagePlus, LoaderCircle, Pause, Play, Plus, Volume2, X } from 'lucide-vue-next'
 import AppButton from './AppButton.vue'
 import ImageLightbox from './ImageLightbox.vue'
 import VideoPreviewDialog from './VideoPreviewDialog.vue'
@@ -9,7 +9,7 @@ import { fallbackImage } from '@/shared/mediaFallback'
 
 export interface ReferenceMediaStripItem {
   key: string
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'audio'
   label: string
   url: string
   thumbnailUrl?: string
@@ -57,7 +57,47 @@ const emit = defineEmits<{
 
 const previewImage = ref<ReferenceMediaStripItem | null>(null)
 const previewVideo = ref<ReferenceMediaStripItem | null>(null)
+const playingAudioKey = ref<string | null>(null)
+const audioPreviewPlayer = ref<HTMLAudioElement | null>(null)
 const strip = ref<HTMLDivElement | null>(null)
+
+function stopAudioPreview() {
+  const player = audioPreviewPlayer.value
+  if (player && !player.paused) {
+    try { player.pause() } catch { /* jsdom */ }
+  }
+  playingAudioKey.value = null
+}
+
+function toggleAudioPreview(item: ReferenceMediaStripItem) {
+  const player = audioPreviewPlayer.value
+  if (!player) return
+  if (playingAudioKey.value === item.key) {
+    stopAudioPreview()
+    return
+  }
+  stopAudioPreview()
+  player.src = item.url
+  playingAudioKey.value = item.key
+  try {
+    const promise = player.play()
+    if (promise && typeof promise.catch === 'function') {
+      promise.catch(() => {
+        if (playingAudioKey.value === item.key) playingAudioKey.value = null
+      })
+    }
+  } catch {
+    playingAudioKey.value = null
+  }
+}
+
+watch(() => props.items.map(item => item.key), (keys) => {
+  if (playingAudioKey.value && !keys.includes(playingAudioKey.value)) {
+    stopAudioPreview()
+  }
+})
+
+onBeforeUnmount(stopAudioPreview)
 
 watch(() => props.items.length, (count, previous) => {
   if (props.variant === 'chip' && count > previous && strip.value) {
@@ -91,6 +131,7 @@ function handlePrimaryAction(index: number, item: ReferenceMediaStripItem) {
   if (item.unavailable) return
   if (props.interaction === 'preview') {
     if (item.kind === 'video') previewVideo.value = item
+    else if (item.kind === 'audio') toggleAudioPreview(item)
     else previewImage.value = item
     return
   }
@@ -107,6 +148,11 @@ function handleFileInput(event: Event) {
 function primaryAriaLabel(item: ReferenceMediaStripItem): string {
   if (item.actionLabel) return item.actionLabel
   if (props.interaction === 'preview') {
+    if (item.kind === 'audio') {
+      return playingAudioKey.value === item.key
+        ? tr('暂停预览 {p0}', { p0: item.label || tr('参考音频') })
+        : tr('播放预览 {p0}', { p0: item.label || tr('参考音频') })
+    }
     return item.kind === 'video'
       ? tr('播放预览 {p0}', { p0: item.label || '参考视频' })
       : tr('放大查看 {p0}', { p0: item.label || '参考图片' })
@@ -117,6 +163,7 @@ function primaryAriaLabel(item: ReferenceMediaStripItem): string {
 function primaryTitle(item: ReferenceMediaStripItem): string {
   if (item.actionTitle) return item.actionTitle
   if (props.interaction === 'preview') {
+    if (item.kind === 'audio') return playingAudioKey.value === item.key ? tr('点击暂停') : tr('点击播放')
     return item.kind === 'video' ? tr('点击播放') : tr('点击放大')
   }
   return item.label
@@ -182,7 +229,9 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
           'clip-reference-insert': variant === 'chip',
           'asset-reference-insert': variant === 'card',
           'reference-image-preview': variant === 'compact' && item.kind === 'image',
-          'reference-video-preview': variant === 'compact' && item.kind === 'video',
+          'reference-video-preview': variant === 'compact' && (item.kind === 'video' || item.kind === 'audio'),
+          'reference-audio-preview': variant === 'compact' && item.kind === 'audio',
+          'is-audio-playing': item.kind === 'audio' && playingAudioKey === item.key,
         }"
         :aria-label="primaryAriaLabel(item)"
         :title="primaryTitle(item)"
@@ -196,6 +245,15 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
             :alt="item.label || tr('参考图片')"
             @error="fallbackImage($event, item.fallbackUrl)"
           />
+        </template>
+        <template v-else-if="item.kind === 'audio'">
+          <span class="reference-audio-thumb" aria-hidden="true">
+            <span v-if="variant === 'compact'" class="reference-video-badge">
+              <Pause v-if="playingAudioKey === item.key" :size="10" fill="currentColor" />
+              <Volume2 v-else :size="11" />
+            </span>
+            <Volume2 v-else :size="variant === 'card' ? 22 : 14" />
+          </span>
         </template>
         <template v-else>
           <video
@@ -220,7 +278,7 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
       </button>
 
       <span v-if="variant === 'compact'" class="reference-name">
-        <strong>{{ item.label || (item.kind === 'image' ? tr('参考图片') : tr('参考视频')) }}</strong>
+        <strong>{{ item.label || (item.kind === 'image' ? tr('参考图片') : item.kind === 'audio' ? tr('参考音频') : tr('参考视频')) }}</strong>
       </span>
 
       <AppButton
@@ -284,6 +342,14 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
       :title="previewVideo?.label || tr('参考视频')"
       @close="previewVideo = null"
     />
+    <audio
+      v-if="interaction === 'preview'"
+      ref="audioPreviewPlayer"
+      preload="none"
+      hidden
+      @ended="playingAudioKey = null"
+      @error="playingAudioKey = null"
+    />
   </div>
 </template>
 
@@ -341,13 +407,21 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
 }
 
 .reference-media-strip.is-chip .reference-media-strip__action > img,
-.reference-media-strip.is-chip .reference-media-strip__action > video {
+.reference-media-strip.is-chip .reference-media-strip__action > video,
+.reference-media-strip.is-chip .reference-media-strip__action > .reference-audio-thumb {
   flex: none;
   inline-size: calc(var(--chip-size) - 8px);
   block-size: calc(var(--chip-size) - 8px);
   border-radius: 5px;
   object-fit: cover;
   background: var(--app-surface);
+}
+
+.reference-media-strip.is-chip .reference-media-strip__action > .reference-audio-thumb {
+  display: grid;
+  place-items: center;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
 }
 
 .reference-media-strip.is-chip .reference-media-strip__caption {
@@ -433,12 +507,20 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
 }
 
 .reference-media-strip.is-card .reference-media-strip__action img,
-.reference-media-strip.is-card .reference-media-strip__action video {
+.reference-media-strip.is-card .reference-media-strip__action video,
+.reference-media-strip.is-card .reference-media-strip__action .reference-audio-thumb {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
   background: var(--app-surface-muted);
+}
+
+.reference-media-strip.is-card .reference-media-strip__action .reference-audio-thumb {
+  display: grid;
+  place-items: center;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
 }
 
 .reference-media-strip.is-card .reference-media-strip__caption {
@@ -568,6 +650,19 @@ function removeAriaLabel(item: ReferenceMediaStripItem): string {
 .reference-media-strip.is-compact .reference-video-preview:hover .reference-video-badge {
   background: rgb(18 20 28 / 84%);
   transform: scale(1.08);
+}
+
+.reference-media-strip.is-compact .reference-audio-thumb {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--app-accent) 12%, var(--app-fill-subtle, var(--app-surface-muted)));
+}
+
+.reference-media-strip.is-compact .reference-audio-preview.is-audio-playing .reference-video-badge {
+  background: var(--app-accent);
+  color: var(--app-surface);
 }
 
 .reference-media-strip.is-compact .reference-name {

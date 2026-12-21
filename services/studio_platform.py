@@ -2,13 +2,14 @@
 import json
 import os
 from pathlib import Path
+import socket
 import time
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from tortoise.expressions import F
 from tortoise.transactions import in_transaction
 
@@ -24,10 +25,36 @@ from schemas.platform_billing import PlatformAccountOut
 
 
 SYNC_SCOPE = "studio_platform"
+CAT_CLIENT_ID = "maoying"
 SYNC_TASK_TYPES = {
     *PUBLIC_KINDS,
     AiTaskTypeEnum.video_enhancement.value,
     AiTaskTypeEnum.audio_recognition.value,
+}
+MODALITY_TASK_TYPES: dict[str, tuple[int, ...]] = {
+    "text": (
+        AiTaskTypeEnum.extraction.value,
+        AiTaskTypeEnum.storyboard.value,
+        AiTaskTypeEnum.project_analysis.value,
+        AiTaskTypeEnum.remake_decomposition.value,
+        AiTaskTypeEnum.creation_agent.value,
+        AiTaskTypeEnum.screenplay.value,
+        AiTaskTypeEnum.prompt_optimization.value,
+    ),
+    "image": (AiTaskTypeEnum.reference_image.value,),
+    "video": (AiTaskTypeEnum.video.value,),
+    "media_processing": (AiTaskTypeEnum.video_enhancement.value,),
+    "asr": (AiTaskTypeEnum.audio_recognition.value,),
+    "voice_design": (AiTaskTypeEnum.voice_design.value,),
+    "remove_watermark": (AiTaskTypeEnum.watermark_removal.value,),
+    "remove_subtitles": (AiTaskTypeEnum.subtitle_removal.value,),
+    "audio_enhancement": (AiTaskTypeEnum.audio_enhancement.value,),
+    "drama_dubbing": (AiTaskTypeEnum.drama_dubbing.value,),
+}
+TASK_TYPE_TO_MODALITY: dict[int, str] = {
+    task: modality
+    for modality, tasks in MODALITY_TASK_TYPES.items()
+    for task in tasks
 }
 PUBLIC_PROCESSING_FIELDS = set(EnhancementOptions.model_fields) - {"queue_id", "media_base_url", "account_concurrency"}
 
@@ -44,8 +71,10 @@ class CatalogGroup(BaseModel):
 
 class CatalogModel(BaseModel):
     id: str = Field(pattern=r"^[A-Za-z0-9._:/ -]{1,200}$")
+    composite_id: str | None = None
     name: str = Field(min_length=1, max_length=100)
-    task_types: list[int] = Field(min_length=1)
+    kinds: list[str] = Field(default_factory=list)
+    task_types: list[int] = Field(default_factory=list)
     group_id: int | None = None
     group_key: str | None = None
     group_name: str | None = None
@@ -66,6 +95,19 @@ class CatalogModel(BaseModel):
     pricing: dict | None = None
     processing_options: dict | None = None
 
+    @model_validator(mode="after")
+    def _ensure_task_types(self) -> "CatalogModel":
+        if not self.task_types and self.kinds:
+            derived: list[int] = []
+            for kind in self.kinds:
+                for task in MODALITY_TASK_TYPES.get((kind or "").strip(), ()):
+                    if task not in derived:
+                        derived.append(task)
+            self.task_types = derived
+        if not self.task_types:
+            raise ValueError("task_types must contain at least 1 item")
+        return self
+
 
 def video_tariff_error(entry: CatalogModel) -> str | None:
     raw = entry.pricing or {}
@@ -78,8 +120,16 @@ def video_tariff_error(entry: CatalogModel) -> str | None:
     return None
 
 
+class CatalogDefaultEntry(BaseModel):
+    id: str | None = None
+    composite_id: str | None = None
+    group_id: int | None = None
+    group_key: str | None = None
+
+
 class Catalog(BaseModel):
     groups: list[CatalogGroup] = Field(default_factory=list)
+    defaults: dict[str, CatalogDefaultEntry | None] = Field(default_factory=dict)
     data: list[CatalogModel]
 
 
@@ -155,29 +205,77 @@ def _sanitize_return_to(raw: str | None) -> str:
     return trimmed
 
 
+def _cat_client_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
+    headers = {"X-Cat-Client": CAT_CLIENT_ID}
+    if extra:
+        headers.update(extra)
+    return headers
+
+
+def _append_cat_client_param(url: str) -> str:
+    trimmed = (url or "").strip()
+    if not trimmed:
+        return trimmed
+    parts = urlsplit(trimmed)
+    if "/cat/studio-entry" not in parts.path:
+        return trimmed
+    query_pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if not any(k == "client" and v.strip() for k, v in query_pairs):
+        query_pairs = [(k, v) for k, v in query_pairs if k != "client"]
+        query_pairs.append(("client", CAT_CLIENT_ID))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_pairs), parts.fragment))
+
+
+def _sanitize_device_label(raw: str | None, clean_return_to: str = "") -> str:
+    cleaned = "".join(ch for ch in (raw or "") if ch >= " ").strip()
+    if cleaned:
+        return cleaned[:80]
+    if clean_return_to:
+        netloc = urlsplit(clean_return_to).netloc.strip()
+        if netloc:
+            return f"猫影工作台 ({netloc})"[:80]
+    try:
+        host = (socket.gethostname() or "").strip()
+    except OSError:
+        host = ""
+    return f"猫影工作台 ({host})"[:80] if host else "猫影工作台"
+
+
 async def platform_connection_status() -> dict:
     row = await StudioPlatformConnection.get_or_none(id=1)
     base = platform_base_url()
     return {
         "connected": bool((row and row.api_key) or settings.STUDIO_PLATFORM_API_KEY),
-        "key_management_url": base + "/cat/studio-entry?action=keys",
+        "key_management_url": _append_cat_client_param(base + "/cat/studio-entry?action=keys"),
     }
 
 
-async def start_platform_authorization(return_to: str | None = None) -> dict:
+async def start_platform_authorization(
+    return_to: str | None = None,
+    device_label: str | None = None,
+) -> dict:
     base_url = platform_base_url()
     active = _sync_active_handshakes()
     clean_return_to = _sanitize_return_to(return_to)
-    req_kwargs: dict = {"json": {"return_to": clean_return_to}} if clean_return_to else {}
+    clean_device_label = _sanitize_device_label(device_label, clean_return_to)
+    init_payload: dict[str, str] = {"client": CAT_CLIENT_ID}
+    if clean_device_label:
+        init_payload["device_label"] = clean_device_label
+    if clean_return_to:
+        init_payload["return_to"] = clean_return_to
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=False, trust_env=False) as client:
-            resp = await client.post(base_url + "/cat/studio-handshake/init", **req_kwargs)
+            resp = await client.post(
+                base_url + "/cat/studio-handshake/init",
+                json=init_payload,
+                headers=_cat_client_headers(),
+            )
         resp.raise_for_status()
         payload = resp.json()
         data = payload.get("data") or {}
         session_id = str(data.get("session_id") or "").strip()
         poll_secret = str(data.get("poll_secret") or "").strip()
-        authorize_url = str(data.get("authorize_url") or "").strip()
+        authorize_url = _append_cat_client_param(str(data.get("authorize_url") or "").strip())
         expires_in = int(data.get("expires_in") or 600)
         if not session_id or not poll_secret or not authorize_url:
             raise ValueError("Invalid handshake init payload")
@@ -208,13 +306,18 @@ async def poll_platform_authorization(session_id: str) -> dict:
             resp = await client.post(
                 base_url + "/cat/studio-handshake/consume",
                 json={"session_id": sid, "poll_secret": poll_secret},
+                headers=_cat_client_headers(),
             )
         resp.raise_for_status()
         data = (resp.json() or {}).get("data") or {}
     except (httpx.HTTPError, ValueError):
         raise HTTPException(502, localized_message("暂时无法查询开放平台授权状态")) from None
 
-    status = str(data.get("status") or "pending")
+    status = str(data.get("status") or "pending").strip().lower()
+    if status == "cancelled":
+        active.pop(sid, None)
+        _persist_handshakes(active)
+        return {"status": "cancelled"}
     if status == "expired":
         active.pop(sid, None)
         _persist_handshakes(active)
@@ -227,6 +330,10 @@ async def poll_platform_authorization(session_id: str) -> dict:
     api_key = str(data.get("api_key") or "").strip()
     if not api_key:
         raise HTTPException(502, localized_message("开放平台未返回有效密钥，请重试或手动粘贴 API Key"))
+    connection, _ = await StudioPlatformConnection.get_or_create(id=1, defaults={"api_key": api_key})
+    if connection.api_key != api_key:
+        connection.api_key = api_key
+        await connection.save(update_fields=["api_key", "updated_at"])
     sync_result = await sync_platform_models(api_key)
     return {
         "status": "connected",
@@ -243,7 +350,10 @@ async def platform_account() -> PlatformAccountOut:
         raise HTTPException(409, localized_message("请先填写平台 API Key"))
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
-            response = await client.get(base_url + "/account", headers={"Authorization": f"Bearer {key}"})
+            response = await client.get(
+                base_url + "/account",
+                headers=_cat_client_headers({"Authorization": f"Bearer {key}"}),
+            )
         response.raise_for_status()
         account = PlatformAccountOut.model_validate(response.json())
         target, source = urlsplit(account.recharge_url), urlsplit(base_url)
@@ -264,10 +374,12 @@ async def _read_platform_catalog(replacement: str | None = None):
         async with httpx.AsyncClient(timeout=15, follow_redirects=False, trust_env=False) as client:
             response = await client.get(
                 base_url + "/models",
-                headers={
-                    "Authorization": f"Bearer {key}",
-                    "X-NovelVids-Capabilities": "pixel_tier_images,grouped_catalog",
-                },
+                headers=_cat_client_headers(
+                    {
+                        "Authorization": f"Bearer {key}",
+                        "X-NovelVids-Capabilities": "pixel_tier_images,grouped_catalog",
+                    }
+                ),
             )
         if response.status_code in (401, 403):
             raise HTTPException(422, localized_message("平台 API Key 无效或无权访问"))
@@ -334,10 +446,65 @@ def _entry_group_key(entry: CatalogModel) -> str:
     return "default"
 
 
+def _matches_default_target(entry: CatalogModel, target: CatalogDefaultEntry | None) -> bool:
+    if target is None:
+        return False
+    target_cid = (target.composite_id or "").strip()
+    entry_cid = (entry.composite_id or "").strip()
+    if target_cid and entry_cid:
+        return entry_cid == target_cid
+    gkey = _entry_group_key(entry)
+    if target_cid:
+        candidates = {
+            f"{entry.group_id}:{entry.id}" if entry.group_id is not None else "",
+            f"{gkey}:{entry.id}",
+            entry.id,
+        }
+        if target_cid in candidates:
+            return True
+    if not target.id or entry.id != target.id:
+        return False
+    if target.group_id is not None and entry.group_id != target.group_id:
+        return False
+    if target.group_key and gkey != target.group_key.strip():
+        return False
+    return True
+
+
+def _resolve_catalog_default_pairs(catalog: Catalog) -> dict[str, tuple[str, str]]:
+    resolved: dict[str, tuple[str, str]] = {}
+    for raw_modality, target in (catalog.defaults or {}).items():
+        modality = (raw_modality or "").strip()
+        modality_tasks = set(MODALITY_TASK_TYPES.get(modality, ()))
+        if not modality_tasks or target is None:
+            continue
+        for entry in catalog.data:
+            if not entry.is_active:
+                continue
+            if not set(entry.task_types).intersection(modality_tasks):
+                continue
+            if _matches_default_target(entry, target):
+                resolved[modality] = (_entry_group_key(entry), entry.id)
+                break
+    return resolved
+
+
 async def sync_platform_models(replacement: str | None = None) -> dict:
     connection, base_url, key, catalog = await _read_platform_catalog(replacement)
-    has_explicit_recommendations = any(bool(item.recommended_default) for item in catalog.data)
+    default_target_pairs_by_modality = _resolve_catalog_default_pairs(catalog)
+    has_explicit_recommendations = (
+        any(bool(item.recommended_default) for item in catalog.data)
+        or bool(default_target_pairs_by_modality)
+    )
     curated_initial_activation = len(catalog.data) > 25 and has_explicit_recommendations
+    active_catalog_pairs: set[tuple[str, str]] = set()
+    active_catalog_unscoped_models: set[str] = set()
+    for item in catalog.data:
+        if item.is_active and set(item.task_types).intersection(SYNC_TASK_TYPES):
+            item_gkey = _entry_group_key(item)
+            active_catalog_pairs.add((item_gkey, item.id))
+            if item_gkey == "default":
+                active_catalog_unscoped_models.add(item.id)
 
     async with in_transaction() as db:
         query = StudioPlatformConnection.filter(id=1).using_db(db)
@@ -345,8 +512,17 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
         if (await query.get()).api_key != connection.api_key:
             raise HTTPException(409, localized_message("平台 API Key 已变更，请重新同步"))
         synced = AiModelConfig.filter(scope=SYNC_SCOPE, team_id=None).using_db(db)
-        existing_defaults = await AiModelConfig.filter(team_id=None, is_default=True).using_db(db).values_list("task_type", flat=True)
-        default_assigned_tasks: set[int] = set(existing_defaults)
+        existing_default_rows = await AiModelConfig.filter(team_id=None, is_default=True).using_db(db)
+        default_assigned_tasks: set[int] = set()
+        for existing_row in existing_default_rows:
+            survives_sync = (
+                existing_row.scope != SYNC_SCOPE
+                or (existing_row.group_key, existing_row.model) in active_catalog_pairs
+                or (existing_row.group_key == "default" and existing_row.model in active_catalog_unscoped_models)
+            )
+            if survives_sync:
+                row_tasks = existing_row.task_types or ([existing_row.task_type] if existing_row.task_type else [])
+                default_assigned_tasks.update(int(t) for t in row_tasks)
         seen_keys: set[tuple[str, str]] = set()
         kept_ids: set[int] = set()
         unsupported: dict[str, str] = {}
@@ -453,15 +629,32 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                 name = entry.name[:100 - len(suffix)] + suffix
                 serial += 1
 
-            initial_active = bool(entry.recommended_default) if curated_initial_activation else True
+            primary_modality = TASK_TYPE_TO_MODALITY.get(capabilities[0])
+            is_explicit_modality_default = (
+                primary_modality is not None
+                and default_target_pairs_by_modality.get(primary_modality) == pair
+            )
+            modality_has_explicit_default = (
+                primary_modality is not None
+                and primary_modality in default_target_pairs_by_modality
+            )
+            initial_active = (
+                (bool(entry.recommended_default) or is_explicit_modality_default)
+                if curated_initial_activation
+                else True
+            )
+            has_existing_default = bool(set(capabilities).intersection(default_assigned_tasks))
             if row is not None:
-                resolved_default = bool(row.is_default)
-                if resolved_default:
-                    default_assigned_tasks.add(capabilities[0])
+                resolved_default = bool(row.is_default) or (
+                    is_explicit_modality_default and bool(row.local_enabled) and not has_existing_default
+                )
             else:
-                resolved_default = bool(entry.recommended_default) and (capabilities[0] not in default_assigned_tasks)
-                if resolved_default:
-                    default_assigned_tasks.add(capabilities[0])
+                eligible_default = is_explicit_modality_default or (
+                    not modality_has_explicit_default and bool(entry.recommended_default)
+                )
+                resolved_default = eligible_default and not has_existing_default
+            if resolved_default:
+                default_assigned_tasks.update(capabilities)
             group_platform = (
                 group_platforms_by_id.get(entry.group_id)
                 if entry.group_id is not None and entry.group_id in group_platforms_by_id

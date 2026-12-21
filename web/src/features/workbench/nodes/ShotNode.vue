@@ -270,12 +270,16 @@ const materialMentions = computed<MaterialMention[]>(() => {
       nodeKey: props.id,
       edgeKey: `saved:${videoReferenceMentionSyntax(reference)}`,
       syntax: videoReferenceMentionSyntax(reference),
-      name: reference.name || (reference.type === 'image' ? tr('参考图片') : tr('参考视频')),
+      name: reference.name || (reference.type === 'image' ? tr('参考图片') : reference.type === 'audio' ? tr('参考音频') : tr('参考视频')),
       prompt: '',
       previewUrl: reference.mention_url === scene.value.blocking_reference?.mention_url && scene.value.blocking_reference ? blockingMap.image.value : reference.url,
       hasImage: reference.type === 'image',
       mediaKind: reference.type,
-      mode: reference.type === 'image' ? 'reference_image' as const : 'reference_video' as const,
+      mode: reference.type === 'image'
+        ? 'reference_image' as const
+        : reference.type === 'audio'
+          ? 'reference_audio' as const
+          : 'reference_video' as const,
     }))
   return [...connected, ...saved]
 })
@@ -545,7 +549,7 @@ function updatePrompt(value: string) {
   if (summed !== null) {
     const nextSeconds = Math.max(1, Math.round(summed))
     config.value.duration = selectedModel.value
-      ? modelDuration(nextSeconds, selectedModel.value.capabilities)
+      ? modelDuration(nextSeconds, selectedModel.value.capabilities, config.value.resolution)
       : nextSeconds
   }
 }
@@ -576,7 +580,7 @@ watch([selectedModel, generationMode], ([model]) => {
       ? capabilities.default_aspect_ratio
       : ratios[0]) as ShotWorkbenchConfig['aspectRatio']
   }
-  config.value.duration = modelDuration(config.value.duration, capabilities)
+  config.value.duration = modelDuration(config.value.duration, capabilities, config.value.resolution)
   if (!capabilities.output_formats.includes(config.value.outputFormat)) {
     config.value.outputFormat = capabilities.default_output_format
   }

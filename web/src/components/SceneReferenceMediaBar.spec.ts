@@ -98,6 +98,8 @@ describe('SceneReferenceMediaBar', () => {
     expect(wrapper.text()).toContain('8.0/30s')
     expect(wrapper.text()).toContain('资产图已计入')
     expect(wrapper.get('input').attributes('accept')).toContain('.mov')
+    expect(wrapper.get('input').attributes('accept')).toContain('.mp3')
+    expect(wrapper.get('input').attributes('accept')).toContain('.wav')
     expect(wrapper.get('video.reference-video').attributes('src')).toBe('/media/move.mp4')
     expect((wrapper.get('video.reference-video').element as HTMLVideoElement).muted).toBe(true)
     expect(wrapper.get('.reference-name').text()).toContain('look.png')
@@ -168,11 +170,25 @@ describe('SceneReferenceMediaBar', () => {
     expect(wrapper.find('.reference-image-preview .lucide-image').exists()).toBe(true)
   })
 
-  it('disables upload in keyframe mode', () => {
+  it('disables upload in keyframe mode and counts uploaded reference audios with character voice offset', () => {
     const wrapper = mount(SceneReferenceMediaBar, {
       props: { model, assetImageCount: 0, media: [], disabled: true },
     })
-    expect(wrapper.get('[aria-label="上传参考图片或视频"]').attributes()).toHaveProperty('disabled')
+    expect(wrapper.get('[aria-label="上传参考图片、视频或音频"]').attributes()).toHaveProperty('disabled')
+
+    const withAudio = mount(SceneReferenceMediaBar, {
+      props: {
+        model,
+        assetImageCount: 0,
+        sequentialLabels: true,
+        audioDurations: [4.5],
+        audioOffset: 1,
+        media: [{ type: 'audio', url: '/media/bgm.mp3', name: 'raw.mp3', duration: 5.5 }],
+      },
+    })
+    expect(withAudio.text()).toContain('音频 2/10')
+    expect(withAudio.text()).toContain('10.0/30s')
+    expect(withAudio.get('.reference-name').text()).toBe('音频2')
   })
 
   it('marks the provider-rejected upload for quick location', () => {

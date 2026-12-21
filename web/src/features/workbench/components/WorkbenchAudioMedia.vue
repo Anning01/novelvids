@@ -16,6 +16,10 @@ const props = withDefaults(defineProps<{
   durationSeconds: 0,
 });
 
+const emit = defineEmits<{
+  duration: [seconds: number];
+}>();
+
 const player = ref<HTMLAudioElement | null>(null);
 const playing = ref(false);
 const muted = ref(false);
@@ -47,6 +51,8 @@ function formatTime(seconds: number) {
 function captureDuration() {
   const audio = player.value;
   measuredDuration.value = audio && Number.isFinite(audio.duration) ? audio.duration : 0;
+  if (measuredDuration.value > 0)
+    emit('duration', measuredDuration.value);
 }
 
 function captureTime() {

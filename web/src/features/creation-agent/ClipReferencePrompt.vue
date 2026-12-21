@@ -22,7 +22,7 @@ const mentions = computed(() => clipReferenceMentions(props.references))
 const stripItems = computed<ReferenceMediaStripItem[]>(() =>
   mentions.value.map(mention => ({
     key: mention.edgeKey,
-    kind: mention.mediaKind === 'video' ? 'video' : 'image',
+    kind: mention.mediaKind === 'video' ? 'video' : mention.mediaKind === 'audio' ? 'audio' : 'image',
     label: mention.name,
     url: mention.previewUrl,
   })),

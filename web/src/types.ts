@@ -188,7 +188,7 @@ export interface VideoGenerationOptions {
   return_last_frame?: boolean
   reference_media?: VideoReferenceMedia[]
 }
-export interface VideoReferenceMedia { library_resource_id?: number | null; mention_name?: string | null; type: 'image' | 'video'; url: string; mention_url?: string; name?: string; content_type?: string; size_bytes?: number; width?: number; height?: number; duration?: number; fps?: number; codec?: string; source?: string; source_scene_id?: number; source_video_id?: number }
+export interface VideoReferenceMedia { library_resource_id?: number | null; mention_name?: string | null; type: 'image' | 'video' | 'audio'; url: string; mention_url?: string; name?: string; content_type?: string; size_bytes?: number; width?: number; height?: number; duration?: number; fps?: number; codec?: string; source?: string; source_scene_id?: number; source_video_id?: number }
 export interface VideoInputImageReference {
   number: number
   url: string
@@ -207,6 +207,7 @@ export interface VideoGenerationCapabilities {
   duration_choices?: number[]
   duration_min: number
   duration_max: number
+  duration_max_by_resolution?: Record<string, number>
   supports_auto_duration: boolean
   supports_audio: boolean
   supports_return_last_frame: boolean

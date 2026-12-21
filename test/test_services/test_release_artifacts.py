@@ -122,3 +122,49 @@ async def test_release_status_uses_stamped_asset_instead_of_main_version(monkeyp
     monkeypatch.setattr(status, "_latest", None)
     assert (await status.latest_release())["version"] == "1.2.0"
     assert urls[-1] == "https://github.com/release.json"
+
+
+def test_prepare_preserves_authored_summary_when_release_json_targets_new_version(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+    git("init", "-q")
+    git("config", "user.name", "Release test")
+    git("config", "user.email", "release@example.invalid")
+    (root / "release.json").write_text(
+        json.dumps(
+            {
+                "version": "3.7.0",
+                "minimum": {"pixel_tier_images": "1.1.0"},
+                "summary": "自定义中文发布说明",
+                "summary_en": "Custom English release summary",
+                "update_format": 1,
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    git("add", "release.json")
+    git("commit", "-qm", "prepare 3.7.0")
+
+    out_authored = tmp_path / "out-authored"
+    assert prepare(root, out_authored, "3.6.0") == "3.7.0"
+    manifest_authored = json.loads((out_authored / "release.json").read_text(encoding="utf-8"))
+    assert manifest_authored["summary"] == "自定义中文发布说明"
+    assert manifest_authored["summary_en"] == "Custom English release summary"
+
+    # When auto-incrementing past release.json's authored version, use generic versioned summary instead of stale notes
+    out_auto = tmp_path / "out-auto"
+    assert prepare(root, out_auto, "3.7.0") == "3.8.0"
+    manifest_auto = json.loads((out_auto / "release.json").read_text(encoding="utf-8"))
+    assert manifest_auto["summary"] == "工作台 3.8.0，包含本次合并的功能与修复。"
+    assert manifest_auto["summary_en"] == "Studio 3.8.0, including the merged features and fixes."
+
+
+def test_resolve_installed_version_promotes_git_checkout_when_head_includes_release_commit(monkeypatch):
+    import services.releases as rel
+    monkeypatch.setattr(rel, "LOCAL", {**rel.LOCAL, "version": "3.0.0"})
+    monkeypatch.setattr(rel, "git_contains_commit", lambda sha: sha == "ec10e0f0")
+    assert rel.resolve_installed_version({"version": "3.6.0", "source_commit": "ec10e0f0"}) == "3.6.0"
+    assert rel.resolve_installed_version({"version": "3.8.0", "source_commit": "deadbeef"}) == "3.0.0"

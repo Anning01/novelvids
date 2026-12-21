@@ -24,11 +24,13 @@ const props = withDefaults(defineProps<{
   assetImageCount?: number
   assetsUseDescriptions?: boolean
   audioDurations?: Array<number | null>
+  audioOffset?: number
   highlightedMediaIndex?: number
   disabled?: boolean
   uploading?: boolean
 }>(), {
   assetImageCount: 0,
+  audioOffset: 0,
   sequentialLabels: false,
 })
 
@@ -60,7 +62,7 @@ function unavailableReference(item: VideoReferenceMedia) {
 
 const input = ref<HTMLInputElement | null>(null)
 const blocking = useSceneBlockingMap(() => props.scene)
-const displayMedia = computed(() => props.sequentialLabels ? normalizeSequentialReferenceMedia(props.media) : props.media)
+const displayMedia = computed(() => props.sequentialLabels ? normalizeSequentialReferenceMedia(props.media, { audioOffset: props.audioOffset }) : props.media)
 
 interface GalleryEntry { item: VideoReferenceMedia; mediaIndex?: number; kind: 'media' | 'blocking' }
 const gallery = computed(() => {
@@ -74,7 +76,7 @@ const gallery = computed(() => {
 
 const stripItems = computed<ReferenceMediaStripItem[]>(() =>
   gallery.value.map(({ item, mediaIndex, kind }) => {
-    const label = item.name || (item.type === 'image' ? tr('参考图片') : tr('参考视频'))
+    const label = item.name || (item.type === 'image' ? tr('参考图片') : item.type === 'audio' ? tr('参考音频') : tr('参考视频'))
     return {
       key: `${kind}:${item.type}:${item.url}:${mediaIndex ?? 'blocking'}`,
       kind: item.type,
@@ -99,14 +101,19 @@ const videoOverLimit = computed(() => uploadedVideos.value > (props.model?.capab
   || (uploadedVideos.value > 0 && totalVideoDuration.value > (props.model?.capabilities.reference_video_total_duration_max || 0) + 0.001))
 const accept = computed(() => {
   const capabilities = props.model?.capabilities
-  if (!capabilities) return 'image/*,video/mp4,video/quicktime'
+  if (!capabilities) return 'image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav'
   return [
     ...capabilities.reference_image_formats.map(format => `.${format}`),
     ...(capabilities.max_reference_videos > 0 ? capabilities.reference_video_formats.map(format => `.${format}`) : []),
+    ...(capabilities.max_reference_audios > 0 ? ['.mp3', '.wav'] : []),
   ].join(',')
 })
 const unavailable = computed(() => props.disabled || props.uploading || !props.model)
-const audioUsage = computed(() => referenceAudioUsage(props.audioDurations || [], props.model?.capabilities))
+const combinedAudioDurations = computed(() => [
+  ...(props.audioDurations || []),
+  ...props.media.filter(item => item.type === 'audio').map(item => item.duration ?? null),
+])
+const audioUsage = computed(() => referenceAudioUsage(combinedAudioDurations.value, props.model?.capabilities))
 const audioLimitHint = computed(() => tr('角色和旁白音色已计入，相同音色只计一次；每条 {p0}–{p1} 秒，总计最多 {p2} 秒', {
   p0: props.model?.capabilities.reference_audio_duration_min ?? 2,
   p1: props.model?.capabilities.reference_audio_duration_max || 0,
@@ -132,8 +139,8 @@ function handleFiles(event: Event) {
       type="button"
       class="reference-add"
       :disabled="unavailable"
-      :title="disabled ? tr('首尾帧模式不能同时使用参考素材') : tr('上传参考图片或视频')"
-      :aria-label="tr('上传参考图片或视频')"
+      :title="disabled ? tr('首尾帧模式不能同时使用参考素材') : tr('上传参考图片、视频或音频')"
+      :aria-label="tr('上传参考图片、视频或音频')"
       @click="chooseFiles"
     >
       <LoaderCircle v-if="uploading" :size="16" />
@@ -163,7 +170,7 @@ function handleFiles(event: Event) {
       <small v-if="assetsUseDescriptions">{{ tr('超出上限的资产改用文字描述') }}</small>
       <small v-else-if="assetImageCount">{{ tr('资产图已计入') }}</small>
       <small v-else-if="!model">{{ tr('请先启用视频模型') }}</small>
-      <small v-else>{{ tr('支持图片与 MP4/MOV') }}</small>
+      <small v-else>{{ tr('支持图片、MP4/MOV 与 MP3/WAV') }}</small>
     </div>
     <p v-if="blocking.error.value" class="reference-audio-error" role="alert">{{ blocking.error.value }}</p>
     <p v-if="audioUsage.error && !disabled" class="reference-audio-error" role="alert">{{ audioUsage.error }}</p>

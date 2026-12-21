@@ -6,7 +6,9 @@
 
 import abc
 import asyncio
+from collections.abc import AsyncIterator
 import re
+import shutil
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +17,27 @@ from uuid import uuid4
 import httpx
 
 from config import settings
+
+OSS_STREAM_CHUNK_BYTES = 1024 * 1024
+
+
+async def iter_file_chunks(
+    source: Path,
+    chunk_size: int = OSS_STREAM_CHUNK_BYTES,
+) -> AsyncIterator[bytes]:
+    """按固定分块异步流式读取本地文件，避免整文件读入 Python 内存或阻塞事件循环。"""
+    stream = await asyncio.to_thread(source.open, "rb")
+    try:
+        while chunk := await asyncio.to_thread(stream.read, chunk_size):
+            yield chunk
+    finally:
+        await asyncio.to_thread(stream.close)
+
+
+def _copy_file_sync(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source.resolve() != destination.resolve():
+        shutil.copyfile(source, destination)
 
 
 def make_upload_key(team_id: int | None, filename: str) -> str:
@@ -70,15 +93,37 @@ class OSSProvider(abc.ABC):
         """Stream an object and expose its HTTP range metadata to the caller."""
         raise NotImplementedError
 
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        """经服务端端点流式写入对象（避免大媒体整文件驻留内存）。"""
+        raise NotImplementedError
+
     async def put_file(
         self,
         key: str,
         source: Path,
         content_type: str,
     ) -> None:
-        """经服务端端点上传文件；默认实现兼容已有 Provider。"""
-        data = await asyncio.to_thread(source.read_bytes)
-        await self.put_bytes(key, data, content_type)
+        """经服务端端点按文件流上传；优先走流式 `put_stream`，避免整文件 `read_bytes`。"""
+        if type(self).put_stream is not OSSProvider.put_stream:
+            size = await asyncio.to_thread(lambda: source.stat().st_size)
+            await self.put_stream(key, iter_file_chunks(source), content_type, content_length=size)
+            return
+        if type(self).put_bytes is not OSSProvider.put_bytes:
+            # 仅兼容只实现了 put_bytes 的轻量测试替身
+            buffer = bytearray()
+            async for chunk in iter_file_chunks(source):
+                buffer.extend(chunk)
+            await self.put_bytes(key, bytes(buffer), content_type)
+            return
+        raise NotImplementedError("OSSProvider subclasses must implement put_file or put_stream")
 
     async def delete(self, key: str) -> None:
         """删除未提交对象；云存储实现应覆盖。"""
@@ -119,9 +164,50 @@ class OSSProvider(abc.ABC):
 
 
 class LocalProvider(OSSProvider):
-    """本地磁盘模式：不启用直传，现有上传/存储链路保持不变。"""
+    """本地磁盘模式：不启用直传，按文件路径流式复制，不整文件载入内存。"""
 
     name = "local"
+
+    def _local_path(self, key: str) -> Path:
+        root = Path(settings.MEDIA_PATH).resolve()
+        rel = key.removeprefix("/media/").lstrip("/")
+        target = (root / rel).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError(f"Invalid local media key: {key}")
+        return target
+
+    async def put_file(
+        self,
+        key: str,
+        source: Path,
+        content_type: str,
+    ) -> None:
+        del content_type
+        target = self._local_path(key)
+        await asyncio.to_thread(_copy_file_sync, source, target)
+
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        del content_type, content_length, cache_control
+        target = self._local_path(key)
+        await asyncio.to_thread(lambda: target.parent.mkdir(parents=True, exist_ok=True))
+        handle = await asyncio.to_thread(target.open, "wb")
+        try:
+            async for chunk in stream:
+                await asyncio.to_thread(handle.write, chunk)
+        finally:
+            await asyncio.to_thread(handle.close)
+
+    async def download_to_file(self, key: str, destination: Path) -> None:
+        source = self._local_path(key)
+        await asyncio.to_thread(_copy_file_sync, source, destination)
 
 
 class DynamicOSSProxy(OSSProvider):
@@ -176,6 +262,23 @@ class DynamicOSSProxy(OSSProvider):
 
     def open_download(self, key: str, *, byte_range: str | None = None) -> AbstractAsyncContextManager[httpx.Response]:
         return self._delegate.open_download(key, byte_range=byte_range)
+
+    async def put_stream(
+        self,
+        key: str,
+        stream: AsyncIterator[bytes],
+        content_type: str,
+        *,
+        content_length: int | None = None,
+        cache_control: str | None = None,
+    ) -> None:
+        await self._delegate.put_stream(
+            key,
+            stream,
+            content_type,
+            content_length=content_length,
+            cache_control=cache_control,
+        )
 
     async def put_file(self, key: str, source: Path, content_type: str) -> None:
         await self._delegate.put_file(key, source, content_type)

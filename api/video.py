@@ -147,7 +147,14 @@ async def finalize_video_reference_oss(
     capabilities = await _reference_capabilities(payload.model_config_id, ctx)
     kind = media_kind_for_extension(payload.filename, capabilities)
     metadata: dict = {}
-    if payload.width is not None and payload.height is not None and (kind == "image" or payload.duration is not None):
+    if kind == "audio" and payload.duration is not None:
+        metadata = validate_reference_metadata(
+            kind,
+            size_bytes=payload.size_bytes,
+            duration=payload.duration,
+            capabilities=capabilities,
+        )
+    elif payload.width is not None and payload.height is not None and (kind == "image" or payload.duration is not None):
         metadata = validate_reference_metadata(
             kind,
             width=payload.width,
@@ -156,8 +163,9 @@ async def finalize_video_reference_oss(
             duration=payload.duration,
             capabilities=capabilities,
         )
-    elif kind == "video":
-        suffix = Path(payload.filename).suffix.lower() or ".mp4"
+    elif kind in {"video", "audio"}:
+        default_suffix = ".mp3" if kind == "audio" else ".mp4"
+        suffix = Path(payload.filename).suffix.lower() or default_suffix
         with TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir) / f"reference{suffix}"
             await oss.download_to_file(payload.key, temp_path)

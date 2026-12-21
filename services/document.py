@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import codecs
 import tempfile
 from pathlib import Path
 
@@ -20,15 +21,31 @@ from services.nlp import (
 )
 from services.oss import oss
 
+_TEXT_STREAM_CHUNK_BYTES = 256 * 1024
+
+
+def _decode_stream(path: Path, encoding: str, *, errors: str = "strict") -> str:
+    decoder = codecs.getincrementaldecoder(encoding)(errors=errors)
+    parts: list[str] = []
+    with path.open("rb") as handle:
+        while chunk := handle.read(_TEXT_STREAM_CHUNK_BYTES):
+            parts.append(decoder.decode(chunk, final=False))
+        parts.append(decoder.decode(b"", final=True))
+    return "".join(parts)
+
 
 def read_plain_text(file_path: str) -> str:
-    raw = Path(file_path).read_bytes()
+    path = Path(file_path)
     for encoding in ("utf-8-sig", "utf-8", "gb18030"):
         try:
-            return raw.decode(encoding)
+            return _decode_stream(path, encoding)
         except UnicodeDecodeError:
             continue
-    return raw.decode("utf-8", errors="replace")
+    return _decode_stream(path, "utf-8", errors="replace")
+
+
+async def read_plain_text_async(file_path: str) -> str:
+    return await asyncio.to_thread(read_plain_text, file_path)
 
 
 def extract_document_text(file_path: str, extension: str) -> str:
@@ -49,6 +66,10 @@ def extract_document_text(file_path: str, extension: str) -> str:
         reader = PdfReader(file_path)
         return "\n\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
     return ""
+
+
+async def extract_document_text_async(file_path: str, extension: str) -> str:
+    return await asyncio.to_thread(extract_document_text, file_path, extension)
 
 
 def analyze_document(file_path: str, original_filename: str) -> dict:
@@ -78,14 +99,25 @@ def analyze_document(file_path: str, original_filename: str) -> dict:
     return {"text_content": text_content, "chapter_validation": chapter_validation}
 
 
-async def analyze_oss_document(key: str, original_filename: str) -> dict:
-    """经内网读取 OSS 对象并解析正文（不经过浏览器中转）。"""
-    data = await oss.get_bytes(key)
-    suffix = Path(original_filename).suffix
+async def analyze_document_async(file_path: str, original_filename: str) -> dict:
+    return await asyncio.to_thread(analyze_document, file_path, original_filename)
+
+
+def _create_empty_temp_file(suffix: str) -> Path:
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
-        handle.write(data)
-        temp_path = handle.name
+        return Path(handle.name)
+
+
+async def analyze_oss_document(key: str, original_filename: str) -> dict:
+    """经内网流式下载 OSS 对象到临时文件并解析正文（避免大文档常驻内存或阻塞事件循环）。"""
+    suffix = Path(original_filename).suffix
+    temp_path = await asyncio.to_thread(_create_empty_temp_file, suffix)
     try:
-        return await asyncio.to_thread(analyze_document, temp_path, original_filename)
+        if hasattr(oss, "download_to_file"):
+            await oss.download_to_file(key, temp_path)
+        else:
+            data = await oss.get_bytes(key)
+            await asyncio.to_thread(temp_path.write_bytes, data)
+        return await asyncio.to_thread(analyze_document, str(temp_path), original_filename)
     finally:
-        Path(temp_path).unlink(missing_ok=True)
+        await asyncio.to_thread(temp_path.unlink, True)

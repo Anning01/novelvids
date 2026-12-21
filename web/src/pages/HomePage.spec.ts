@@ -412,10 +412,10 @@ it('names uploads sequentially, silently drops unmentioned uploads, and binds bo
   }))
 })
 
-it('rejects reference videos clearly when the selected video model does not support video references', async () => {
+it('rejects reference videos or audios clearly when the selected video model does not support them', async () => {
   vi.mocked(api.videoGenerationModels).mockResolvedValueOnce(ok([{
     ...video,
-    capabilities:{ ...video.capabilities, max_reference_images:9, max_reference_videos:0 },
+    capabilities:{ ...video.capabilities, max_reference_images:9, max_reference_videos:0, max_reference_audios:0 },
   }]))
   const {wrapper}=await render()
   const picker=wrapper.get('input[type="file"]')
@@ -423,6 +423,9 @@ it('rejects reference videos clearly when the selected video model does not supp
   Object.defineProperty(picker.element,'files',{configurable:true,value:[new File(['vid'],'clip.mp4',{type:'video/mp4'})]})
   await picker.trigger('change');await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toContain('当前模型不支持参考视频')
+  Object.defineProperty(picker.element,'files',{configurable:true,value:[new File(['aud'],'bgm.mp3',{type:'audio/mpeg'})]})
+  await picker.trigger('change');await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('当前模型不支持参考音频')
 })
 
 
@@ -558,15 +561,19 @@ it.each(['video', 'image'])('only shows the linked model setup hint after a succ
   wrapper.unmount()
 })
 
-it('counts reference images and videos separately using the selected model limits', async () => {
+it('counts reference images, videos, and audios separately using the selected model limits and inserts @音频1 on click', async () => {
   vi.mocked(api.videoGenerationModels).mockResolvedValueOnce(ok([{
-    ...video, capabilities: { ...video.capabilities, max_reference_images: 50, max_reference_videos: 10, max_reference_audios: 10 },
+    ...video, capabilities: { ...video.capabilities, max_reference_images: 50, max_reference_videos: 10, max_reference_audios: 2 },
   }]))
   const upload = vi.spyOn(api, 'uploadVideoReference').mockImplementation(async file => ({
-    type: file.type === 'video/mp4' ? 'video' : 'image', url: '/media/' + file.name,
+    type: file.type === 'video/mp4' ? 'video' : file.type.startsWith('audio/') ? 'audio' : 'image',
+    url: '/media/' + file.name,
+    ...(file.type.startsWith('audio/') ? { duration: 5 } : {}),
   }))
   const { wrapper } = await render()
   const picker = wrapper.get('input[type=file]')
+  expect(picker.attributes('accept')).toContain('.mp3')
+  expect(picker.attributes('accept')).toContain('.wav')
   async function add(files: File[]) {
     Object.defineProperty(picker.element, 'files', { configurable: true, value: files })
     await picker.trigger('change')
@@ -574,6 +581,7 @@ it('counts reference images and videos separately using the selected model limit
   }
   const images = Array.from({ length: 51 }, (_, i) => new File(['img'], i + '.png', { type: 'image/png' }))
   const videos = Array.from({ length: 11 }, (_, i) => new File(['vid'], i + '.mp4', { type: 'video/mp4' }))
+  const audios = Array.from({ length: 3 }, (_, i) => new File(['aud'], i + '.mp3', { type: 'audio/mpeg' }))
   await add(images.slice(0, 50))
   expect(upload).toHaveBeenCalledTimes(50)
   await add(images.slice(50))
@@ -584,5 +592,59 @@ it('counts reference images and videos separately using the selected model limit
   await add(videos.slice(10))
   expect(wrapper.get('[role=alert]').text()).toContain('10')
   expect(upload).toHaveBeenCalledTimes(60)
+  await add(audios.slice(0, 2))
+  expect(upload).toHaveBeenCalledTimes(62)
+  await wrapper.get('#clip-idea').setValue('人物随着 @音频1 与 @{音频2} 的鼓点前进')
+  await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      prompt: '@{音频1} @{音频2}',
+      reference_media: expect.arrayContaining([
+        expect.objectContaining({ type: 'audio', name: '音频1', mention_name: '音频1' }),
+        expect.objectContaining({ type: 'audio', name: '音频2', mention_name: '音频2' }),
+      ]),
+    }),
+    expect.any(AbortSignal),
+  )
+  await add(audios.slice(2))
+  expect(wrapper.get('[role=alert]').text()).toContain('2')
+  expect(upload).toHaveBeenCalledTimes(62)
+  wrapper.unmount()
+})
+
+it('limits video durations by selected resolution on HomePage and clamps when switching to 1080p', async () => {
+  vi.mocked(api.videoGenerationModels).mockResolvedValueOnce(ok([{
+    ...video,
+    config_id: 311,
+    name: 'MiniMax H3 标准视频',
+    capabilities: {
+      ...video.capabilities,
+      resolutions: ['768p', '1080p'],
+      default_resolution: '768p',
+      duration_min: 4,
+      duration_max: 30,
+      duration_max_by_resolution: { '768p': 30, '1080p': 15 },
+    },
+  }]))
+  const { wrapper } = await render()
+  const resolutionSelect = wrapper.get<HTMLSelectElement>('select[aria-label="清晰度"]')
+  const durationSelect = wrapper.get<HTMLSelectElement>('select[aria-label="片段时长"]')
+
+  expect(resolutionSelect.element.value).toBe('768p')
+  expect(durationSelect.findAll('option').map(o => o.element.value)).toHaveLength(27) // 4..30
+
+  await durationSelect.setValue('20')
+  await flushPromises()
+  expect(durationSelect.element.value).toBe('20')
+
+  await resolutionSelect.setValue('1080p')
+  await settleQuote()
+  expect(resolutionSelect.element.value).toBe('1080p')
+  expect(durationSelect.findAll('option').map(o => o.element.value)).toHaveLength(12) // 4..15
+  expect(durationSelect.element.value).toBe('15')
+  expect(clipApi.quote).toHaveBeenLastCalledWith(
+    expect.objectContaining({ model_config_id: 311, resolution: '1080p', duration: 15 }),
+    expect.any(AbortSignal),
+  )
   wrapper.unmount()
 })

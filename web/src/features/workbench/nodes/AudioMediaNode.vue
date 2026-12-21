@@ -37,7 +37,7 @@ async function replace(event: Event) {
   <WorkbenchNodeFrame v-bind="props" :data="{ ...data, kind: 'audio_media', title, status: uploading ? tr('上传中') : 'ready' }">
     <div class="workbench-uploaded-media-node workbench-uploaded-audio-node">
       <span class="workbench-uploaded-media-node__type"><Volume2 :size="14" aria-hidden="true" />{{ tr('音频') }}</span>
-      <WorkbenchAudioMedia v-if="url && !libraryError" :src="url" :title="title" :source-label="tr('上传音频')" :duration-seconds="durationSeconds" />
+      <WorkbenchAudioMedia v-if="url && !libraryError" :src="url" :title="title" :source-label="tr('上传音频')" :duration-seconds="durationSeconds" @duration="store.updateUploadedMediaMetadata(props.id, { durationSeconds: $event })" />
       <div v-else class="workbench-media-placeholder">{{ libraryError || tr('音频不可用') }}</div>
       <label class="workbench-uploaded-media-node__replace" :class="{ 'is-disabled': uploading }">
         <Upload :size="14" aria-hidden="true" />{{ uploading ? tr('上传中…') : tr('重新上传') }}

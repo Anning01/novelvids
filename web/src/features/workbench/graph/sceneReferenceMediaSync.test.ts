@@ -286,4 +286,61 @@ describe('sceneReferenceMediaSync', () => {
     expect(result.nodes).toEqual([])
     expect(result.edges).toEqual([])
   })
+
+  it('syncs and materializes canvas audio references (audio_media, audio_reference, and dropped mp3/wav files)', async () => {
+    const { droppedMediaKind } = await import('../interaction/canvasMediaFiles')
+    expect(droppedMediaKind(new File(['a'], 'bgm.mp3', { type: 'audio/mpeg' }))).toBe('audio_media')
+    expect(droppedMediaKind(new File(['a'], 'sfx.wav', { type: '' }))).toBe('audio_media')
+
+    const scene: Scene = { id: 5, chapter_id: chapter.id, sequence: 5, duration: 6, prompt: '镜头五', metadata: {}, created_at: '', updated_at: '' }
+    vi.mocked(api.updateScene).mockImplementation(async (_id, patch) => ({
+      code: 0,
+      message: '',
+      data: { ...scene, ...patch, id: 5 },
+    }))
+
+    const store = useWorkbenchStore()
+    store.chapter = chapter
+    store.novelId = 1
+    store.chapterId = chapter.id
+    store.scenes = [scene]
+    store.videos = { 5: [] }
+    store.rebuildGraph()
+
+    const uploadedAudio = store.addUploadedMedia('audio_media', {
+      filename: 'beat.mp3',
+      original_filename: '鼓点参考.mp3',
+      content_type: 'audio/mpeg',
+    })
+    store.updateUploadedMediaMetadata(uploadedAudio.key, { durationSeconds: 6.2 })
+
+    expect(store.connectMediaNode(uploadedAudio.key, 'shot-5', { sourceHandle: 'asset-output', targetHandle: 'asset-input' })).toBe(true)
+    await store.flushPendingSceneSaves()
+
+    expect(store.scenes[0]?.metadata?.video_reference_media).toEqual([
+      expect.objectContaining({
+        type: 'audio',
+        url: '/media/beat.mp3',
+        name: '鼓点参考',
+        duration: 6.2,
+      }),
+    ])
+
+    // Materialize saved audio reference onto a fresh canvas without manual node
+    const materialized = materializeSceneReferenceNodes(
+      [store.scenes[0]!],
+      [],
+      [],
+      {},
+      { shotColumnX: 500, mediaRowStep: 800, timestamp: '2026-12-21T00:00:00Z' },
+    )
+    expect(materialized.nodes).toHaveLength(1)
+    expect(materialized.nodes[0]).toMatchObject({
+      kind: 'audio_media',
+      title: '鼓点参考',
+      size: { width: 420, height: 170 },
+    })
+    expect(materialized.nodes[0]?.data.reference_syntax).toBe('@{参考音频:%2Fmedia%2Fbeat.mp3}')
+    expect(materialized.edges).toHaveLength(1)
+  })
 })

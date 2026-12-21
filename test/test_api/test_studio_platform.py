@@ -196,12 +196,16 @@ async def test_studio_sync_rotates_key_and_keeps_model_identity(client, monkeypa
     monkeypatch.setattr(studio_platform.httpx, "AsyncClient", lambda **kwargs: new_client(
         **kwargs, transport=httpx.MockTransport(respond)))
     path = "/api/config/studio-platform"
-    assert (await client.get(path)).json()["data"] == {"connected": False, "key_management_url": "https://platform.example/#/platform/keys"}
+    assert (await client.get(path)).json()["data"] == {
+        "connected": False,
+        "key_management_url": "https://platform.example/v1/cat/studio-entry?action=keys&client=maoying",
+    }
     result = await client.put(path, json={"api_key": "nv_original"})
     assert result.json()["data"] == {"connected": True, "synced": 2}
     assert result.headers["cache-control"] == "no-store"
     assert str(calls[-1].url) == "https://platform.example/v1/models"
     assert calls[-1].headers["Authorization"] == "Bearer nv_original"
+    assert calls[-1].headers["X-Cat-Client"] == "maoying"
     assert "x-team-id" not in calls[-1].headers
     rows = await resolve_scope_configs(7, team_id=87)
     model = next(row for row in rows if row.scope == studio_platform.SYNC_SCOPE)

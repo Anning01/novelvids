@@ -61,10 +61,10 @@ export function sceneReferenceFromNode(
   node: Pick<WorkbenchNode, 'id' | 'kind' | 'title' | 'data'>,
   videosByScene?: Readonly<Record<number, readonly Video[]>>,
 ): VideoReferenceMedia | null {
-  if (node.kind === 'image_media' || node.kind === 'video_media') {
+  if (node.kind === 'image_media' || node.kind === 'video_media' || node.kind === 'audio_media') {
     const rawUrl = String(node.data.storage_ref || node.data.url || '')
     if (!rawUrl) return null
-    const type = node.kind === 'video_media' ? 'video' : 'image'
+    const type = node.kind === 'video_media' ? 'video' : node.kind === 'audio_media' ? 'audio' : 'image'
     const libraryResourceId = positiveInteger(node.data.library_resource_id)
     const mentionUrl = typeof node.data.mention_url === 'string' && node.data.mention_url
       ? node.data.mention_url
@@ -77,12 +77,27 @@ export function sceneReferenceFromNode(
       url: rawUrl,
       mention_url: mentionUrl,
       name,
-      mention_name: type === 'video' && libraryResourceId ? name : undefined,
+      mention_name: (type === 'video' || type === 'audio') && libraryResourceId ? name : undefined,
       content_type: typeof node.data.mimeType === 'string' && node.data.mimeType ? node.data.mimeType : undefined,
       width: positiveNumber(node.data.width),
       height: positiveNumber(node.data.height),
-      duration: type === 'video' ? positiveNumber(node.data.durationSeconds) : undefined,
+      duration: (type === 'video' || type === 'audio') ? positiveNumber(node.data.durationSeconds) : undefined,
       library_resource_id: libraryResourceId,
+    })
+  }
+  if (node.kind === 'audio_reference') {
+    const resource = node.data.resource as { audio_url?: string; nickname?: string; duration?: number } | null | undefined
+    if (!resource?.audio_url) return null
+    const mentionUrl = typeof node.data.mention_url === 'string' && node.data.mention_url
+      ? node.data.mention_url
+      : resource.audio_url
+    const name = node.title.trim() || resource.nickname?.trim() || undefined
+    return compactReference({
+      type: 'audio',
+      url: resource.audio_url,
+      mention_url: mentionUrl,
+      name,
+      duration: positiveNumber(resource.duration),
     })
   }
   if (node.kind === 'video_result') {
@@ -174,7 +189,7 @@ function matchingExistingNode(
   videosByScene?: Readonly<Record<number, readonly Video[]>>,
 ): WorkbenchNode | undefined {
   const prioritized = [
-    ...candidates.filter(item => item.kind === 'image_media' || item.kind === 'video_media'),
+    ...candidates.filter(item => item.kind === 'image_media' || item.kind === 'video_media' || item.kind === 'audio_media' || item.kind === 'audio_reference'),
     ...candidates.filter(item => item.kind === 'shot'),
     ...candidates.filter(item => item.kind === 'video_result'),
   ]
@@ -201,7 +216,7 @@ export function materializeSceneReferenceNodes(
   const nodeKeys = new Set(existingNodes.map(item => item.key))
   const candidates = existingNodes.filter(item => (
     !isAutoSceneReferenceNode(item)
-    && ['image_media', 'video_media', 'shot', 'video_result'].includes(item.kind)
+    && ['image_media', 'video_media', 'audio_media', 'audio_reference', 'shot', 'video_result'].includes(item.kind)
   ))
 
   scenes.forEach((scene, sceneIndex) => {
@@ -245,10 +260,18 @@ export function materializeSceneReferenceNodes(
       }
 
       const nodeKey = autoSceneReferenceNodeKey(scene.id, reference)
-      const kind = reference.type === 'video' ? 'video_media' : 'image_media'
+      const kind = reference.type === 'video'
+        ? 'video_media'
+        : reference.type === 'audio'
+          ? 'audio_media'
+          : 'image_media'
       const defaultTitle = reference.mention_url === SHEET_ID
         ? tr('逐镜线稿故事版')
-        : reference.type === 'video' ? tr('参考视频') : tr('参考图片')
+        : reference.type === 'video'
+          ? tr('参考视频')
+          : reference.type === 'audio'
+            ? tr('参考音频')
+            : tr('参考图片')
       const title = reference.name?.trim() || defaultTitle
       if (!nodeKeys.has(nodeKey)) {
         nodeKeys.add(nodeKey)
@@ -264,7 +287,7 @@ export function materializeSceneReferenceNodes(
           backendKind: 'scene_reference',
           title,
           position,
-          size: null,
+          size: kind === 'audio_media' ? { width: 420, height: 170 } : null,
           zIndex: 1,
           activeVersionId: null,
           status: 'ready',
@@ -281,7 +304,7 @@ export function materializeSceneReferenceNodes(
             height: reference.height,
             durationSeconds: reference.duration,
             library_resource_id: reference.library_resource_id,
-            media_type: kind === 'video_media' ? tr('视频') : tr('图片'),
+            media_type: kind === 'video_media' ? tr('视频') : kind === 'audio_media' ? tr('音频') : tr('图片'),
             layout_family: 'asset',
             layout_lane: `asset:${kind}`,
             ui: {},

@@ -25,12 +25,29 @@ def next_version(current, latest):
 
 
 def prepare(root, output, latest):
-    manifest = json.loads((root / "release.json").read_text())
-    version = next_version(manifest["version"], latest)
+    manifest = json.loads((root / "release.json").read_text(encoding="utf-8"))
+    authored_version = manifest["version"]
+    version = next_version(authored_version, latest)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
-    manifest.update(version=version, source_commit=commit,
-                    summary=f"工作台 {version}，包含本次合并的功能与修复。",
-                    summary_en=f"Studio {version}, including the merged features and fixes.")
+    keep_authored_summary = (
+        version == authored_version
+        and bool(str(manifest.get("summary") or "").strip())
+        and bool(str(manifest.get("summary_en") or "").strip())
+    )
+    manifest.update(
+        version=version,
+        source_commit=commit,
+        summary=(
+            str(manifest["summary"]).strip()
+            if keep_authored_summary
+            else f"工作台 {version}，包含本次合并的功能与修复。"
+        ),
+        summary_en=(
+            str(manifest["summary_en"]).strip()
+            if keep_authored_summary
+            else f"Studio {version}, including the merged features and fixes."
+        ),
+    )
     output.mkdir(parents=True, exist_ok=True)
     archive = subprocess.check_output(["git", "archive", "--format=tar", "HEAD"], cwd=root)
     with tempfile.TemporaryDirectory() as directory:

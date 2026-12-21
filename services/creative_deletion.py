@@ -34,7 +34,7 @@ from services.video.asset_resolver import normalize_selected_variant_ids, varian
 from services.video_editor.finished_media import cover_reference
 from services.video_enhancement.media import export_media
 from utils.messages import localized_message
-from utils.enums import TaskStatusEnum
+from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 
 def _values(model, row):
@@ -206,14 +206,14 @@ async def delete_chapter(chapter_id, novel_id):
         export_ids = {row.id for row in exports}
         task_ids = {row.task_id for row in exports}
         task_ids.update(await StoryCommit.filter(chapter_id=chapter_id).values_list("task_id", flat=True))
-        tasks = [task for task in await AiTask.all()
+        tasks = [task for task in await AiTask.all().only("id", "status", "request_params")
                  if task.id in task_ids or _chapter_task(task.request_params or {}, chapter, scene_ids, video_ids, export_ids)]
         await _stop_tasks(tasks)
 
         from services.story_memory.invalidation import chapter_removed
         await chapter_removed(chapter)
         for task in tasks:
-            if task.request_params.get("operation") == "compose":
+            if (task.request_params or {}).get("operation") == "compose":
                 result = (await AiTask.get(id=task.id)).response_data or {}
                 await enqueue_media([result.get(key) for key in ("merged_url", "poster_url", "poster_thumbnail_url")], project.team_id)
                 await AiTask.filter(id=task.id).update(response_data=None)
@@ -323,26 +323,36 @@ async def delete_asset(asset_id, novel_id, variant_id=None):
 
 
 async def _delete_asset(asset, variant, variants, team_id):
-    tasks = [task for task in await AiTask.all() if (task.request_params or {}).get("asset_id") == asset.id
-             and (variant is None or task.request_params.get("variant_id") == variant.id)]
+    candidate_tasks = await AiTask.filter(
+        Q(task_type=AiTaskTypeEnum.reference_image.value) | Q(status__in=ACTIVE_TASK_STATUSES),
+    ).only("id", "status", "request_params")
+    tasks = [
+        task for task in candidate_tasks
+        if (task.request_params or {}).get("asset_id") == asset.id
+        and (variant is None or (task.request_params or {}).get("variant_id") == variant.id)
+    ]
     await _stop_tasks(tasks)
     media = [_values(AssetVariant, row) for row in variants]
     if variant is None:
         media.append(_values(Asset, asset))
-    for task in tasks:
-        # Retain the task identity and usage records, but remove its generated image history.
-        result = dict((await AiTask.get(id=task.id)).response_data or {})
-        images = result.pop("images", [])
-        if images:
-            media.append(images)
-            await AiTask.filter(id=task.id).update(response_data=result)
+    if tasks:
+        task_rows = await AiTask.filter(id__in=[task.id for task in tasks]).only("id", "response_data")
+        for task in task_rows:
+            # Retain the task identity and usage records, but remove its generated image history.
+            result = dict(task.response_data or {})
+            images = result.pop("images", [])
+            if images:
+                media.append(images)
+                await AiTask.filter(id=task.id).update(response_data=result)
 
     mention = await _mention_pattern(asset, variant)
-    for scene in await Scene.with_deleted().filter(chapter__novel_id=asset.novel_id):
+    for scene in await Scene.with_deleted().filter(chapter__novel_id=asset.novel_id).only(
+        "id", "prompt", "prompt_params", "description", "metadata",
+    ):
         if changes := _scene_changes(scene, asset, variant, mention):
             await Scene.with_deleted().filter(id=scene.id).update(**changes, updated_at=now())
     for model, scope in ((Asset, {"novel_id": asset.novel_id}), (AssetVariant, {"asset__novel_id": asset.novel_id})):
-        for row in await model.with_deleted().filter(**scope):
+        for row in await model.with_deleted().filter(**scope).only("id", "metadata"):
             metadata = row.metadata or {}
             refs = metadata.get(REFERENCE_KEY, [])
             remaining = [ref for ref in refs if not (

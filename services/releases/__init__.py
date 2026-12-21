@@ -54,6 +54,40 @@ def git_runtime_info() -> dict:
     return {"mode": "source", "branch": branch, "commit": commit}
 
 
+def git_contains_commit(commit_sha: str | None) -> bool:
+    """Return True when running from a Git checkout whose HEAD already contains commit_sha."""
+    sha = str(commit_sha or "").strip()
+    if not sha or not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+        return False
+    if not (ROOT / ".git").exists():
+        return False
+    try:
+        res = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+            cwd=ROOT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def resolve_installed_version(latest: dict | None = None) -> str:
+    """Resolve effective installed version, promoting source checkouts when HEAD includes latest release commit."""
+    installed_ver = str(LOCAL.get("version") or "0.0.0")
+    if not latest or not latest.get("version") or not latest.get("source_commit"):
+        return installed_ver
+    try:
+        if version_key(latest["version"]) > version_key(installed_ver) and git_contains_commit(latest.get("source_commit")):
+            return str(latest["version"])
+    except ValueError:
+        pass
+    return installed_ver
+
+
 def version_key(version):
     cleaned = str(version or "").strip()
     if cleaned.startswith(("v", "V")):

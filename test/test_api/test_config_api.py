@@ -613,3 +613,119 @@ async def test_mediakit_uses_saved_model_configuration_without_env_credentials(c
     assert requests[0].headers['Authorization'] == 'Bearer rotated-saved-key'
     assert 'environment-key-must-not-be-used' not in requests[0].headers['Authorization']
     assert 'api_key' not in params['config_snapshot']
+
+
+@pytest.mark.asyncio
+async def test_api_batch_toggle_configs_updates_sync_and_custom_models(client: AsyncClient):
+    synced = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.extraction.value,
+        task_types=[AiTaskTypeEnum.extraction.value],
+        name="grok-4.6",
+        base_url="https://platform.example/v1",
+        api_key="sk-sync",
+        model="grok-4.6",
+        scope="studio_platform",
+        group_key="grp-grok",
+        is_active=False,
+        local_enabled=False,
+    )
+    custom = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.extraction.value,
+        task_types=[AiTaskTypeEnum.extraction.value],
+        name="custom-llm",
+        base_url="https://custom.example/v1",
+        api_key="sk-custom",
+        model="custom-llm",
+        scope="official",
+        is_active=False,
+    )
+
+    resp = await client.post("/api/config/batch-toggle", json={
+        "config_ids": [synced.id, custom.id, synced.id],
+        "is_active": True,
+    })
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["is_active"] is True
+    assert data["updated"] == 2
+    assert set(data["updated_ids"]) == {synced.id, custom.id}
+
+    await synced.refresh_from_db()
+    await custom.refresh_from_db()
+    assert synced.is_active is True
+    assert synced.local_enabled is True
+    assert custom.is_active is True
+
+    # Missing ID fails atomically without modifying existing records
+    missing_resp = await client.post("/api/config/batch-toggle", json={
+        "config_ids": [synced.id, 999999],
+        "is_active": False,
+    })
+    assert missing_resp.json()["code"] == 404
+    await synced.refresh_from_db()
+    assert synced.is_active is True
+
+    # Empty list fails validation
+    empty_resp = await client.post("/api/config/batch-toggle", json={
+        "config_ids": [],
+        "is_active": False,
+    })
+    assert empty_resp.json()["code"] == 422
+
+
+@pytest.mark.asyncio
+async def test_api_batch_set_config_discount_preserves_base_pricing_and_override_flag(client: AsyncClient):
+    synced = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.extraction.value,
+        task_types=[AiTaskTypeEnum.extraction.value],
+        name="grok-4.7",
+        base_url="https://platform.example/v1",
+        api_key="sk-sync",
+        model="grok-4.7",
+        scope="studio_platform",
+        local_pricing_override=False,
+        pricing={"type": "text", "input_price_per_1m": 0.36, "output_price_per_1m": 1.08, "discount": 1},
+    )
+    empty_pricing = await AiModelConfig.create(
+        task_type=AiTaskTypeEnum.reference_image.value,
+        task_types=[AiTaskTypeEnum.reference_image.value],
+        name="custom-image",
+        base_url="https://img.example/v1",
+        api_key="sk-img",
+        model="img-1",
+        image_model_type="gpt_image_2_6",
+        scope="official",
+        pricing=None,
+    )
+
+    bad_resp = await client.post("/api/config/batch-discount", json={
+        "config_ids": [synced.id],
+        "discount": 0,
+    })
+    assert bad_resp.json()["code"] == 422
+
+    resp = await client.post("/api/config/batch-discount", json={
+        "config_ids": [synced.id, empty_pricing.id],
+        "discount": 1.35,
+    })
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["discount"] == 1.35
+    assert data["updated"] == 1
+    assert data["updated_ids"] == [synced.id]
+
+    await synced.refresh_from_db()
+    await empty_pricing.refresh_from_db()
+    assert synced.local_pricing_override is False
+    assert synced.pricing == {
+        "type": "text",
+        "input_price_per_1m": 0.36,
+        "output_price_per_1m": 1.08,
+        "discount": 1.35,
+    }
+    assert empty_pricing.pricing is None
+
+    # Ensure unpriced custom models remain editable after batch-discount
+    patch_resp = await client.patch(f"/api/config/{empty_pricing.id}", json={"concurrency": 4})
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["code"] == 0

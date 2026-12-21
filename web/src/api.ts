@@ -6,6 +6,7 @@ import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectOverv
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
+import { waitForTaskPollSlot } from '@/shared/taskPollScheduler'
 import type { AiModelConfig, AiTask, AllEnums, Asset, AssetActiveGeneration, AssetGenerationRecord, AssetMergeResult, AssetReferencePromptPreview, AssetVariant, AudioAgentCapabilities, AudioAgentMessage, AudioAgentStreamEvent, AudioAgentTurnPayload, AudioDraftPatchPayload, AudioPromptOptimizeEvent, AudioPromptOptimizePayload, AudioReference, AudioTaskStartPayload, AuthMe, AuthStatus, BillingProject, BillingProjectDetail, BillingRecord, BillingSummary, Chapter, CustomVisualStylePayload, DigitalHuman, ErasureCapabilities, ErasureHistoryEpisode, ErasureHistoryProject, ErasureKind, ErasureTaskCreatePayload, ErasureTaskItem, ErasureUploadResult, GeneralConfig, GenerationCapabilities, ImageGenerationModel, InviteItem, MemberItem, Novel, NovelMeta, PaginationResponse, RechargeOrder, RechargeOrderDetail, RechargeOrderItem, RemakeCapabilities, RemakeHistoryEpisode, RemakeHistoryProject, RemakeProgressSnapshot, RemakeProjectCreate, RemakeProjectCreateResult, RemakeUpload, Scene, SingleResponse, StoryboardStrategy, TeamItem, TeamRole, UploadPolicy, UploadResult, UserItem, UserStats, Video, VideoGenerationModel, VideoGenerationOptions, VideoMergeResult, VideoReferenceMedia, VisualStyleItem, WorkbenchBootstrap, WorkbenchCapabilities } from './types'
 
 // API 基地址：默认同源相对路径；分离部署时打包传入 VITE_API_BASE（后端根地址，不含 /api）
@@ -140,6 +141,177 @@ function qs(params: object) {
   Object.entries(params).forEach(([key, value]) => { if (value !== undefined && value !== null && value !== '') query.set(key, String(value)) })
   const value = query.toString()
   return value ? `?${value}` : ''
+}
+
+const TASK_BATCH_MAX_IDS = 100
+
+interface TaskBatchWaiter {
+  id: string
+  canonicalId: string
+  signal?: AbortSignal
+  settled: boolean
+  resolve: (value: SingleResponse<AiTask>) => void
+  reject: (reason: unknown) => void
+  cleanupAbort?: () => void
+}
+
+interface PendingTaskBatchBucket {
+  scheduled: boolean
+  waiters: TaskBatchWaiter[]
+}
+
+const pendingTaskBatchBuckets = new Map<string, PendingTaskBatchBucket>()
+
+function makeTaskAbortError(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+function fetchTasksBatchDirect(ids: string[], signal?: AbortSignal): Promise<SingleResponse<Record<string, AiTask>>> {
+  const unique = [...new Set(ids.map(item => String(item || '').trim()).filter(Boolean))]
+  if (!unique.length) return Promise.resolve({ code: 0, message: 'ok', data: {} })
+  return request<SingleResponse<Record<string, AiTask>>>(`/task/batch${qs({ ids: unique.join(',') })}`, signal ? { signal } : undefined)
+}
+
+async function flushTaskBatchChunk(waiters: TaskBatchWaiter[]): Promise<void> {
+  const active = waiters.filter(item => !item.settled)
+  if (!active.length) return
+  const hasCallerSignal = active.some(item => Boolean(item.signal))
+  const batchController = hasCallerSignal ? new AbortController() : null
+  if (batchController) {
+    const checkAllAborted = () => {
+      if (active.every(item => item.settled) && !batchController.signal.aborted) {
+        batchController.abort()
+      }
+    }
+    for (const waiter of active) {
+      if (waiter.signal) {
+        const prevCleanup = waiter.cleanupAbort
+        const onInFlightAbort = () => checkAllAborted()
+        waiter.signal.addEventListener('abort', onInFlightAbort, { once: true })
+        waiter.cleanupAbort = () => {
+          prevCleanup?.()
+          waiter.signal?.removeEventListener('abort', onInFlightAbort)
+        }
+      }
+    }
+  }
+
+  const uniqueIds: string[] = []
+  const seenCanonical = new Set<string>()
+  for (const waiter of active) {
+    if (!seenCanonical.has(waiter.canonicalId)) {
+      seenCanonical.add(waiter.canonicalId)
+      uniqueIds.push(waiter.id)
+    }
+  }
+
+  try {
+    if (uniqueIds.length === 1) {
+      const single = await request<SingleResponse<AiTask>>(
+        `/task/${encodeURIComponent(uniqueIds[0]!)}`,
+        batchController ? { signal: batchController.signal } : undefined,
+      )
+      for (const waiter of active) {
+        waiter.cleanupAbort?.()
+        if (!waiter.settled) {
+          waiter.settled = true
+          waiter.resolve(single)
+        }
+      }
+      return
+    }
+
+    const batch = await fetchTasksBatchDirect(uniqueIds, batchController?.signal)
+    const byCanonical = new Map<string, AiTask>()
+    for (const [key, task] of Object.entries(batch.data || {})) {
+      byCanonical.set(key.toLowerCase(), task)
+    }
+    for (const waiter of active) {
+      waiter.cleanupAbort?.()
+      if (waiter.settled) continue
+      waiter.settled = true
+      const found = byCanonical.get(waiter.canonicalId) ?? batch.data?.[waiter.id]
+      if (found) {
+        waiter.resolve({ code: batch.code, message: batch.message, data: found })
+      } else {
+        waiter.reject(new ApiRequestError(tr('任务不存在'), 404, 404))
+      }
+    }
+  } catch (error) {
+    for (const waiter of active) {
+      waiter.cleanupAbort?.()
+      if (!waiter.settled) {
+        waiter.settled = true
+        waiter.reject(waiter.signal?.aborted ? makeTaskAbortError(waiter.signal) : error)
+      }
+    }
+  }
+}
+
+function coalescedFetchTask(id: string, signal?: AbortSignal): Promise<SingleResponse<AiTask>> {
+  if (signal?.aborted) return Promise.reject(makeTaskAbortError(signal))
+  const cleanId = String(id || '').trim()
+  const canonicalId = cleanId.toLowerCase()
+  const scopeKey = JSON.stringify([getAuthToken(), getActiveTeamId()])
+  let bucket = pendingTaskBatchBuckets.get(scopeKey)
+  if (!bucket) {
+    bucket = { scheduled: false, waiters: [] }
+    pendingTaskBatchBuckets.set(scopeKey, bucket)
+  }
+  const targetBucket = bucket
+  return new Promise<SingleResponse<AiTask>>((resolve, reject) => {
+    const waiter: TaskBatchWaiter = {
+      id: cleanId,
+      canonicalId,
+      signal,
+      settled: false,
+      resolve,
+      reject,
+    }
+    if (signal) {
+      const onAbort = () => {
+        if (waiter.settled) return
+        waiter.settled = true
+        waiter.cleanupAbort?.()
+        reject(makeTaskAbortError(signal))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      waiter.cleanupAbort = () => signal.removeEventListener('abort', onAbort)
+    }
+    targetBucket.waiters.push(waiter)
+    if (!targetBucket.scheduled) {
+      targetBucket.scheduled = true
+      queueMicrotask(() => {
+        if (pendingTaskBatchBuckets.get(scopeKey) === targetBucket) {
+          pendingTaskBatchBuckets.delete(scopeKey)
+        }
+        const ready = targetBucket.waiters.filter(item => !item.settled)
+        if (!ready.length) return
+        const waitersByCanonical = new Map<string, TaskBatchWaiter[]>()
+        for (const item of ready) {
+          const group = waitersByCanonical.get(item.canonicalId)
+          if (group) group.push(item)
+          else waitersByCanonical.set(item.canonicalId, [item])
+        }
+        const chunks: TaskBatchWaiter[][] = []
+        let currentWaiters: TaskBatchWaiter[] = []
+        let currentCount = 0
+        for (const group of waitersByCanonical.values()) {
+          if (currentCount >= TASK_BATCH_MAX_IDS) {
+            chunks.push(currentWaiters)
+            currentWaiters = []
+            currentCount = 0
+          }
+          currentCount += 1
+          currentWaiters.push(...group)
+        }
+        if (currentWaiters.length) chunks.push(currentWaiters)
+        for (const chunk of chunks) {
+          void flushTaskBatchChunk(chunk)
+        }
+      })
+    }
+  })
 }
 
 export function uploadWithProgress(
@@ -515,6 +687,7 @@ export const api = {
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
       const isVideoFile = file.type.startsWith('video/') || /\.(mp4|mov)$/i.test(file.name)
+      const isAudioFile = !isVideoFile && (file.type.startsWith('audio/') || /\.(mp3|wav)$/i.test(file.name))
       let probedMeta: { duration?: number; width?: number; height?: number } = {}
       if (isVideoFile) {
         const { probeLocalVideoFile } = await import('@/shared/localVideoProbe')
@@ -524,6 +697,13 @@ export const api = {
           duration: Number(probed.durationSeconds.toFixed(3)),
           width: probed.width,
           height: probed.height,
+        }
+      } else if (isAudioFile) {
+        const { probeLocalAudioFile } = await import('@/shared/localVideoProbe')
+        const probed = await probeLocalAudioFile(file)
+        URL.revokeObjectURL(probed.objectUrl)
+        probedMeta = {
+          duration: Number(probed.durationSeconds.toFixed(3)),
         }
       }
       const uploadResponse = await directFetchUpload(policy, file)
@@ -603,11 +783,16 @@ export const api = {
   studioPlatform: () => request<SingleResponse<{ connected: boolean; key_management_url?: string }>>('/config/studio-platform'),
   studioPlatformAccount: () => request<SingleResponse<{ balance: string; currency: string; recharge_url: string }>>('/config/studio-platform/account'),
   connectStudioPlatform: (key: string) => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform', { method: 'PUT', body: JSON.stringify({ api_key: key }) }),
-  startStudioPlatformAuth: (returnTo?: string) => request<SingleResponse<{ session_id: string; authorize_url: string; expires_in: number }>>('/config/studio-platform/authorize/start', {
-    method: 'POST',
-    ...(returnTo ? { body: JSON.stringify({ return_to: returnTo }) } : {}),
-  }),
-  pollStudioPlatformAuth: (sessionId: string) => request<SingleResponse<{ status: 'pending' | 'expired' | 'connected'; synced?: number; groups?: number; key_name?: string; unsupported?: Record<string, string> }>>('/config/studio-platform/authorize/poll', { method: 'POST', body: JSON.stringify({ session_id: sessionId }) }),
+  startStudioPlatformAuth: (returnTo?: string, deviceLabel?: string) => {
+    const payload: Record<string, string> = {}
+    if (returnTo) payload.return_to = returnTo
+    if (deviceLabel) payload.device_label = deviceLabel
+    return request<SingleResponse<{ session_id: string; authorize_url: string; expires_in: number }>>('/config/studio-platform/authorize/start', {
+      method: 'POST',
+      ...(Object.keys(payload).length ? { body: JSON.stringify(payload) } : {}),
+    })
+  },
+  pollStudioPlatformAuth: (sessionId: string) => request<SingleResponse<{ status: 'pending' | 'cancelled' | 'expired' | 'connected'; synced?: number; groups?: number; key_name?: string; unsupported?: Record<string, string> }>>('/config/studio-platform/authorize/poll', { method: 'POST', body: JSON.stringify({ session_id: sessionId }) }),
   platformImageTariff: (id: number) => request<SingleResponse<ModelPricing>>(`/config/studio-platform/image-tariff/${id}`),
   syncStudioPlatform: () => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform/sync', { method: 'POST' }),
   imageGenerationModels: () => request<SingleResponse<ImageGenerationModel[]>>('/config/image-generation/models'),
@@ -673,9 +858,12 @@ export const api = {
   deactivateConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/deactivate`, { method: 'POST' }),
   setDefaultConfig: (id: number) => request<SingleResponse<AiModelConfig>>(`/config/${id}/set-default`, { method: 'POST' }),
   toggleConfigGroup: (groupKey: string, isActive: boolean) => request<SingleResponse<{ group_key: string; is_active: boolean; updated: number }>>(`/config/groups/${encodeURIComponent(groupKey)}/toggle`, { method: 'POST', body: JSON.stringify({ is_active: isActive }) }),
+  batchToggleConfigs: (configIds: number[], isActive: boolean) => request<SingleResponse<{ is_active: boolean; updated: number; updated_ids: number[] }>>('/config/batch-toggle', { method: 'POST', body: JSON.stringify({ config_ids: configIds, is_active: isActive }) }),
+  batchSetConfigDiscount: (configIds: number[], discount: number) => request<SingleResponse<{ discount: number; updated: number; updated_ids: number[] }>>('/config/batch-discount', { method: 'POST', body: JSON.stringify({ config_ids: configIds, discount }) }),
   deleteConfig: (id: number) => request<SingleResponse<null>>(`/config/${id}`, { method: 'DELETE' }),
   retryTask: (id: string) => request<SingleResponse<AiTask>>(`/task/${id}/retry`, { method: 'POST' }),
-  task: (id: string, signal?: AbortSignal) => request<SingleResponse<AiTask>>(`/task/${id}`, signal ? { signal } : undefined),
+  task: (id: string, signal?: AbortSignal) => coalescedFetchTask(id, signal),
+  tasksBatch: (ids: string[], signal?: AbortSignal) => fetchTasksBatchDirect(ids, signal),
   billingStatementParties: () => request<SingleResponse<BillingStatementParties>>('/billing/statements/parties'),
   billingStatements: (params: BillingStatementFilters & { page?: number; page_size?: number } = {}) => request<SingleResponse<BillingStatement>>(`/billing/statements${qs({ ...params })}`),
   exportBillingStatement: (params: BillingStatementFilters) => downloadFile(`${BASE}/billing/statements/export${qs({ ...params })}`, 'billing-statement.csv', authHeaders()),
@@ -870,5 +1058,6 @@ export const api = {
   },
 }
 
-export const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+export { waitForTaskPollSlot }
+export const sleep = (ms: number, signal?: AbortSignal) => waitForTaskPollSlot(ms, signal)
 export const statusLabel = (status?: number) => ({ get 1() { return tr('等待中') }, get 2() { return tr('处理中') }, get 3() { return tr('已完成') }, get 4() { return tr('失败') }, get 5() { return tr('已取消') }, get 6() { return tr('排队中') } }[status || 0] || tr('未知'))

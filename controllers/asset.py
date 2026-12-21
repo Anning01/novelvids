@@ -1038,7 +1038,7 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
                 TaskStatusEnum.running.value,
                 TaskStatusEnum.queued.value,
             ],
-        )
+        ).only("id", "status", "request_params")
         result: list[dict] = []
         for task in tasks:
             params = task.request_params or {}

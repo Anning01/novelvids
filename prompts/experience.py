@@ -13,7 +13,7 @@ def opening_message(*, mode, task_type, prompt, scene_id, asset_id, aspect_ratio
             'type': item.get('type'),
         }
         for index, item in enumerate(reference_media or [], start=1)
-        if isinstance(item, dict) and item.get('type') in {'image', 'video'}
+        if isinstance(item, dict) and item.get('type') in {'image', 'video', 'audio'}
     ]
     return rule + '\n' + task_facts({
         'user_idea': prompt, 'task_type': task_type, 'scene_id': scene_id,

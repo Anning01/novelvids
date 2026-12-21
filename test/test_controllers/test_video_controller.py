@@ -1553,3 +1553,62 @@ async def test_video_falls_back_when_an_imported_blocking_image_cannot_be_used(
     assert marker not in parts[0]['text'] and source not in parts[0]['text']
     await scene.refresh_from_db()
     assert scene.prompt == prompt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('model', 'protocol', 'expected_tag'), [
+    ('seedance_2_5', 'volcengine_ark', '@音频2'),
+    ('minimax_h3', 'minimax', '<Audio 2>'),
+])
+async def test_uploaded_reference_audio_combines_with_character_voice_in_wire_order(
+    monkeypatch, model, protocol, expected_tag,
+):
+    import json
+    import httpx
+    from services.video.voice_references import ResolvedVoiceReference
+
+    bgm_url = 'https://cdn.example.com/bgm.mp3'
+    voice_url = 'https://cdn.example.com/hero-voice.mp3'
+    marker = reference_mention_syntax('audio', bgm_url)
+    scene, config = await _create_scene_with_config(
+        prompt=f'主角开口说话，背景音乐跟随 {marker} 渐强。',
+        video_model_type=model,
+        api_protocol=protocol,
+        base_url='https://example.com',
+    )
+    monkeypatch.setattr(
+        'controllers.video.resolve_voice_references',
+        AsyncMock(return_value=[
+            ResolvedVoiceReference(
+                reference_id=11,
+                nickname='男主音色',
+                kind='character',
+                subjects=('主角',),
+                url=voice_url,
+                source='system',
+                duration=4.0,
+            ),
+        ]),
+    )
+    bodies = []
+    real_client = httpx.AsyncClient
+
+    def upstream(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={'id': 'accepted', 'task_id': 'accepted'})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda *a, **kw: real_client(*a, **kw, transport=httpx.MockTransport(upstream)))
+    await video_controller._submit_generation(VideoGenerateRequest(
+        scene_id=scene.id,
+        model_config_id=config.id,
+        generate_audio=True,
+        reference_media=[
+            VideoReferenceMedia(type='audio', url=bgm_url, name='音频2', mention_name='音频2', duration=6.0),
+            VideoReferenceMedia(type='audio', url='https://cdn.example.com/unused.mp3', name='未引用', duration=5.0),
+        ],
+    ))
+    parts = bodies[0]['content']
+    audios = [part['audio_url']['url'] for part in parts if part['type'] == 'audio_url']
+    assert audios == [voice_url, bgm_url]
+    assert expected_tag in parts[0]['text']
+    assert bgm_url not in parts[0]['text']

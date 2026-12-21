@@ -68,7 +68,7 @@ import type { NodeSize, Point, WorkbenchEdge, WorkbenchNode, WorkbenchNodeKind, 
 import { commonMarkerColor, DEFAULT_SECTION_COLOR } from '../graph/nodeAppearance'
 import { useWorkbenchStore } from '../store/workbenchStore'
 import { initialCardViewport, screenPointForCenteredNode } from '../viewport/workbenchCoordinates'
-import { focusToViewport, loadWorkbenchViewport, saveWorkbenchViewport, viewportToFocus, WORKBENCH_MAX_ZOOM, WORKBENCH_MIN_ZOOM } from '../viewport/workbenchViewportPersistence'
+import { focusToViewport, loadWorkbenchViewport, saveWorkbenchViewport, viewportToFocus, WORKBENCH_MAX_ZOOM, WORKBENCH_MIN_ZOOM, zoomViewportByWheel } from '../viewport/workbenchViewportPersistence'
 import '../styles/workbenchCanvas.css'
 import '../styles/workbenchNodeSizes.css'
 
@@ -157,8 +157,23 @@ async function addFromPane(action: 'addAsset' | 'addShot' | 'addNote' | 'addWate
 }
 
 function scrollCanvas(event: WheelEvent) {
-  if (event.ctrlKey || !event.deltaY || !(event.target instanceof Element)
-    || !event.target.closest('.vue-flow__viewport') || event.target.closest('.nowheel, textarea, [contenteditable="true"]')) return
+  if (!event.deltaY || !(event.target instanceof Element) || !event.target.closest('.vue-flow__viewport')) return
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    event.stopPropagation()
+    const bounds = vueFlowRef.value?.getBoundingClientRect()
+    const point = bounds
+      ? { x: event.clientX - bounds.left, y: event.clientY - bounds.top }
+      : { x: 0, y: 0 }
+    const current = getViewport()
+    const next = zoomViewportByWheel(current, point, event.deltaY, event.deltaMode)
+    if (next !== current) {
+      void setViewport(next)
+      moveEnd()
+    }
+    return
+  }
+  if (event.target.closest('.nowheel, textarea, [contenteditable="true"]')) return
   // Let the browser scroll any enclosing editor or page. A full-screen canvas has no such scrollbar.
   for (let el: HTMLElement | null = event.target.closest('*'); el; el = el.parentElement) {
     if (el.scrollHeight > el.clientHeight && (el === document.scrollingElement || /auto|scroll/.test(getComputedStyle(el).overflowY))) return
@@ -182,6 +197,7 @@ const connectionPicker = ref<{
   y: number
   position: Point
   origin: WorkbenchConnectionOrigin
+  batchSources?: string[]
   options: CompatibleNodeCreation[]
   accentClass: string
 } | null>(null)
@@ -351,6 +367,7 @@ let selectionAutoPanPane: HTMLElement | null = null
 let selectionAutoPanMoved = false
 let keyboardSource: KeyboardHandleActivation | null = null
 let pointerConnectionOrigin: WorkbenchConnectionOrigin | null = null
+let pointerConnectionSelection: string[] = []
 let pointerConnectionCompleted = false
 
 function activateKeyboardHandle(handle: KeyboardHandleActivation) {
@@ -493,7 +510,7 @@ function nodeDragStop(event: NodeDragEvent) {
   sectionDropTargetKey.value = null; store.persistLayout()
 }
 function handleNodesChange(changes: NodeChange[]) {
-  if (selectionIntent || suppressNativeSelectionChanges || !changes.some(change => change.type === 'select' || change.type === 'remove')) return
+  if (selectionIntent || pointerConnectionOrigin || suppressNativeSelectionChanges || !changes.some(change => change.type === 'select' || change.type === 'remove')) return
   const next = applyNodeSelectionChanges(
     store.selectedNodeKeys,
     changes,
@@ -507,6 +524,11 @@ function handleNodesChange(changes: NodeChange[]) {
 }
 function rememberSelectionIntent(event: PointerEvent) {
   if (event.button !== 0 || !(event.target instanceof Element)) {
+    selectionIntent = null
+    return
+  }
+  if (event.target.closest('.vue-flow__handle')) {
+    pointerConnectionSelection = [...store.selectedNodeKeys]
     selectionIntent = null
     return
   }
@@ -556,7 +578,23 @@ function applyAuthoritativeSelection(keys: string[]) {
 }
 function connectNodes(connection: Connection) {
   pointerConnectionCompleted = true
+  const capturedSelection = pointerConnectionSelection.length > 1
+    ? pointerConnectionSelection
+    : store.selectedNodeKeys
+  pointerConnectionSelection = []
   if (connection.source && connection.target) {
+    const supportsBatch = connection.targetHandle === 'asset-input'
+      || connection.targetHandle === 'shot-input'
+      || connection.targetHandle === 'video-input'
+      || (!connection.targetHandle && connection.sourceHandle === 'asset-output')
+    if (supportsBatch && capturedSelection.length > 1 && capturedSelection.includes(connection.source)) {
+      const batchSources = capturedSelection.filter(key => key !== connection.target)
+      store.connectMediaNodes(batchSources, connection.target, {
+        sourceHandle: connection.sourceHandle,
+        targetHandle: connection.targetHandle,
+      })
+      return
+    }
     store.connectMediaNode(connection.source, connection.target, {
       sourceHandle: connection.sourceHandle,
       targetHandle: connection.targetHandle,
@@ -566,6 +604,9 @@ function connectNodes(connection: Connection) {
 function handleConnectStart(params: OnConnectStartParams) {
   connectionPicker.value = null
   pointerConnectionCompleted = false
+  if (!pointerConnectionSelection.length) {
+    pointerConnectionSelection = [...store.selectedNodeKeys]
+  }
   pointerConnectionOrigin = params.nodeId && params.handleId && (params.handleType === 'source' || params.handleType === 'target')
     ? { nodeId: params.nodeId, handleId: params.handleId, handleType: params.handleType }
     : null
@@ -579,7 +620,9 @@ function connectionEndPoint(event: MouseEvent | TouchEvent) {
 }
 function handleConnectEnd(event?: MouseEvent | TouchEvent) {
   const origin = pointerConnectionOrigin
+  const capturedSelection = pointerConnectionSelection
   pointerConnectionOrigin = null
+  pointerConnectionSelection = []
   if (!origin || pointerConnectionCompleted || !event) return
   const eventTarget = event.target
   if (eventTarget instanceof Element && eventTarget.closest('.vue-flow__handle, .vue-flow__node')) return
@@ -590,11 +633,18 @@ function handleConnectEnd(event?: MouseEvent | TouchEvent) {
   if (!options.length) return
   const originHandle = workbenchNodeHandles(originNode.kind, originNode.data)[origin.handleType]
     .find(handle => handle.id === origin.handleId)
+  const batchSources = origin.handleType === 'source'
+    && (origin.handleId === 'asset-output' || origin.handleId === 'output-output' || origin.handleId === 'sequence-output')
+    && capturedSelection.length > 1
+    && capturedSelection.includes(origin.nodeId)
+    ? [...capturedSelection]
+    : undefined
   connectionPicker.value = {
     x: point.x,
     y: point.y,
     position: screenToFlowCoordinate(point),
     origin,
+    batchSources,
     options,
     accentClass: originHandle?.className.replace('workbench-handle--', 'workbench-connection-picker--') ?? '',
   }
@@ -620,10 +670,17 @@ async function createCompatibleNode(option: CompatibleNodeCreation) {
             : null
   if (!created) return
   if (picker.origin.handleType === 'source') {
-    store.connectMediaNode(picker.origin.nodeId, created.key, {
-      sourceHandle: picker.origin.handleId,
-      targetHandle: option.candidateHandleId,
-    })
+    if (picker.batchSources && picker.batchSources.length > 1) {
+      store.connectMediaNodes(picker.batchSources, created.key, {
+        sourceHandle: picker.origin.handleId,
+        targetHandle: option.candidateHandleId,
+      })
+    } else {
+      store.connectMediaNode(picker.origin.nodeId, created.key, {
+        sourceHandle: picker.origin.handleId,
+        targetHandle: option.candidateHandleId,
+      })
+    }
   } else {
     store.connectMediaNode(created.key, picker.origin.nodeId, {
       sourceHandle: option.candidateHandleId,
@@ -707,7 +764,7 @@ async function dropFiles(event: DragEvent) {
     if (!mounted || !store.loadEpoch.isCurrent(epoch)) break
     const kind = droppedMediaKind(file)
     if (!kind) {
-      notice.error(tr('“{p0}”不是支持的图片或视频格式', { p0: file.name }))
+      notice.error(tr('“{p0}”不是支持的图片、视频或音频格式', { p0: file.name }))
       continue
     }
     uploadingFiles.value++
@@ -1073,7 +1130,7 @@ onBeforeUnmount(() => { mounted = false; store.cancelPendingWork(); stopSelectio
     <VideoNodeMenu ref="videoMenu" :edges="visibleStoreEdges" :assistant="Boolean(assistant)" @locate="locateMenuNode" />
     <WorkbenchAddMenu ref="paneMenu" context watermark-enabled composer-enabled @select="addFromPane" />
     <div v-if="canDropFiles && fileDragDepth" class="canvas-file-drop" aria-hidden="true">
-      <span>{{ tr('松开即可将图片或视频添加到画布') }}</span>
+      <span>{{ tr('松开即可将图片、视频或音频添加到画布') }}</span>
     </div>
     <div v-if="uploadingFiles" role="status" class="canvas-upload-status">{{ tr('上传中…') }}</div>
   </main>

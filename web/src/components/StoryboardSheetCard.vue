@@ -53,7 +53,7 @@ async function follow(taskId: string) {
         emit('updated', scene)
         break
       }
-      await sleep(1500)
+      await sleep(1500, current.signal)
       if (current.signal.aborted) return
     }
   } catch (caught) {

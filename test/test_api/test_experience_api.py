@@ -526,3 +526,32 @@ async def test_mention_only_references_silently_drop_unmentioned_uploads_and_bin
     assert asset.base_traits == '保持@{参考图1}的人物造型一致，换成雪夜古镇背景。'
     task = await start_clip(img_session['project_id'], AuthContext())
     assert task.request_params['reference_images'] == ['/media/wx2.png']
+
+    # 3) Audio references: unmentioned 音频1 is dropped, mentioned @音频2 binds to @{参考音频:...} and validates duration/count in clip_quote
+    from schemas.experience import ExperienceQuoteIn
+    from services.experience_quote import clip_quote
+
+    aud1 = VideoReferenceMedia(type='audio', url='/media/unused.mp3', name='音频1', mention_name='音频1', duration=4.0)
+    aud2 = VideoReferenceMedia(type='audio', url='/media/beat.wav', name='音频2', mention_name='音频2', duration=6.0)
+    audio_req = payload(video.id, mode='direct').model_copy(update={
+        'reference_binding': 'mentions',
+        'reference_media': [img1, aud1, aud2],
+        'prompt': '人物踩着@音频2的鼓点走过霓虹街道。',
+    })
+    quote = await clip_quote(ExperienceQuoteIn.model_validate(audio_req.model_dump()), AuthContext())
+    assert quote.allowed is True
+
+    too_long_aud = aud2.model_copy(update={'duration': 99.0})
+    bad_quote = await clip_quote(
+        ExperienceQuoteIn.model_validate(audio_req.model_copy(update={'reference_media': [too_long_aud]}).model_dump()),
+        AuthContext(),
+    )
+    assert bad_quote.allowed is False
+    assert '秒' in bad_quote.reason
+
+    audio_session = await create_clip(audio_req, AuthContext())
+    assert [item['url'] for item in audio_session['reference_media']] == ['/media/beat.wav']
+    audio_scene = await Scene.get(id=audio_session['scene_id'])
+    assert [item['type'] for item in audio_scene.metadata['video_reference_media']] == ['audio']
+    assert '%2Fmedia%2Fbeat.wav' in audio_scene.prompt
+    validate_prompt_dependencies(audio_scene.prompt, [])

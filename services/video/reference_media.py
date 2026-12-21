@@ -23,14 +23,16 @@ from config import settings
 from services.video.capabilities import VideoModelCapabilities
 
 
-MediaKind = Literal["image", "video"]
+MediaKind = Literal["image", "video", "audio"]
 ReferenceT = TypeVar("ReferenceT")
-REFERENCE_MENTION_PATTERN = re.compile(r"@\{参考(?:图片|视频):[^}]+\}")
+REFERENCE_AUDIO_FORMATS = ("mp3", "wav")
+REFERENCE_AUDIO_MAX_SIZE_MB = 15
+REFERENCE_MENTION_PATTERN = re.compile(r"@\{参考(?:图片|视频|音频):[^}]+\}")
 
 
 def reference_mention_syntax(kind: MediaKind, url: str) -> str:
     """返回编辑器与服务端共享的稳定素材引用语法。"""
-    label = "参考图片" if kind == "image" else "参考视频"
+    label = "参考图片" if kind == "image" else "参考音频" if kind == "audio" else "参考视频"
     # 与浏览器 encodeURIComponent 保持一致，保证前后端能匹配同一标记。
     encoded_url = quote(url, safe="-_.!~*'()")
     return f"@{{{label}:{encoded_url}}}"
@@ -41,6 +43,20 @@ def _reference_mention_url(reference: Any) -> str:
     return str(getattr(reference, "mention_url", "") or getattr(reference, "url", ""))
 
 
+def _mentions_reference_name(prompt: str, name: str) -> bool:
+    if not prompt or not name:
+        return False
+    escaped = re.escape(name)
+    return bool(re.search(rf"@\{{{escaped}\}}|【@{escaped}】|@{escaped}(?![0-9#])", prompt))
+
+
+def _replace_named_mention(prompt: str, name: str, replacement: str) -> str:
+    if not prompt or not name:
+        return prompt
+    escaped = re.escape(name)
+    return re.sub(rf"@\{{{escaped}\}}|【@{escaped}】|@{escaped}(?![0-9#])", lambda _: replacement, prompt)
+
+
 def select_referenced_media(prompt: str, references: Sequence[ReferenceT]) -> list[ReferenceT]:
     """仅保留 prompt 中显式引用的上传素材，并按请求顺序去重。"""
     selected: list[ReferenceT] = []
@@ -48,38 +64,62 @@ def select_referenced_media(prompt: str, references: Sequence[ReferenceT]) -> li
     for reference in references:
         kind = str(getattr(reference, "type", ""))
         url = str(getattr(reference, "url", ""))
-        if kind not in {"image", "video"} or not url:
+        if kind not in {"image", "video", "audio"} or not url:
             continue
         identity = (kind, url)
         mention_url = _reference_mention_url(reference)
-        canvas_name = getattr(reference, "mention_name", None) if getattr(reference, "library_resource_id", None) else None
-        has_canvas_mention = bool(canvas_name and f"@{{{canvas_name}}}" in prompt)
-        if identity in seen or (reference_mention_syntax(kind, mention_url) not in prompt and not has_canvas_mention):
+        named = getattr(reference, "mention_name", None) or (getattr(reference, "name", None) if kind == "audio" else None)
+        has_named_mention = bool(named and _mentions_reference_name(prompt, str(named)))
+        if identity in seen or (reference_mention_syntax(kind, mention_url) not in prompt and not has_named_mention):
             continue
         seen.add(identity)
         selected.append(reference)
     return selected
 
 
-def render_reference_mentions(prompt: str, references: Sequence[Any], *, image_indices: dict[str, int] | None = None, image_format: str = '[图{}]') -> str:
+def render_reference_mentions(
+    prompt: str,
+    references: Sequence[Any],
+    *,
+    image_indices: dict[str, int] | None = None,
+    image_format: str = '[图{}]',
+    audio_indices: dict[str, int] | None = None,
+    audio_format: str = '@音频{}',
+) -> str:
     """将内部素材标记转换为供应商可读文本，避免泄露媒体 URL。"""
     rendered = prompt
     for index, reference in enumerate(references, start=1):
         kind = str(getattr(reference, "type", ""))
         url = str(getattr(reference, "url", ""))
-        if kind not in {"image", "video"} or not url:
+        if kind not in {"image", "video", "audio"} or not url:
             continue
-        default_name = f"参考{'图片' if kind == 'image' else '视频'} {index}"
-        raw_name = str(getattr(reference, "mention_name", "") or getattr(reference, "name", "") or default_name)
+        kind_label = '图片' if kind == 'image' else '音频' if kind == 'audio' else '视频'
+        default_name = f"参考{kind_label} {index}"
+        is_library = bool(getattr(reference, "library_resource_id", None))
+        raw_name = str(
+            (getattr(reference, "name", "") or getattr(reference, "mention_name", ""))
+            if is_library
+            else (getattr(reference, "mention_name", "") or getattr(reference, "name", ""))
+            or default_name
+        ) or default_name
         name = raw_name.replace("【", "(").replace("】", ")")
-        canvas_name = getattr(reference, "mention_name", None) if getattr(reference, "library_resource_id", None) else None
-        if canvas_name:
-            rendered = rendered.replace(f"@{{{canvas_name}}}", f"【参考视频：{name}】")
-        rendered = rendered.replace(
-            reference_mention_syntax(kind, _reference_mention_url(reference)),
-            image_format.format(image_indices[_reference_mention_url(reference)]) if kind == 'image' and image_indices and _reference_mention_url(reference) in image_indices
-            else f"【参考{'图片' if kind == 'image' else '视频'}：{name}】",
+        mention_key = _reference_mention_url(reference)
+        replacement = (
+            image_format.format(image_indices[mention_key])
+            if kind == 'image' and image_indices and mention_key in image_indices
+            else audio_format.format(audio_indices[mention_key])
+            if kind == 'audio' and audio_indices and mention_key in audio_indices
+            else f"【参考{kind_label}：{name}】"
         )
+        canvas_name = getattr(reference, "mention_name", None) or (getattr(reference, "name", None) if kind == "audio" else None)
+        if canvas_name:
+            named_replacement = (
+                f"【参考{kind_label}：{name}】"
+                if getattr(reference, "library_resource_id", None) and kind != "audio"
+                else replacement
+            )
+            rendered = _replace_named_mention(rendered, str(canvas_name), named_replacement)
+        rendered = rendered.replace(reference_mention_syntax(kind, mention_key), replacement)
     # 已从素材池删除的旧标记不能作为 URL 或伪引用继续进入供应商 prompt。
     return REFERENCE_MENTION_PATTERN.sub("", rendered)
 
@@ -96,7 +136,11 @@ def _media_kind(extension: str, capabilities: VideoModelCapabilities) -> MediaKi
         return "image"
     if normalized in capabilities.reference_video_formats:
         return "video"
-    raise HTTPException(400, detail=localized_message('仅支持当前视频模型允许的参考图片或 MP4/MOV 视频'))
+    if normalized in REFERENCE_AUDIO_FORMATS:
+        if capabilities.max_reference_audios <= 0:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+        return "audio"
+    raise HTTPException(400, detail=localized_message('仅支持当前视频模型允许的参考图片、MP4/MOV 视频或 MP3/WAV 音频'))
 
 
 def _probe(path: Path) -> dict[str, Any]:
@@ -147,6 +191,13 @@ def _video_stream(probe: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _audio_stream(probe: dict[str, Any]) -> dict[str, Any]:
+    return next(
+        (stream for stream in probe.get("streams", []) if stream.get("codec_type") == "audio"),
+        {},
+    )
+
+
 def _validate_geometry(
     kind: MediaKind,
     width: int,
@@ -183,6 +234,29 @@ def _validate_probe(
     size_bytes: int,
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any]:
+    if kind == "audio":
+        if capabilities.max_reference_audios <= 0:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+        if size_bytes > REFERENCE_AUDIO_MAX_SIZE_MB * 1024 * 1024:
+            raise HTTPException(400, detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{REFERENCE_AUDIO_MAX_SIZE_MB}'))
+        audio_stream = _audio_stream(probe)
+        if not audio_stream:
+            raise HTTPException(400, detail=localized_message('无法读取音频流，请确认文件是有效的 MP3 或 WAV 音频'))
+        duration = _positive_float(probe.get("format", {}).get("duration")) or _positive_float(audio_stream.get("duration"))
+        if not capabilities.reference_audio_duration_min <= duration <= capabilities.reference_audio_duration_max:
+            raise HTTPException(
+                400,
+                detail=localized_message(
+                    '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
+                    p1=f'{capabilities.reference_audio_duration_min}',
+                    p3=f'{capabilities.reference_audio_duration_max}',
+                ),
+            )
+        codec = str(audio_stream.get("codec_name") or "").lower()
+        return {
+            "duration": round(duration, 3),
+            **({"codec": codec} if codec else {}),
+        }
     stream = _video_stream(probe)
     width = int(stream.get("width") or 0)
     height = int(stream.get("height") or 0)
@@ -251,13 +325,32 @@ def _validate_probe(
 def validate_reference_metadata(
     kind: MediaKind,
     *,
-    width: int,
-    height: int,
+    width: int | None = None,
+    height: int | None = None,
     size_bytes: int | None,
     duration: float | None,
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any]:
-    _validate_geometry(kind, width, height, capabilities)
+    if kind == "audio":
+        if capabilities.max_reference_audios <= 0:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+        if size_bytes is not None and size_bytes > REFERENCE_AUDIO_MAX_SIZE_MB * 1024 * 1024:
+            raise HTTPException(
+                400,
+                detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{REFERENCE_AUDIO_MAX_SIZE_MB}'),
+            )
+        if duration is None or not capabilities.reference_audio_duration_min <= duration <= capabilities.reference_audio_duration_max:
+            raise HTTPException(
+                400,
+                detail=localized_message(
+                    '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
+                    p1=f'{capabilities.reference_audio_duration_min}',
+                    p3=f'{capabilities.reference_audio_duration_max}',
+                ),
+            )
+        return {"duration": round(float(duration), 3)}
+    _validate_geometry(kind, width or 0, height or 0, capabilities)
+    assert width is not None and height is not None
     if kind == "image":
         if size_bytes is not None and size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
             raise HTTPException(
@@ -320,6 +413,8 @@ async def save_reference_upload(
     max_bytes = (
         capabilities.reference_image_max_size_mb
         if kind == "image"
+        else REFERENCE_AUDIO_MAX_SIZE_MB
+        if kind == "audio"
         else capabilities.reference_video_max_size_mb
     ) * 1024 * 1024
     size_bytes = 0
@@ -328,7 +423,7 @@ async def save_reference_upload(
             while chunk := await file.read(1024 * 1024):
                 size_bytes += len(chunk)
                 if size_bytes > max_bytes:
-                    label = "图片" if kind == "image" else "视频"
+                    label = "图片" if kind == "image" else "音频" if kind == "audio" else "视频"
                     raise HTTPException(400, detail=localized_message('单个参考{p1}不能超过 {p3}MB', p1=f'{label}', p3=f'{max_bytes // 1024 // 1024}'))
                 target.write(chunk)
         probe = await asyncio.to_thread(_probe, temporary)
@@ -367,6 +462,13 @@ async def verify_local_reference(
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any] | None:
     path = local_reference_path(url)
+    if path is None and kind == "audio" and url.startswith("/media/"):
+        relative = Path(url.removeprefix("/media/")).as_posix()
+        media_root = Path(settings.MEDIA_PATH).resolve()
+        candidate = (media_root / relative).resolve()
+        if media_root not in candidate.parents or not candidate.is_file():
+            raise HTTPException(400, detail=localized_message('本地参考音频不存在'))
+        path = candidate
     if path is None:
         return None
     extension_kind = _media_kind(path.suffix, capabilities)

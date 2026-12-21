@@ -42,6 +42,7 @@ export function isInteractiveSelectionTarget(target: EventTarget | null) {
     '[role="option"]',
     '[role="listbox"]',
     '[role="switch"]',
+    '.vue-flow__handle',
   ].join(',')))
 }
 

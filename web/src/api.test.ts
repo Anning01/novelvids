@@ -295,3 +295,61 @@ it('reuses the video batch identity after a lost response', async () => {
   expect(first).toBeTruthy()
   expect(new Headers((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).get('X-Creation-Request-Id')).toBe(first)
 })
+
+it('coalesces concurrent api.task polls into a single GET /api/task/batch request and isolates aborts and 404s', async () => {
+  const ids = Array.from({ length: 16 }, (_, idx) => `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`)
+  const missingId = '00000000-0000-4000-8000-999999999999'
+  const abortedId = '00000000-0000-4000-8000-888888888888'
+  const batchPayload: Record<string, { id: string; task_type: number; status: number; created_at: string }> = {}
+  for (const id of ids) {
+    batchPayload[id] = { id, task_type: 2, status: 2, created_at: '2026-12-21T00:00:00Z' }
+  }
+
+  const fetchMock = vi.fn().mockImplementation(async (url: string) => new Response(JSON.stringify({
+    code: 0,
+    message: 'ok',
+    data: url.startsWith('/api/task/batch?') ? batchPayload : batchPayload[ids[0]!],
+  }), { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+
+  const abortCtrl = new AbortController()
+  const validPromises = ids.map(id => api.task(id))
+  const missingPromise = api.task(missingId)
+  const abortedPromise = api.task(abortedId, abortCtrl.signal)
+  abortCtrl.abort()
+
+  await expect(abortedPromise).rejects.toMatchObject({ name: 'AbortError' })
+  await expect(missingPromise).rejects.toMatchObject({ code: 404 })
+  const resolved = await Promise.all(validPromises)
+
+  expect(fetchMock).toHaveBeenCalledTimes(1)
+  const requestedUrl = String(fetchMock.mock.calls[0]?.[0])
+  expect(requestedUrl).toContain('/api/task/batch?ids=')
+  expect(requestedUrl).not.toContain(abortedId)
+  expect(resolved.map(item => item.data.id)).toEqual(ids)
+
+  // Single non-concurrent api.task call still uses classic /api/task/{id}
+  await api.task(ids[0]!)
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock.mock.calls[1]?.[0]).toBe(`/api/task/${ids[0]}`)
+})
+
+it('aligns staggered waitForTaskPollSlot callers onto one shared wakeup tick', async () => {
+  vi.useFakeTimers()
+  try {
+    const { waitForTaskPollSlot } = await import('./api')
+    const wokeAt: number[] = []
+    const waiters: Promise<void>[] = []
+    for (let i = 0; i < 8; i += 1) {
+      waiters.push(waitForTaskPollSlot(2000).then(() => { wokeAt.push(Date.now()) }))
+      await vi.advanceTimersByTimeAsync(100)
+    }
+    expect(wokeAt).toEqual([])
+    await vi.advanceTimersByTimeAsync(1200)
+    await Promise.all(waiters)
+    expect(wokeAt).toHaveLength(8)
+    expect(new Set(wokeAt).size).toBe(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})

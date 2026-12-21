@@ -539,6 +539,51 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
             update_vals["local_enabled"] = active
         return await query.update(**update_vals)
 
+    async def batch_toggle(self, config_ids: list[int], active: bool) -> list[int]:
+        """事务内批量启用或停用指定模型配置。"""
+        async with in_transaction() as db:
+            rows = await AiModelConfig.filter(id__in=config_ids).using_db(db)
+            if not rows:
+                return []
+            sync_ids = [row.id for row in rows if row.scope == SYNC_SCOPE]
+            other_ids = [row.id for row in rows if row.scope != SYNC_SCOPE]
+            if sync_ids:
+                await AiModelConfig.filter(id__in=sync_ids).using_db(db).update(
+                    is_active=active,
+                    local_enabled=active,
+                )
+            if other_ids:
+                await AiModelConfig.filter(id__in=other_ids).using_db(db).update(
+                    is_active=active,
+                )
+            return [row.id for row in rows]
+
+    async def batch_set_discount(self, config_ids: list[int], discount: float) -> list[int]:
+        """事务内批量统一设置收费倍率（仅更新 pricing.discount，不覆盖平台同步基准价标记）。"""
+        if isinstance(discount, bool) or not isinstance(discount, (int, float)) or not math.isfinite(discount) or discount <= 0:
+            raise HTTPException(status_code=400, detail=localized_message('折扣倍数 discount 必须为正数'))
+        async with in_transaction() as db:
+            rows = await AiModelConfig.filter(id__in=config_ids).using_db(db)
+            updated_ids: list[int] = []
+            for row in rows:
+                base_pricing = (
+                    row.pricing
+                    if isinstance(row.pricing, dict) and row.pricing.get("type")
+                    else (
+                        row.platform_pricing
+                        if isinstance(row.platform_pricing, dict) and row.platform_pricing.get("type")
+                        else None
+                    )
+                )
+                if base_pricing is None:
+                    continue
+                pricing = dict(base_pricing)
+                pricing["discount"] = discount
+                row.pricing = pricing
+                await row.save(using_db=db, update_fields=["pricing", "updated_at"])
+                updated_ids.append(row.id)
+            return updated_ids
+
     async def get_active(
         self,
         task_type: int,

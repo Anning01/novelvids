@@ -201,6 +201,7 @@ def render_reference_prompt(prepared: PreparedVideoContent, reference_images: li
             continue
         rendered = replace_display_mentions(rendered, mention_label=label, reference_label=f"@{kind}",
             indexes=reference_indexes(prepared, f"reference_{kind}", urls))
-    labels = {"图片": "image", "图": "image", "视频": "video", "音频": "audio"}
+    labels = {"图片": "image", "图": "image", "视频": "video", "音频": "audio", "Picture": "image", "Video": "video", "Audio": "audio"}
+    rendered = re.sub(r"<(Picture|Video|Audio)\s+(\d+)>", lambda match: f"@{labels[match[1]]}{match[2]}", rendered)
     return re.sub(r"\[(图片|图|视频|音频)(\d+)]|@(?:\{)?(图片|图|视频|音频)(\d+)(?:})?",
         lambda match: f"@{labels[match[1] or match[3]]}{match[2] or match[4]}", rendered)

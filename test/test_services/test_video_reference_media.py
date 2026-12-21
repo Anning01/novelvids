@@ -174,3 +174,82 @@ def test_video_generate_request_accepts_previous_scene_last_frame_source_fields(
                 }
             ],
         )
+
+
+def test_reference_audio_probe_metadata_and_prompt_mentions():
+    from dataclasses import replace
+    from services.video.content import prepare_video_content, render_reference_prompt
+    from services.video.reference_media import media_kind_for_extension, validate_reference_metadata
+
+    caps = capabilities_for("seedance_2")
+    assert media_kind_for_extension("bgm.mp3", caps) == "audio"
+    assert media_kind_for_extension("voice.WAV", caps) == "audio"
+
+    no_audio_caps = replace(caps, max_reference_audios=0)
+    with pytest.raises(HTTPException, match="不支持参考音频"):
+        media_kind_for_extension("bgm.mp3", no_audio_caps)
+
+    audio_probe = {
+        "format": {"duration": "6.4", "format_name": "mp3"},
+        "streams": [{"codec_type": "audio", "codec_name": "mp3"}],
+    }
+    assert _validate_probe("audio", audio_probe, 2 * 1024 * 1024, caps) == {
+        "duration": 6.4,
+        "codec": "mp3",
+    }
+    with pytest.raises(HTTPException, match="15MB"):
+        _validate_probe("audio", audio_probe, 16 * 1024 * 1024, caps)
+    with pytest.raises(HTTPException, match="2-15 秒"):
+        _validate_probe("audio", {**audio_probe, "format": {"duration": "1.2"}}, 1024, caps)
+    with pytest.raises(HTTPException, match="音频流"):
+        _validate_probe("audio", {"format": {"duration": "5.0"}, "streams": []}, 1024, caps)
+
+    assert validate_reference_metadata(
+        "audio",
+        size_bytes=1024 * 1024,
+        duration=5.25,
+        capabilities=caps,
+    ) == {"duration": 5.25}
+
+    audio1 = VideoReferenceMedia(
+        type="audio",
+        url="/media/video-references/unused.mp3",
+        name="音频1",
+        mention_name="音频1",
+        duration=4.0,
+    )
+    audio2 = VideoReferenceMedia(
+        type="audio",
+        url="/media/video-references/theme.wav",
+        name="音频2",
+        mention_name="音频2",
+        duration=6.5,
+    )
+    syntax_prompt = f"背景节奏跟随 {reference_mention_syntax('audio', audio2.url)} 推进"
+    assert select_referenced_media(syntax_prompt, [audio1, audio2]) == [audio2]
+    rendered = render_reference_mentions(
+        syntax_prompt,
+        [audio2],
+        audio_indices={audio2.url: 2},
+        audio_format="@音频{}",
+    )
+    assert rendered == "背景节奏跟随 @音频2 推进"
+
+    # Hand-typed @音频2 on canvas/home also binds cleanly without matching @音频20
+    typed_prompt = "按 @音频2 的鼓点剪辑，忽略 @音频20"
+    assert select_referenced_media(typed_prompt, [audio1, audio2]) == [audio2]
+    h3_rendered = render_reference_mentions(
+        typed_prompt,
+        [audio2],
+        audio_indices={audio2.url: 1},
+        audio_format="<Audio {}>",
+    )
+    assert h3_rendered == "按 <Audio 1> 的鼓点剪辑，忽略 @音频20"
+    prepared = prepare_video_content(
+        prompt=h3_rendered,
+        subjects=None,
+        generation_mode="reference",
+        max_reference_images=9,
+        reference_audios=[audio2.url],
+    )
+    assert render_reference_prompt(prepared, [], [], []) == "按 @audio1 的鼓点剪辑，忽略 @audio20"
