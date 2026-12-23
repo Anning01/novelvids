@@ -33,7 +33,7 @@ class RemakeMediaMaterializer:
             if not resolved.is_file():
                 raise RemakeMaterializationError(localized_message('来源视频文件不存在'))
             return resolved
-        if source.storage_provider in {"oss", "aliyun"}:
+        if source.storage_provider in {"oss", "aliyun", "s3", "hybrid"}:
             if not self.provider.enabled:
                 raise RemakeMaterializationError(localized_message('对象存储当前不可用'))
             suffix = Path(str(source.original_filename)).suffix.lower()

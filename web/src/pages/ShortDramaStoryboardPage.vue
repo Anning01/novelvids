@@ -69,6 +69,7 @@ import type { AgentChange, AgentTarget } from '@/features/creation-agent/types'
 import SceneVideoGenerationHistory from '@/components/SceneVideoGenerationHistory.vue'
 import VideoGenerationErrorState from '@/components/VideoGenerationErrorState.vue'
 import VideoGenerationProgress from '@/components/VideoGenerationProgress.vue'
+import { extractVideoErrorText } from '@/shared/videoGenerationError'
 import CreativeCanvas from '@/features/workbench/pages/CreativeCanvas.vue'
 import WorkbenchCanvasIdentity from '@/features/workbench/components/WorkbenchCanvasIdentity.vue'
 import { videoCoverUrl } from '@/features/workbench/graph/videoMedia'
@@ -668,7 +669,7 @@ function pollVideo(sceneId: number, videoId: number, waitForEnhancement = true):
           if (scene) await refreshVideoHistory(scene)
         }
         return isVideoGenerationActive(updated) ? { ...updated, status: TaskStatusEnum.PROCESSING } : updated
-      }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminalTaskStatuses,
+      }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminalTaskStatuses,
         requestTimeoutMs: 45_000, retryOnError: retryableStatusError,
         onRetry: () => { if (currentScope()) videoSyncErrors.value[sceneId] = { message: tr('连接暂时中断，正在重新同步；后台任务会继续。'), stopped: false } },
       })
@@ -739,12 +740,8 @@ function sceneVideoError(scene: Scene) {
   if (localError) return localError
   const video = selectedVideoFor(scene)
   if (!video || (video.status !== TaskStatusEnum.FAILED && video.status !== TaskStatusEnum.CANCELLED)) return ''
-  const metadata = video.metadata || {}
-  for (const key of ['error_message', 'error', 'message', 'detail']) {
-    const value = metadata[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return video.status === TaskStatusEnum.CANCELLED ? tr('视频生成任务已取消') : tr('视频生成失败，请检查生成参数后重试')
+  const defaultMsg = video.status === TaskStatusEnum.CANCELLED ? tr('视频生成任务已取消') : tr('视频生成失败，请检查生成参数后重试')
+  return extractVideoErrorText(video.metadata, defaultMsg)
 }
 
 function canGenerateSceneVideo(scene: Scene) {
@@ -1257,8 +1254,9 @@ function referencePrompt(draft: SceneDraft) {
   return draft.promptModel ? draft.generic + '\n' + draft.prompt : draft.prompt
 }
 
-function videoInputImageReferences(scene: Scene, maxImages = selectedVideoModelConfig.value?.capabilities.max_reference_images ?? Infinity,
+function videoInputImageReferences(scene: Scene, maxImages: number | null | undefined = selectedVideoModelConfig.value?.capabilities.max_reference_images,
   includeSelected = Boolean(draftFor(scene).promptModel)) {
+  const effectiveMaxImages = maxImages == null ? Infinity : maxImages
   const draft = draftFor(scene)
   const selectedAssets = assetGroups.value.flatMap(group => selectedAssetsFor(scene, group))
   return buildVideoInputImageReferences(
@@ -1273,7 +1271,7 @@ function videoInputImageReferences(scene: Scene, maxImages = selectedVideoModelC
       imageUrls: selectedAssetReferenceImages(scene, asset),
     })),
     withBlockingReference(scene, draft.referenceMedia),
-    maxImages,
+    effectiveMaxImages,
     includeSelected,
     referencePrompt(draft),
   )
@@ -1419,22 +1417,45 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
 
 function referenceLimitError(scene: Scene, model = selectedVideoModelConfig.value) {
   if (!model || draftFor(scene).videoGenerationMode !== 'reference') return ''
+  const caps = model.capabilities
   const draft = draftFor(scene)
   const referencedMedia = referencedVideoMedia(referencePrompt(draft), draft.referenceMedia)
-  const imageCount = videoInputImageReferences(scene, model.capabilities.max_reference_images).length
+  const imageCount = videoInputImageReferences(scene, caps.max_reference_images).length
   const videos = referencedMedia.filter(item => item.type === 'video')
   const duration = videos.reduce((total, item) => total + (item.duration || 0), 0)
-  if (imageCount > model.capabilities.max_reference_images) return tr('参考图片超过 {p0} 张（包含资产图）', { p0: model.capabilities.max_reference_images })
-  if (videos.length > model.capabilities.max_reference_videos) return tr('参考视频超过 {p0} 个', { p0: model.capabilities.max_reference_videos })
-  if (duration > model.capabilities.reference_video_total_duration_max + 0.001) return tr('参考视频总时长超过 {p0} 秒', { p0: model.capabilities.reference_video_total_duration_max })
+  if (caps.max_reference_images != null && imageCount > caps.max_reference_images) {
+    return tr('参考图片超过 {p0} 张（包含资产图）', { p0: caps.max_reference_images })
+  }
+  if (caps.max_reference_videos != null && videos.length > caps.max_reference_videos) {
+    return tr('参考视频超过 {p0} 个', { p0: caps.max_reference_videos })
+  }
+  if (duration > caps.reference_video_total_duration_max + 0.001) {
+    return tr('参考视频总时长超过 {p0} 秒', { p0: caps.reference_video_total_duration_max })
+  }
+  for (const item of referencedMedia) {
+    if (!item.size_bytes) continue
+    if (item.type === 'image' && caps.reference_image_max_size_mb != null && item.size_bytes > caps.reference_image_max_size_mb * 1024 * 1024) {
+      return tr('单张参考图片不能超过 {p0}MB', { p0: caps.reference_image_max_size_mb })
+    }
+    if (item.type === 'video' && caps.reference_video_max_size_mb != null && item.size_bytes > caps.reference_video_max_size_mb * 1024 * 1024) {
+      return tr('单个参考视频不能超过 {p0}MB', { p0: caps.reference_video_max_size_mb })
+    }
+    if (item.type === 'audio' && caps.reference_audio_max_size_mb != null && item.size_bytes > caps.reference_audio_max_size_mb * 1024 * 1024) {
+      return tr('单段参考音频不能超过 {p0}MB', { p0: caps.reference_audio_max_size_mb })
+    }
+  }
   const audioUsage = referenceAudioUsage(
     [
       ...sceneAudioDurations(scene, model),
       ...referencedMedia.filter(item => item.type === 'audio').map(item => item.duration ?? null),
     ],
-    model.capabilities,
+    caps,
   )
   if (audioUsage.error) return audioUsage.error
+  const totalCount = imageCount + videos.length + audioUsage.count
+  if (caps.max_total_references != null && totalCount > caps.max_total_references) {
+    return tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: caps.max_total_references, p1: totalCount })
+  }
   return ''
 }
 
@@ -1494,24 +1515,32 @@ async function validateReferenceFiles(scene: Scene, files: File[], model: VideoG
   if (imageFiles.length + videoFiles.length + audioFiles.length !== files.length) {
     throw new Error(tr('仅支持当前模型配置允许的参考图片、MP4/MOV 视频及 MP3/WAV 音频'))
   }
-  if (existingImages + imageFiles.length > capabilities.max_reference_images) {
+  if (capabilities.max_reference_images != null && existingImages + imageFiles.length > capabilities.max_reference_images) {
     throw new Error(tr('当前模型最多接收 {p0} 张参考图片，已包含分镜所选资产图', { p0: capabilities.max_reference_images }))
   }
-  if (existingVideos.length + videoFiles.length > capabilities.max_reference_videos) {
+  if (capabilities.max_reference_videos != null && existingVideos.length + videoFiles.length > capabilities.max_reference_videos) {
     throw new Error(tr('当前模型最多接收 {p0} 个参考视频', { p0: capabilities.max_reference_videos }))
   }
-  if (audioFiles.length && capabilities.max_reference_audios <= 0) {
+  if (audioFiles.length && capabilities.max_reference_audios != null && capabilities.max_reference_audios <= 0) {
     throw new Error(tr('当前模型不支持参考音频，请切换支持参考音频的模型'))
   }
-  if (existingAudioDurations.length + audioFiles.length > capabilities.max_reference_audios) {
+  if (capabilities.max_reference_audios != null && existingAudioDurations.length + audioFiles.length > capabilities.max_reference_audios) {
     throw new Error(tr('参考音频超过 {p0} 个（包含角色和旁白音色）', { p0: capabilities.max_reference_audios }))
   }
+  const nextTotal = (existingImages + imageFiles.length) + (existingVideos.length + videoFiles.length) + (existingAudioDurations.length + audioFiles.length)
+  if (capabilities.max_total_references != null && nextTotal > capabilities.max_total_references) {
+    throw new Error(tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: capabilities.max_total_references, p1: nextTotal }))
+  }
   for (const file of imageFiles) {
-    if (file.size > capabilities.reference_image_max_size_mb * 1024 * 1024) throw new Error(tr('单张参考图片不能超过 {p0}MB', { p0: capabilities.reference_image_max_size_mb }))
+    if (capabilities.reference_image_max_size_mb != null && file.size > capabilities.reference_image_max_size_mb * 1024 * 1024) {
+      throw new Error(tr('单张参考图片不能超过 {p0}MB', { p0: capabilities.reference_image_max_size_mb }))
+    }
   }
   let totalDuration = existingVideos.reduce((total, item) => total + (item.duration || 0), 0)
   for (const file of videoFiles) {
-    if (file.size > capabilities.reference_video_max_size_mb * 1024 * 1024) throw new Error(tr('单个参考视频不能超过 {p0}MB', { p0: capabilities.reference_video_max_size_mb }))
+    if (capabilities.reference_video_max_size_mb != null && file.size > capabilities.reference_video_max_size_mb * 1024 * 1024) {
+      throw new Error(tr('单个参考视频不能超过 {p0}MB', { p0: capabilities.reference_video_max_size_mb }))
+    }
     const metadata = await inspectVideoFile(file)
     if (metadata.duration < capabilities.reference_media_duration_min || metadata.duration > capabilities.reference_video_duration_max) {
       throw new Error(tr('当前模型要求单个参考视频时长为 {p0}-{p1} 秒', { p0: capabilities.reference_media_duration_min, p1: capabilities.reference_video_duration_max }))
@@ -1532,9 +1561,12 @@ async function validateReferenceFiles(scene: Scene, files: File[], model: VideoG
     throw new Error(tr('当前模型参考视频总时长不能超过 {p0} 秒', { p0: capabilities.reference_video_total_duration_max }))
   }
   const minAudioDuration = capabilities.reference_audio_duration_min ?? 2
+  const maxAudioSizeMb = capabilities.reference_audio_max_size_mb === undefined ? 15 : capabilities.reference_audio_max_size_mb
   let totalAudioDuration = existingAudioDurations.reduce<number>((total, item) => total + (item ?? 0), 0)
   for (const file of audioFiles) {
-    if (file.size > 15 * 1024 * 1024) throw new Error(tr('单段参考音频不能超过 15MB'))
+    if (maxAudioSizeMb != null && file.size > maxAudioSizeMb * 1024 * 1024) {
+      throw new Error(tr('单段参考音频不能超过 {p0}MB', { p0: maxAudioSizeMb }))
+    }
     const metadata = await inspectAudioFile(file)
     if (metadata.duration < minAudioDuration || metadata.duration > capabilities.reference_audio_duration_max) {
       throw new Error(tr('单条参考音频需为 {p0}–{p1} 秒', { p0: minAudioDuration, p1: capabilities.reference_audio_duration_max }))
@@ -1578,8 +1610,9 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
     audioOffset: sceneVoiceReferenceMappings(scene).length,
   })
   const videos = combined.filter(item => item.type === 'video')
-  if (withBlockingReference(scene, combined).filter(item => item.type === 'image').length > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
-  if (videos.length > model.capabilities.max_reference_videos || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
+  const combinedImages = withBlockingReference(scene, combined).filter(item => item.type === 'image').length
+  if (model.capabilities.max_reference_images != null && combinedImages > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
+  if ((model.capabilities.max_reference_videos != null && videos.length > model.capabilities.max_reference_videos) || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
     notice.error(tr('参考视频数量或总时长超过当前模型限制'))
     return
   }
@@ -1589,6 +1622,10 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
   )
   if (combinedAudios.error) {
     notice.error(combinedAudios.error)
+    return
+  }
+  if (model.capabilities.max_total_references != null && (combinedImages + videos.length + combinedAudios.count) > model.capabilities.max_total_references) {
+    notice.error(tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: model.capabilities.max_total_references, p1: combinedImages + videos.length + combinedAudios.count }))
     return
   }
   draft.referenceMedia = combined
@@ -1687,8 +1724,9 @@ async function uploadFrame(scene: Scene, kind: 'first' | 'last', event: Event) {
     notice.error(tr('首尾帧仅支持图片文件'))
     return
   }
-  if (file.size > 20 * 1024 * 1024) {
-    notice.error(tr('图片大小不能超过 20MB'))
+  const frameLimitMb = selectedVideoModelConfig.value?.capabilities.reference_image_max_size_mb
+  if (frameLimitMb !== null && file.size > (frameLimitMb ?? 20) * 1024 * 1024) {
+    notice.error(tr('单张参考图片不能超过 {p0}MB', { p0: frameLimitMb ?? 20 }))
     return
   }
   const uploadKey = `${scene.id}:${kind}`
@@ -2995,7 +3033,7 @@ async function monitorVideoBatch(taskId: string) {
       }
       resumeVideoPolling()
       return task
-    }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminalTaskStatuses,
+    }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminalTaskStatuses,
       requestTimeoutMs: 45_000, retryOnError: retryableStatusError })
     if (result.status === TaskStatusEnum.COMPLETED && Number(result.response_data?.failed_count) > 0) {
       notice.error(tr('批量生成完成：成功 {p0} 条，失败 {p1} 条', {
@@ -3164,6 +3202,8 @@ onBeforeUnmount(() => {
       :show-project-meta="workspaceView === 'storyboard'"
       :immersive="workspaceView === 'workflow'"
       :agent-targets="assistantTargets"
+      :assistant-busy="generatingChapterIds.size > 0 || waitingAnalysis || promptOptimizations.size > 0 || submittingBlockingMaps || submittingSheets"
+      :assistant-status="(generatingStoryboard || generatingChapterIds.size > 0) ? tr('正在生成分镜…') : waitingAnalysis ? tr('项目分析尚未完成') : promptOptimizations.size > 0 ? tr('正在优化提示词…') : submittingBlockingMaps ? tr('定位图生成中') : submittingSheets ? tr('正在生成故事版…') : ''"
       @select-chapter="selectChapter"
       @prompts-changed="refreshAgentChanges"
     >

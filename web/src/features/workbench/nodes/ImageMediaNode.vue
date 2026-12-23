@@ -21,6 +21,7 @@ const store = useWorkbenchStore()
 const promptEditor = inject(workbenchPromptEditorKey, null)
 const {
   prompt: sheetPrompt,
+  sheetError,
   historyOpen: sheetHistoryOpen,
   sheetScene,
   promptEditorConfig,
@@ -152,7 +153,8 @@ function saveAnnotations(next: ImageAnnotation[]) {
           decoding="async"
           @load="captureDimensions"
         >
-        <div v-else class="workbench-media-placeholder">{{ libraryError || tr('图片不可用') }}</div>
+        <div v-else class="workbench-media-placeholder">{{ sheetError || libraryError || tr('图片不可用') }}</div>
+        <div v-if="sheetError && hasImage" class="workbench-sheet-node-error" role="alert">{{ sheetError }}</div>
       </div>
     </WorkbenchNodeFrame>
     <ImageAnnotationDialog :open="annotationOpen" :image-url="url" :model-value="annotations" @close="annotationOpen = false" @save="saveAnnotations" />
@@ -190,3 +192,23 @@ function saveAnnotations(next: ImageAnnotation[]) {
     />
   </div>
 </template>
+
+<style scoped>
+.workbench-sheet-node-error {
+  margin: 8px 10px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--app-danger, #ef4444) 30%, var(--app-border, #e5e7ef));
+  background: color-mix(in srgb, var(--app-danger, #ef4444) 10%, var(--app-surface, #fff));
+  color: var(--app-danger, #dc2626);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-app-theme='dark'] .workbench-sheet-node-error {
+  color: #fca5a5;
+  background: rgb(239 68 68 / 14%);
+  border-color: rgb(248 113 113 / 30%);
+}
+</style>

@@ -95,25 +95,29 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
             videos = [item for item in references if item.type == 'video']
             audios = [item for item in references if item.type == 'audio']
             image_count = sum(item.type == 'image' for item in references) + int(payload.mode == 'reference')
-            if image_count > caps.max_reference_images:
+            if caps.max_reference_images is not None and image_count > caps.max_reference_images:
                 raise ValueError(localized_message('当前模型最多接收 {p1} 张参考图片', p1=caps.max_reference_images))
-            if len(videos) > caps.max_reference_videos:
+            if caps.max_reference_videos is not None and len(videos) > caps.max_reference_videos:
                 raise ValueError(localized_message('当前模型最多接收 {p1} 个参考视频', p1=caps.max_reference_videos))
-            if len(audios) > caps.max_reference_audios:
+            if caps.max_reference_audios is not None and len(audios) > caps.max_reference_audios:
                 if caps.max_reference_audios <= 0:
                     raise ValueError(localized_message('当前模型不支持参考音频'))
                 raise ValueError(localized_message('当前模型最多接收 {p1} 段参考音频', p1=caps.max_reference_audios))
             total_audio_seconds = 0.0
             for item in audios:
                 if item.duration is not None and math.isfinite(item.duration) and item.duration > 0:
-                    if not caps.reference_audio_duration_min <= item.duration <= caps.reference_audio_duration_max:
+                    aud_max = caps.reference_audio_duration_max
+                    if item.duration < caps.reference_audio_duration_min or (aud_max is not None and item.duration > aud_max):
                         raise ValueError(localized_message(
                             '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
                             p1=caps.reference_audio_duration_min,
-                            p3=caps.reference_audio_duration_max,
+                            p3=aud_max if aud_max is not None else '∞',
                         ))
                     total_audio_seconds += item.duration
-            if total_audio_seconds > caps.reference_audio_total_duration_max + 0.001:
+            if (
+                caps.reference_audio_total_duration_max is not None
+                and total_audio_seconds > caps.reference_audio_total_duration_max + 0.001
+            ):
                 raise ValueError(localized_message(
                     '当前模型参考音频总时长不能超过 {p1} 秒',
                     p1=caps.reference_audio_total_duration_max,

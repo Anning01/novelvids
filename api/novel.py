@@ -3,7 +3,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 
 from auth.deps import AuthContext, ensure_project_creation_team, get_auth_context, require_roles, require_team_access
 from controllers.novel import novel_controller
-from schemas.project_overview import ProjectOverview
+from schemas.project_overview import ProjectEpisodesOverview, ProjectOverview
 from schemas.ai_task import AiTaskOut
 from schemas.novel import NovelBriefOut, NovelCreate, NovelUpdate, NovelPatch, NovelMetaOut, NovelOut
 from schemas.video_defaults import ApplyVideoDefaults
@@ -118,6 +118,19 @@ async def get_novel_list(
 @router.get("/overview", summary="项目概览与当前制作进度", response_model=ResponseSchema[ProjectOverview])
 async def get_project_overview(ctx: AuthContext = Depends(get_auth_context)):
     return ResponseSchema(data=await novel_controller.overview(ctx.team_id))
+
+
+@router.get(
+    "/{novel_id}/episodes",
+    summary="获取单个项目的全部分集制作进度与成片概览",
+    response_model=ResponseSchema[ProjectEpisodesOverview],
+)
+async def get_project_episodes_overview(
+    novel_id: int,
+    _: AuthContext = Depends(require_team_access),
+):
+    from services.project_episodes import load_project_episodes
+    return ResponseSchema(data=await load_project_episodes(novel_id))
 
 
 @router.get(

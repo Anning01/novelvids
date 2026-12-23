@@ -2,7 +2,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, AfterValidator, model_validator
 from schemas.chapter import EpisodePacing
 
-TextTask = Literal['story', 'screenplay', 'assets', 'storyboard']
+TextTask = Literal['story', 'screenplay', 'assets', 'storyboard', 'image', 'video']
 
 
 def nonblank_markdown(value: str) -> str:
@@ -60,6 +60,14 @@ class SkillStatusInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     is_active: bool
     expected_version: int = Field(ge=1)
+
+
+class SkillGithubImportInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+    task: TextTask
+    url: str = Field(min_length=3, max_length=1000)
+    save: bool = True
+    set_as_default: bool = False
 
 
 class SkillTrialInput(BaseModel):

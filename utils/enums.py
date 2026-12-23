@@ -162,6 +162,7 @@ class VideoGenerationModelTypeEnum(NicknameStrEnum):
     minimax_h3_autodl = "minimax_h3_autodl", "MiniMax H3 · AutoDL"
     guangying_100 = "guangying_100", "光影 gy-model-100"
     wan_3 = "wan_3", "Wan 3.0"
+    happywan = "happywan", "HappyWan"
 
 
 @enum_description
@@ -172,6 +173,7 @@ class ImageModelTypeEnum(NicknameStrEnum):
     seedream_5_5 = "seedream_5_5", "Doubao Seedream 5.5"
     seedream_5_pro = "seedream_5_pro", "Doubao Seedream 5.0 Pro"
     seedream_5_flash = "seedream_5_flash", "Doubao Seedream 5.0 Flash"
+    gpt_image_1_5 = "gpt_image_1_5", "GPT Image 1.5"
     gpt_image_2 = "gpt_image_2", "GPT Image 2"
     gpt_image_2_5 = "gpt_image_2_5", "GPT Image 2.5"
     gpt_image_2_6 = "gpt_image_2_6", "GPT Image 2.6"

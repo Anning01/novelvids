@@ -15,10 +15,18 @@ from tortoise.transactions import in_transaction
 
 from config import settings
 from models.config import AiModelConfig, StudioPlatformConnection
-from services.image_generation.capabilities import platform_image_capabilities
+from services.image_generation.capabilities import (
+    apply_image_capability_overrides,
+    capabilities_for as image_capabilities_for,
+    platform_image_capabilities,
+)
 from services.platform.catalog import PUBLIC_KINDS, public_tariff
 from utils.enums import AiTaskTypeEnum, ImageModelTypeEnum, VideoGenerationModelTypeEnum
-from services.video.capabilities import platform_video_capabilities
+from services.video.capabilities import (
+    apply_video_capability_overrides,
+    capabilities_for as video_capabilities_for,
+    platform_video_capabilities,
+)
 from services.video_enhancement.contract import EnhancementOptions
 from utils.messages import localized_message
 from schemas.platform_billing import PlatformAccountOut
@@ -83,6 +91,7 @@ class CatalogModel(BaseModel):
     recommended_default: bool | None = None
     image_model_type: str | None = None
     image_capabilities: object | None = None
+    reference_image_urls: bool | None = None
     video_model_type: str | None = None
     video_capabilities: object | None = None
     concurrency: int = Field(default=1, ge=1)
@@ -94,6 +103,7 @@ class CatalogModel(BaseModel):
     schema_in_prompt: bool = False
     pricing: dict | None = None
     processing_options: dict | None = None
+    capability_overrides: dict | None = None
 
     @model_validator(mode="after")
     def _ensure_task_types(self) -> "CatalogModel":
@@ -407,6 +417,78 @@ async def platform_image_tariff(config_id: int) -> dict:
     raise HTTPException(409, "平台尚未提供该渠道的图片价格")
 
 
+def _resolve_entry_video_capabilities(entry: CatalogModel):
+    raw_vid_caps = entry.video_capabilities
+    if raw_vid_caps is None and isinstance(entry.processing_options, dict):
+        raw_vid_caps = entry.processing_options.get("video_capabilities")
+    raw_overrides = entry.capability_overrides
+    if raw_overrides is None and isinstance(entry.processing_options, dict):
+        raw_overrides = entry.processing_options.get("capability_overrides")
+
+    if raw_vid_caps is None and raw_overrides is None:
+        return None
+    if not entry.video_model_type or len(entry.video_model_type) > 40:
+        raise ValueError("missing video_model_type")
+
+    if isinstance(raw_vid_caps, dict):
+        try:
+            resolved = platform_video_capabilities(raw_vid_caps, model_type=entry.video_model_type)
+            if isinstance(raw_overrides, dict) and raw_overrides:
+                resolved = apply_video_capability_overrides(resolved, raw_overrides)
+            return resolved
+        except ValueError:
+            if entry.video_model_type not in VideoGenerationModelTypeEnum:
+                raise
+            base = video_capabilities_for(entry.video_model_type, "novelvids")
+            merged_overrides = {**raw_vid_caps, **(raw_overrides if isinstance(raw_overrides, dict) else {})}
+            return platform_video_capabilities(
+                apply_video_capability_overrides(base, merged_overrides).public_dict(),
+                model_type=entry.video_model_type,
+            )
+    if raw_vid_caps is not None:
+        raise ValueError("invalid video_capabilities")
+    if entry.video_model_type not in VideoGenerationModelTypeEnum or not isinstance(raw_overrides, dict):
+        raise ValueError("invalid video capability_overrides")
+    base = video_capabilities_for(entry.video_model_type, "novelvids")
+    return platform_video_capabilities(
+        apply_video_capability_overrides(base, raw_overrides).public_dict(),
+        model_type=entry.video_model_type,
+    )
+
+
+def _resolve_entry_image_capabilities(entry: CatalogModel):
+    raw_img_caps = entry.image_capabilities
+    if raw_img_caps is None and isinstance(entry.processing_options, dict):
+        raw_img_caps = entry.processing_options.get("image_capabilities")
+    raw_overrides = entry.capability_overrides
+    if raw_overrides is None and isinstance(entry.processing_options, dict):
+        raw_overrides = entry.processing_options.get("capability_overrides")
+
+    if raw_img_caps is None and raw_overrides is None:
+        return None
+    if not entry.image_model_type or len(entry.image_model_type) > 40:
+        raise ValueError("missing image_model_type")
+
+    if isinstance(raw_img_caps, dict):
+        try:
+            resolved = platform_image_capabilities(raw_img_caps)
+            if isinstance(raw_overrides, dict) and raw_overrides:
+                resolved = apply_image_capability_overrides(resolved, raw_overrides)
+            return resolved
+        except ValueError:
+            if entry.image_model_type not in ImageModelTypeEnum:
+                raise
+            base = image_capabilities_for(entry.image_model_type)
+            merged_overrides = {**raw_img_caps, **(raw_overrides if isinstance(raw_overrides, dict) else {})}
+            return apply_image_capability_overrides(base, merged_overrides)
+    if raw_img_caps is not None:
+        raise ValueError("invalid image_capabilities")
+    if entry.image_model_type not in ImageModelTypeEnum or not isinstance(raw_overrides, dict):
+        raise ValueError("invalid image capability_overrides")
+    base = image_capabilities_for(entry.image_model_type)
+    return apply_image_capability_overrides(base, raw_overrides)
+
+
 async def validate_model_activation(row: AiModelConfig) -> None:
     """Validate local synced model capabilities; only hit remote catalog for legacy ungrouped rows."""
     if row.group_id is not None:
@@ -414,7 +496,10 @@ async def validate_model_activation(row: AiModelConfig) -> None:
             raise HTTPException(409, localized_message("该平台模型当前不可用，请同步模型目录后再试"))
         if row.video_model_type and (row.processing_options or {}).get("video_capabilities") is not None:
             try:
-                platform_video_capabilities((row.processing_options or {}).get("video_capabilities"))
+                platform_video_capabilities(
+                    (row.processing_options or {}).get("video_capabilities"),
+                    model_type=row.video_model_type,
+                )
             except ValueError:
                 raise HTTPException(409, "平台视频能力无效，请重新同步目录") from None
         return
@@ -422,10 +507,13 @@ async def validate_model_activation(row: AiModelConfig) -> None:
     # Legacy fallback for ungrouped nv-* tests that assert remote withdrawal verification
     _, _, _, catalog = await _read_platform_catalog()
     entry = next((entry for entry in catalog.data if entry.id == row.model), None)
-    if entry and entry.video_capabilities is not None:
+    if entry and (entry.video_capabilities is not None or entry.capability_overrides is not None):
         try:
-            current = platform_video_capabilities(entry.video_capabilities)
-            saved = platform_video_capabilities((row.processing_options or {}).get("video_capabilities"))
+            current = _resolve_entry_video_capabilities(entry)
+            saved = platform_video_capabilities(
+                (row.processing_options or {}).get("video_capabilities"),
+                model_type=row.video_model_type,
+            )
         except ValueError:
             raise HTTPException(409, "平台视频能力无效，请重新同步目录") from None
         if saved != current:
@@ -538,22 +626,54 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
             unknown = []
             processing_options: dict = {}
 
-            raw_img_caps = entry.image_capabilities or (entry.processing_options or {}).get("image_capabilities")
-            if raw_img_caps is not None:
+            has_img_caps = (
+                entry.image_capabilities is not None
+                or (entry.processing_options or {}).get("image_capabilities") is not None
+                or (
+                    AiTaskTypeEnum.reference_image in capabilities
+                    and (
+                        entry.capability_overrides is not None
+                        or (entry.processing_options or {}).get("capability_overrides") is not None
+                    )
+                )
+            )
+            if has_img_caps:
                 try:
-                    if not entry.image_model_type or len(entry.image_model_type) > 40 or AiTaskTypeEnum.reference_image not in capabilities:
+                    if AiTaskTypeEnum.reference_image not in capabilities:
                         raise ValueError
-                    processing_options["image_capabilities"] = platform_image_capabilities(raw_img_caps).public_dict()
+                    img_caps = _resolve_entry_image_capabilities(entry)
+                    if img_caps is None:
+                        raise ValueError
+                    if entry.reference_image_urls is False and img_caps.max_reference_images != 0:
+                        from dataclasses import replace as _replace
+                        img_caps = _replace(img_caps, max_reference_images=0)
+                    processing_options["image_capabilities"] = img_caps.public_dict()
                 except ValueError:
                     unknown.append("image_capabilities")
             elif entry.image_model_type is not None and entry.image_model_type not in ImageModelTypeEnum:
                 unknown.append(entry.image_model_type)
+            elif entry.image_model_type is not None and entry.reference_image_urls is False:
+                processing_options["capability_overrides"] = {"max_reference_images": 0}
 
-            if entry.video_capabilities is not None:
+            has_vid_caps = (
+                entry.video_capabilities is not None
+                or (entry.processing_options or {}).get("video_capabilities") is not None
+                or (
+                    AiTaskTypeEnum.video in capabilities
+                    and (
+                        entry.capability_overrides is not None
+                        or (entry.processing_options or {}).get("capability_overrides") is not None
+                    )
+                )
+            )
+            if has_vid_caps:
                 try:
-                    if not entry.video_model_type or len(entry.video_model_type) > 40 or AiTaskTypeEnum.video not in capabilities:
+                    if AiTaskTypeEnum.video not in capabilities:
                         raise ValueError
-                    processing_options["video_capabilities"] = platform_video_capabilities(entry.video_capabilities).public_dict()
+                    vid_caps = _resolve_entry_video_capabilities(entry)
+                    if vid_caps is None:
+                        raise ValueError
+                    processing_options["video_capabilities"] = vid_caps.public_dict()
                 except ValueError:
                     unknown.append("video_capabilities")
             elif entry.video_model_type is not None and entry.video_model_type not in VideoGenerationModelTypeEnum:

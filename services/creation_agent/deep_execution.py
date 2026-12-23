@@ -43,18 +43,89 @@ def skill_files(snapshot):
 async def runtime_extra_skill_files(user_id: int) -> dict:
     from models.user_skill import UserSkill
     from prompts.skill_packages import builtin_package, legacy_package
+    from prompts.text_tasks import VIDEO_BUILTIN_PRESETS
 
     extra = {}
     v15_pkg = builtin_package('storyboard', folder_override='storyboard-presets/novelvids-storyboard-v15')
     for file in v15_pkg.files:
         if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
             extra[f"/skills/novelvids-storyboard-v15/{file['path']}"] = create_file_data(file['content'])
+    for preset in VIDEO_BUILTIN_PRESETS:
+        if preset['id'] == 0:
+            continue
+        v_pkg = builtin_package('video', folder_override=preset['package_folder'])
+        for file in v_pkg.files:
+            if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
+                extra[f"/skills/video-preset-{abs(preset['id'])}/{file['path']}"] = create_file_data(file['content'])
     for row in await UserSkill.filter(owner_id=user_id, is_active=True):
         pkg_files = row.files or legacy_package(row.task, row.instructions, row.references, row.description).files
         for file in pkg_files:
             if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
+                extra[f"/skills/user-skill-{row.id}/{file['path']}"] = create_file_data(file['content'])
                 extra[f"/user_skills/skill-{row.id}/{file['path']}"] = create_file_data(file['content'])
     return extra
+
+
+_PHASE_TO_TASK = {
+    'script': 'screenplay',
+    'settings': 'assets',
+    'storyboard': 'storyboard',
+    'video': 'video',
+}
+
+
+async def resolve_active_step_skill(user_id: int, ws_phase: str | None, request) -> tuple[dict | None, dict]:
+    """Load and mount the active step's selected/default Skill so the agent applies it automatically."""
+    from fastapi import HTTPException
+    from models.user_skill import UserSkill
+    from services import user_skills
+
+    explicit_id = getattr(request, 'skill_id', None)
+    step_task = _PHASE_TO_TASK.get(ws_phase or '')
+    if explicit_id is not None and explicit_id > 0:
+        row = await UserSkill.filter(id=explicit_id, owner_id=user_id, is_active=True).only('id', 'task').first()
+        if row is not None:
+            step_task = row.task
+    if not step_task:
+        targets = list(request.targets) or list(getattr(request, 'focus_targets', ()))
+        if targets:
+            step_task = 'storyboard' if targets[0].kind == 'scene' else 'assets'
+        else:
+            return None, {}
+
+    try:
+        method = await user_skills.snapshot_method(user_id, step_task, explicit_id)
+    except HTTPException:
+        try:
+            method = await user_skills.snapshot_method(user_id, step_task, None)
+        except HTTPException:
+            return None, {}
+
+    mounted = {}
+    instructions_text = method.get('instructions') or ''
+    if instructions_text:
+        mounted['/skills/active-step-skill/SKILL.md'] = create_file_data(instructions_text)
+    ref_paths: list[str] = []
+    for ref in method.get('references') or []:
+        ref_name = ref.get('name')
+        ref_content = ref.get('content')
+        if isinstance(ref_name, str) and isinstance(ref_content, str):
+            vpath = f'/skills/active-step-skill/{ref_name}'
+            mounted[vpath] = create_file_data(ref_content)
+            ref_paths.append(vpath)
+
+    active_summary = {
+        'task': step_task,
+        'id': method.get('id'),
+        'name': method.get('name'),
+        'description': method.get('description'),
+        'builtin': bool(method.get('builtin')),
+        'entry_path': '/skills/active-step-skill/SKILL.md',
+        'instructions': instructions_text[:12000],
+        'instructions_truncated': len(instructions_text) > 12000,
+        'reference_paths': ref_paths,
+    }
+    return active_summary, mounted
 
 
 async def stream_deep_agent(*, request, conversation, assistant, deps, recorded, execution, before_request, model_settings):
@@ -82,6 +153,8 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
     lifecycle = [{'run_id': str(item.task_id), 'status': TaskStatusEnum(item.task.status).name}
                  for item in recent if not (item.run_input or {}).get('internal_production_step')]
     optimizer = execution.params.get('video_optimizer', {})
+    user_id = execution.params.get('user_id') or 0
+    active_skill_context, active_skill_mounted = await resolve_active_step_skill(user_id, ws_phase, request)
     base_context = dict(deps.context)
     if base_context.get('focused_objects'):
         base_context['focused_objects'] = [
@@ -89,6 +162,7 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
             for item in base_context['focused_objects']
         ]
     context = {**base_context, 'video_optimizer': {key: value for key, value in optimizer.items() if key != 'files'}, 'project_facts': facts,
+        **({'active_step_skill': active_skill_context} if active_skill_context else {}),
         'current_turn': {'run_id': str(assistant.task_id), 'user_request': request.message, 'authorized_scope': scope},
         'recent_run_states': lifecycle}
     async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
@@ -107,9 +181,9 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
             previous = await AgentMessage.filter(conversation_id=conversation.id, id__lt=assistant.id).exclude(task_id=assistant.task_id).order_by('id')
             history = [(HumanMessage if item.role == 'user' else AIMessage)(content=item.content)
                        for item in previous if item.content and not (item.run_input or {}).get('internal_production_step')]
-        extra_skills = await runtime_extra_skill_files(execution.params.get('user_id') or 0)
+        extra_skills = await runtime_extra_skill_files(user_id)
         inputs = {'messages': [*history, HumanMessage(content=user_request(request.message, scope))],
-                  'files': {**skill_files(execution.snapshot), **extra_skills,
+                  'files': {**skill_files(execution.snapshot), **extra_skills, **active_skill_mounted,
                     **{f'/skills/{optimizer["skill"]}/{name}': create_file_data(content) for name, content in optimizer.get('files', {}).items()}, CATALOG_PATH: create_file_data(manifest)}}
         try:
             async for event in public_events(graph, inputs, thread_id=thread_id, run_id=str(assistant.task_id)):

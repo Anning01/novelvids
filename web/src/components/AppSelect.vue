@@ -42,6 +42,7 @@ const props = withDefaults(defineProps<{
   maxMenuHeight?: number
   align?: 'start' | 'end'
   density?: 'default' | 'compact'
+  variant?: 'default' | 'pill' | 'ghost'
   disabled?: boolean
   searchable?: boolean
   placeholder?: string
@@ -55,6 +56,7 @@ const props = withDefaults(defineProps<{
   maxMenuHeight: 420,
   align: 'start',
   density: 'default',
+  variant: 'default',
   disabled: false,
   searchable: false,
   placeholder: '',
@@ -437,12 +439,18 @@ onUnmounted(() => {
   <div
     ref="root"
     class="app-select"
-    :class="{ 'is-open': open, 'is-disabled': disabled, 'is-compact': density === 'compact' }"
+    :class="{
+      'is-open': open,
+      'is-disabled': disabled,
+      'is-compact': density === 'compact',
+      'is-pill': variant === 'pill',
+      'is-ghost': variant === 'ghost',
+    }"
     @keydown.esc="closeFromEscape"
   >
     <AppButton
       type="button"
-      variant="secondary"
+      :variant="variant === 'ghost' ? 'ghost' : 'secondary'"
       class="app-select__trigger"
       :data-test="dataTest || undefined"
       :aria-label="effectiveAriaLabel || undefined"
@@ -715,6 +723,8 @@ onUnmounted(() => {
   min-width: 0;
   flex: 1;
   overflow: hidden;
+  padding-block: 1px;
+  line-height: 1.38;
   text-align: left;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1223,5 +1233,58 @@ onUnmounted(() => {
 .app-select__menu.is-compact .app-select__option.is-rich {
   min-height: 52px;
   padding: 7px 9px;
+}
+
+.app-select.is-pill,
+.app-select.is-ghost {
+  min-width: 0;
+}
+
+.app-select.is-pill .app-select__trigger {
+  min-height: 28px;
+  height: 28px;
+  gap: 5px;
+  padding: 0 9px 0 11px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--app-border-strong) 72%, var(--app-border));
+  background: color-mix(in srgb, var(--app-surface-muted) 78%, var(--app-surface));
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+  font-weight: 520;
+  box-shadow: none;
+}
+
+.app-select.is-pill .app-select__trigger:hover:not(:disabled) {
+  color: var(--app-text);
+  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border-strong));
+  background: color-mix(in srgb, var(--app-accent-soft) 36%, var(--app-surface-hover));
+}
+
+.app-select.is-pill.is-open .app-select__trigger {
+  color: var(--app-text);
+  border-color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent-soft) 45%, var(--app-surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 14%, transparent);
+}
+
+.app-select.is-ghost .app-select__trigger {
+  min-height: 28px;
+  height: 28px;
+  gap: 4px;
+  padding: 0 8px;
+  border: 0 !important;
+  border-radius: 8px;
+  background: transparent !important;
+  color: color-mix(in srgb, var(--app-text) 62%, var(--app-surface));
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: none !important;
+}
+
+.app-select.is-ghost .app-select__trigger:hover:not(:disabled),
+.app-select.is-ghost.is-open .app-select__trigger {
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-text) 7%, transparent) !important;
+  box-shadow: none !important;
 }
 </style>

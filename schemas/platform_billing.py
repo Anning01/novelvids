@@ -22,6 +22,7 @@ class PlatformReceiptOut(BaseModel):
     usage: dict | None
     settlement: PlatformSettlement
     pricing: dict
+    error: dict | str | None = None
 
 
 class PlatformAccountOut(BaseModel):

@@ -82,13 +82,15 @@ def _skill_entry_path(task: str, entry: dict) -> str:
     if entry.get('builtin'):
         if task == 'storyboard' and entry.get('id') == -1:
             return '/skills/novelvids-storyboard-v15/SKILL.md'
+        if task == 'video' and entry.get('id', 0) < 0:
+            return f"/skills/video-preset-{abs(int(entry['id']))}/SKILL.md"
         return f'/skills/novelvids-{task}/SKILL.md'
-    return f"/user_skills/skill-{entry['id']}/SKILL.md"
+    return f"/skills/user-skill-{entry['id']}/SKILL.md"
 
 
 async def list_available_skills(
     ctx: RunContext,
-    task: Literal['storyboard', 'screenplay', 'assets', 'story'] | None = None,
+    task: Literal['storyboard', 'screenplay', 'assets', 'story', 'image', 'video'] | None = None,
     skill_id: int | None = None,
 ) -> dict:
     from config import settings
@@ -149,7 +151,7 @@ async def list_available_skills(
             'current_video_model': current_video_model,
         }
 
-    tasks = (task,) if task else ('storyboard', 'screenplay', 'assets', 'story')
+    tasks = (task,) if task else ('storyboard', 'screenplay', 'assets', 'story', 'image', 'video')
     summaries = {}
     for item_task in tasks:
         listing = await user_skills.list_skills(user_id, item_task)
@@ -226,7 +228,7 @@ async def business_tools(deps, model, before_request):
         'read_creation_objects', 'read_creation_history', 'list_available_skills',
         'apply_creation_changes', 'patch_creation_prompts',
         'create_creation_setting', 'undo_creation_change', 'link_scene_references', 'read_episode_script', 'revise_episode_script',
-        'read_storyboard_sheet', 'edit_storyboard_sheet', 'read_story_memory',
+        'read_storyboard_sheet', 'edit_storyboard_sheet', 'modify_creation_image', 'read_story_memory',
         'revise_creation_object', 'get_production_context', 'submit_production', 'remember_creation_constraints',
     ) if deps.changes else ('get_creation_context', 'read_story_memory', 'list_available_skills', 'update_image_prompt', 'update_storyboard_prompt')
     if deps.changes and deps.changes.request.write_scope == 'read_only':

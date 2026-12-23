@@ -119,6 +119,7 @@ class VideoBriefOut(BaseResponse):
     model_type: Optional[VideoModelTypeEnum] =  Field(None, description="视频模型类型")
     url: Optional[str] = Field(None, description="视频URL")
     status: Optional[TaskStatusEnum] = Field(None, description="状态")
+    progress: Optional[int] = Field(None, description="进度百分比")
     metadata: Optional[Any] = Field(None, description="元数据")
 
     @model_validator(mode="after")
@@ -138,6 +139,7 @@ class VideoOut(BaseResponse):
     external_task_id: Optional[str] = Field(None, description="外部任务ID")
     url: Optional[str] = Field(None, description="视频URL")
     status: Optional[TaskStatusEnum] = Field(None, description="状态")
+    progress: Optional[int] = Field(None, description="进度百分比")
     metadata: Optional[Any] = Field(None, description="元数据")
 
     @model_validator(mode="after")
@@ -149,6 +151,8 @@ class VideoOut(BaseResponse):
 
 class VideoQueryOut(BaseModel):
     """查询视频生成状态的结果"""
+    model_config = ConfigDict(from_attributes=True)
+
     id: int = Field(..., description="视频ID")
     scene_id: int = Field(..., description="所属分镜ID")
     status: TaskStatusEnum = Field(..., description="状态")

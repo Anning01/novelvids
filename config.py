@@ -180,7 +180,7 @@ class Settings:
     SESSION_TTL_HOURS: int = int(os.getenv("SESSION_TTL_HOURS", "168"))
 
     # ---- 对象存储（默认 local：本地磁盘，行为不变） ----
-    OSS_PROVIDER: str = os.getenv("OSS_PROVIDER", "local")  # local | aliyun
+    OSS_PROVIDER: str = os.getenv("OSS_PROVIDER", "local")  # local | aliyun | s3 | r2
     OSS_BUCKET: str = os.getenv("OSS_BUCKET", "")
     # 公网 endpoint（前端直传与公网访问域名拼接），如 oss-cn-beijing.aliyuncs.com
     OSS_ENDPOINT: str = os.getenv("OSS_ENDPOINT", "")
@@ -190,6 +190,15 @@ class Settings:
     OSS_PUBLIC_BASE: str = os.getenv("OSS_PUBLIC_BASE", "")
     OSS_ACCESS_KEY_ID: str = os.getenv("OSS_ACCESS_KEY_ID", "")
     OSS_ACCESS_KEY_SECRET: str = os.getenv("OSS_ACCESS_KEY_SECRET", "")
+
+    # S3 兼容存储 / Cloudflare R2（也可直接在管理后台「系统设置 -> 存储配置」动态配置）
+    S3_ENDPOINT: str = os.getenv("S3_ENDPOINT", "")
+    S3_REGION: str = os.getenv("S3_REGION", "auto")
+    S3_BUCKET: str = os.getenv("S3_BUCKET", "")
+    S3_ACCESS_KEY_ID: str = os.getenv("S3_ACCESS_KEY_ID", "")
+    S3_SECRET_ACCESS_KEY: str = os.getenv("S3_SECRET_ACCESS_KEY", "")
+    S3_PUBLIC_BASE: str = os.getenv("S3_PUBLIC_BASE", "")
+    S3_FORCE_PATH_STYLE: bool = os.getenv("S3_FORCE_PATH_STYLE", "").strip().lower() in ("1", "true", "yes")
 
     # Private temporary-object bucket on the platform; the local studio needs only its scoped API key.
     STUDIO_TEMP_BUCKET = os.getenv("STUDIO_TEMP_BUCKET", "")

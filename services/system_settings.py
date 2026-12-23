@@ -380,24 +380,32 @@ def default_system_settings() -> dict[str, Any]:
         "alipay_return_url": "",
 
         # 6. 对象存储配置 (本地 / 阿里云 OSS / S3 & Cloudflare R2 / 混合存储)
-        "storage_driver": "aliyun_oss" if (getattr(settings, "OSS_PROVIDER", "") == "aliyun" and getattr(settings, "OSS_BUCKET", "")) else "local",
+        "storage_driver": (
+            "aliyun_oss"
+            if (getattr(settings, "OSS_PROVIDER", "").strip().lower() == "aliyun" and getattr(settings, "OSS_BUCKET", ""))
+            else (
+                "s3"
+                if (getattr(settings, "OSS_PROVIDER", "").strip().lower() in ("s3", "r2") and getattr(settings, "S3_BUCKET", "") and getattr(settings, "S3_ENDPOINT", ""))
+                else "local"
+            )
+        ),
         "oss_endpoint": getattr(settings, "OSS_ENDPOINT", "") or "https://oss-cn-guangzhou.aliyuncs.com",
         "oss_bucket": getattr(settings, "OSS_BUCKET", "") or "",
         "oss_region": "cn-guangzhou",
         "oss_access_key_id": getattr(settings, "OSS_ACCESS_KEY_ID", "") or "",
         "oss_access_key_secret": getattr(settings, "OSS_ACCESS_KEY_SECRET", "") or "",
-        "oss_public_base_url": getattr(settings, "OSS_PUBLIC_BASE_URL", "") or getattr(settings, "OSS_DOMAIN", "") or "",
+        "oss_public_base_url": getattr(settings, "OSS_PUBLIC_BASE_URL", "") or getattr(settings, "OSS_PUBLIC_BASE", "") or getattr(settings, "OSS_DOMAIN", "") or "",
         "oss_prefix": "media/",
         "oss_temp_expire_days": 2,
 
-        "s3_endpoint": "",
-        "s3_region": "auto",
-        "s3_bucket": "",
-        "s3_access_key_id": "",
-        "s3_secret_access_key": "",
-        "s3_public_base_url": "",
+        "s3_endpoint": getattr(settings, "S3_ENDPOINT", "") or "",
+        "s3_region": getattr(settings, "S3_REGION", "auto") or "auto",
+        "s3_bucket": getattr(settings, "S3_BUCKET", "") or "",
+        "s3_access_key_id": getattr(settings, "S3_ACCESS_KEY_ID", "") or "",
+        "s3_secret_access_key": getattr(settings, "S3_SECRET_ACCESS_KEY", "") or "",
+        "s3_public_base_url": getattr(settings, "S3_PUBLIC_BASE", "") or "",
         "s3_prefix": "outputs/",
-        "s3_force_path_style": False,
+        "s3_force_path_style": bool(getattr(settings, "S3_FORCE_PATH_STYLE", False)),
         "hybrid_large_threshold_mb": 10,
 
         # 7. 版本与更新配置

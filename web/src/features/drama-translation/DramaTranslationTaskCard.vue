@@ -814,8 +814,9 @@ async function removeTask() {
 
 .dubbing-card__footer-left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
   min-width: 0;
 }
 
@@ -823,6 +824,7 @@ async function removeTask() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
   color: var(--app-accent);
   font-size: 12px;
   font-weight: 680;
@@ -830,6 +832,7 @@ async function removeTask() {
 }
 
 .dubbing-card__time {
+  white-space: nowrap;
   color: var(--app-text-muted);
   font-size: 11.5px;
 }

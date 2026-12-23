@@ -6,6 +6,8 @@ import {
   syncStoryboardSegmentTimeRanges,
 } from '@/shared/directorPromptTokens'
 import { tr } from '@/i18n'
+import { referenceAudioUsage } from '@/shared/referenceAudioUsage'
+import { extractVideoErrorText } from '@/shared/videoGenerationError'
 import { videoRecoveryLabel } from '@/shared/videoRecovery'
 
 import type { NodeProps } from '@vue-flow/core'
@@ -121,6 +123,7 @@ const blockingMap = useSceneBlockingMap(() => promptEditorOpen.value ? scene.val
 const backendCanGenerate = computed(() => props.data.generate_capability === true)
 const keyframesReady = computed(() => !config.value.useLastFrame || Boolean(config.value.firstFrameUrl && config.value.lastFrameUrl))
 const generationMode = computed(() => config.value.useLastFrame ? 'keyframes' : 'reference')
+const shotSubmitError = ref('')
 const canGenerate = computed(() => Boolean(backendCanGenerate.value
   && selectedModel.value?.capabilities.generation_modes.includes(generationMode.value)
   && keyframesReady.value
@@ -134,8 +137,19 @@ const activeVideoId = computed(() => {
 const activeVideo = computed(() => videos.value.find(video => video.id === activeVideoId.value) || videos.value[0] || null)
 const activeVideoRunning = computed(() => Boolean(activeVideo.value
   && ![TaskStatusEnum.COMPLETED, TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED].includes(activeVideo.value.status)))
+const activeVideoProgress = computed(() => {
+  const current = activeVideo.value
+  if (!current) return 0
+  if (current.metadata?.cloud_generation_status === 'completed') return 100
+  const raw = typeof current.progress === 'number' && Number.isFinite(current.progress)
+    ? current.progress
+    : (typeof current.metadata?.progress === 'number' && Number.isFinite(current.metadata.progress) ? current.metadata.progress : 0)
+  return Math.max(0, Math.min(100, Math.round(raw)))
+})
 const activeVideoFailed = computed(() => Boolean(activeVideo.value
   && [TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED].includes(activeVideo.value.status)))
+watch([activeVideoId, prompt, () => config.value.modelType], () => { shotSubmitError.value = '' })
+watch(activeVideoRunning, (running) => { if (running) shotSubmitError.value = '' })
 watch(activeVideoId, () => { measuredVideoSize.value = null })
 
 const displayedVideoRatio = computed(() => {
@@ -294,10 +308,64 @@ const promptInjectionCount = computed(() => materialMentions.value.filter(item =
 const assetInputSummary = computed(() => {
   const limits = referenceLimits.value
   return tr('图片 {p0}/{p1} · 视频 {p2}/{p3} · 音频 {p4}/{p5} · 提示词 {p6}', {
-    p0: referenceImageCount.value, p1: limits?.image ?? '–',
-    p2: referenceVideoCount.value, p3: limits?.video ?? '–',
-    p4: referenceAudioCount.value, p5: limits?.audio ?? '–', p6: promptInjectionCount.value,
+    p0: referenceImageCount.value, p1: !limits ? '–' : (limits.image ?? '∞'),
+    p2: referenceVideoCount.value, p3: !limits ? '–' : (limits.video ?? '∞'),
+    p4: referenceAudioCount.value, p5: !limits ? '–' : (limits.audio ?? '∞'), p6: promptInjectionCount.value,
   })
+})
+
+const shotReferenceLimitError = computed(() => {
+  const caps = selectedModel.value?.capabilities
+  if (!caps || generationMode.value !== 'reference') return ''
+  if (caps.max_reference_images != null && referenceImageCount.value > caps.max_reference_images) {
+    return tr('参考图片超过 {p0} 张（包含资产图）', { p0: caps.max_reference_images })
+  }
+  if (caps.max_reference_videos != null && referenceVideoCount.value > caps.max_reference_videos) {
+    return tr('参考视频超过 {p0} 个', { p0: caps.max_reference_videos })
+  }
+  const connectedRefs = referenceEdges.value.flatMap((edge) => {
+    const source = store.nodeByKey(edge.source)
+    const reference = source ? sceneReferenceFromNode(source, store.videos) : null
+    return reference ? [reference] : []
+  })
+  const text = activePromptModel.value ? genericPrompt(scene.value) + '\n' + prompt.value : prompt.value
+  const savedRefs = referencedVideoMedia(
+    text,
+    normalizeSequentialReferenceMedia(
+      withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value))
+        .filter(reference => !connectedRefs.some(item => referencesMatch(item, reference))),
+    ),
+  )
+  const allMedia = [...connectedRefs, ...savedRefs]
+  const videoDuration = allMedia
+    .filter(item => item.type === 'video')
+    .reduce((total, item) => total + (item.duration || 0), 0)
+  if (videoDuration > caps.reference_video_total_duration_max + 0.001) {
+    return tr('参考视频总时长超过 {p0} 秒', { p0: caps.reference_video_total_duration_max })
+  }
+  for (const item of allMedia) {
+    if (!item.size_bytes) continue
+    if (item.type === 'image' && caps.reference_image_max_size_mb != null && item.size_bytes > caps.reference_image_max_size_mb * 1024 * 1024) {
+      return tr('单张参考图片不能超过 {p0}MB', { p0: caps.reference_image_max_size_mb })
+    }
+    if (item.type === 'video' && caps.reference_video_max_size_mb != null && item.size_bytes > caps.reference_video_max_size_mb * 1024 * 1024) {
+      return tr('单个参考视频不能超过 {p0}MB', { p0: caps.reference_video_max_size_mb })
+    }
+    if (item.type === 'audio' && caps.reference_audio_max_size_mb != null && item.size_bytes > caps.reference_audio_max_size_mb * 1024 * 1024) {
+      return tr('单段参考音频不能超过 {p0}MB', { p0: caps.reference_audio_max_size_mb })
+    }
+  }
+  const audioDurations = allMedia
+    .filter(item => item.type === 'audio')
+    .map(item => item.duration ?? null)
+  while (audioDurations.length < referenceAudioCount.value) audioDurations.push(null)
+  const audioCheck = referenceAudioUsage(audioDurations, caps)
+  if (audioCheck.error) return audioCheck.error
+  const totalRefs = referenceImageCount.value + referenceVideoCount.value + Math.max(referenceAudioCount.value, audioCheck.count)
+  if (caps.max_total_references != null && totalRefs > caps.max_total_references) {
+    return tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: caps.max_total_references, p1: totalRefs })
+  }
+  return ''
 })
 function normalizedDraftConfig(): ShotWorkbenchConfig {
   const duration = normalizeShotDuration(config.value.duration, selectedModel.value?.capabilities)
@@ -349,7 +417,8 @@ function optimizationFacts(): OptimizationFacts {
       ...withBlockingReference(scene.value, sceneMedia(scene.value, sheetExcluded.value)),
       ...store.connectedShotReferenceMedia(scene.value.id),
     ])
-    for (const image of buildVideoInputImageReferences(prompt.value, imageSources, references, selectedModel.value?.capabilities.max_reference_images)) {
+    const maxImages = selectedModel.value?.capabilities.max_reference_images
+    for (const image of buildVideoInputImageReferences(prompt.value, imageSources, references, maxImages == null ? Infinity : maxImages)) {
       submitted.push({type: 'image', label: image.label})
     }
     for (const ref of materialMentions.value) {
@@ -433,7 +502,7 @@ async function addLibraryReferences(items: VideoResource[]) {
   const existing = store.libraryVideoReferences(scene.value.id)
   const additions = items.filter(item => !existing.some(current => current.library_resource_id === item.id))
   const caps = selectedModel.value?.capabilities
-  if (!caps || existing.length + additions.length > caps.max_reference_videos || existing.reduce((total, item) => total + (item.duration || 0), 0) + additions.reduce((total, item) => total + item.duration, 0) > caps.reference_video_total_duration_max + 0.001) {
+  if (!caps || (caps.max_reference_videos != null && existing.length + additions.length > caps.max_reference_videos) || existing.reduce((total, item) => total + (item.duration || 0), 0) + additions.reduce((total, item) => total + item.duration, 0) > caps.reference_video_total_duration_max + 0.001) {
     notice.error(tr('参考视频数量或总时长超过当前模型限制'))
     return
   }
@@ -448,13 +517,25 @@ async function addLibraryReferences(items: VideoResource[]) {
 
 async function generate() {
   if (!canGenerate.value || config.value.modelType === null) return
+  if (shotReferenceLimitError.value) {
+    shotSubmitError.value = shotReferenceLimitError.value
+    notice.error(shotReferenceLimitError.value)
+    return
+  }
+  shotSubmitError.value = ''
   rememberVideoSettings(config.value, selectedModel.value?.capabilities)
-  await save()
-  await store.generateVideo(
-    scene.value.id,
-    config.value.modelType,
-    shotGenerationOptions(config.value, selectedModel.value?.capabilities),
-  )
+  try {
+    await save()
+    await store.generateVideo(
+      scene.value.id,
+      config.value.modelType,
+      shotGenerationOptions(config.value, selectedModel.value?.capabilities),
+    )
+  } catch (error) {
+    const message = error instanceof Error && error.message.trim() ? error.message.trim() : tr('视频生成失败')
+    shotSubmitError.value = message
+    notice.error(message)
+  }
 }
 
 registerWorkbenchPromptAction(props.id, {
@@ -463,6 +544,7 @@ registerWorkbenchPromptAction(props.id, {
   get busyLabel() { return tr('提交生成中') },
   enabled: canGenerate,
   busy,
+  progress: computed(() => activeVideoRunning.value ? activeVideoProgress.value : null),
   cost: computed(() => estimateVideoCost(
     selectedModel.value?.pricing,
     config.value.resolution,
@@ -591,14 +673,14 @@ watch([selectedModel, generationMode], ([model]) => {
 
 <template>
   <div class="workbench-node-component">
-    <ResourceLibraryPicker v-if="libraryOpen" :open="libraryOpen" :model-config-id="selectedModel?.config_id" :max-selection="selectedModel?.capabilities.max_reference_videos || 0" @close="libraryOpen = false" @choose="addLibraryReferences" />
+    <ResourceLibraryPicker v-if="libraryOpen" :open="libraryOpen" :model-config-id="selectedModel?.config_id" :max-selection="selectedModel?.capabilities.max_reference_videos == null ? 99 : selectedModel.capabilities.max_reference_videos" @close="libraryOpen = false" @choose="addLibraryReferences" />
     <WorkbenchNodeFrame
       v-bind="props"
       :data="{
         ...data,
         kind: 'shot',
         title: tr('视频 {p0}', { p0: String(scene.sequence).padStart(2, '0') }),
-        status: busy ? 'running' : 'ready',
+        status: busy ? 'running' : ((activeVideoFailed || Boolean(shotSubmitError)) ? 'failed' : 'ready'),
         body_flush: true,
         body_draggable: true,
         floating_header: true,
@@ -608,7 +690,7 @@ watch([selectedModel, generationMode], ([model]) => {
       <template #toolbar-actions>
         <button
           type="button"
-          :disabled="busy || config.useLastFrame || !selectedModel?.capabilities.max_reference_videos"
+          :disabled="busy || config.useLastFrame || (selectedModel?.capabilities.max_reference_videos != null && selectedModel.capabilities.max_reference_videos <= 0)"
           :aria-label="tr('从资源库选择视频')"
           :title="tr('从资源库选择视频')"
           @click.stop="libraryOpen = true"
@@ -633,8 +715,9 @@ watch([selectedModel, generationMode], ([model]) => {
           :running="activeVideoRunning"
           :running-label="videoRecoveryLabel(activeVideo)"
           :failure-label="videoRecoveryLabel(activeVideo)"
-          :failed="activeVideoFailed"
-          :error="activeVideoFailed ? String(activeVideo?.metadata?.error || tr('视频生成失败')) : ''"
+          :failed="activeVideoFailed || Boolean(shotSubmitError)"
+          :error="shotSubmitError || (activeVideoFailed ? extractVideoErrorText(activeVideo?.metadata, tr('视频生成失败')) : '')"
+          :progress="activeVideoProgress"
           :empty-label="tr('视频尚未生成')"
           @metadata="measuredVideoSize = $event"
         />

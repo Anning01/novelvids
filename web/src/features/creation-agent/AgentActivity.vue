@@ -11,11 +11,68 @@ defineProps<{ text: string; active: boolean }>()
 </template>
 
 <style scoped>
-/* Keep the status readable in both themes; animate only the activity icon. */
-.agent-activity { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--app-text-secondary); font-size: 11px; }
-.agent-activity__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.is-active { color: var(--app-text); }
-.is-active svg { animation: agent-pulse 1.4s ease-in-out infinite; }
-@keyframes agent-pulse { 50% { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .is-active svg { animation: none; } }
+/* Beautiful UI ThinkingState shimmer adapted for light & dark themes. */
+.agent-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--app-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.agent-activity__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-active {
+  color: var(--app-text);
+}
+
+.is-active svg {
+  color: var(--app-accent);
+  animation: agent-pulse 1.5s ease-in-out infinite;
+}
+
+.is-active .agent-activity__text {
+  background-image: linear-gradient(
+    110deg,
+    var(--app-text) 32%,
+    var(--app-accent) 50%,
+    var(--app-text) 68%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: agent-text-shimmer 2.2s linear infinite;
+}
+
+@keyframes agent-pulse {
+  50% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+}
+
+@keyframes agent-text-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-active svg,
+  .is-active .agent-activity__text {
+    animation: none;
+    background-image: none;
+    -webkit-text-fill-color: currentColor;
+  }
+}
 </style>

@@ -7,6 +7,7 @@ export interface AgentTargetOption {
   target: AgentTarget
   label: string
   assetType?: number
+  imageUrl?: string | null
 }
 
 export const targetKey = (target: AgentTarget) => `${target.kind}:${target.id}`

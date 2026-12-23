@@ -31,6 +31,16 @@ const elapsed = computed(() => {
 const queued = computed(() => props.video && [TaskStatusEnum.PENDING, TaskStatusEnum.QUEUED].includes(props.video.status))
 const syncing = computed(() => props.video?.metadata?.cloud_generation_status === 'completed')
 const checking = computed(() => props.video?.metadata?.sync_state === 'checking')
+const progressPercent = computed<number | null>(() => {
+  if (syncing.value) return 100
+  const direct = props.video?.progress
+  const fromMeta = props.video?.metadata?.progress
+  const raw = typeof direct === 'number' && Number.isFinite(direct)
+    ? direct
+    : (typeof fromMeta === 'number' && Number.isFinite(fromMeta) ? fromMeta : null)
+  if (raw === null) return null
+  return Math.max(0, Math.min(100, Math.round(raw)))
+})
 const title = computed(() => syncing.value ? tr('云端已生成，正在同步')
   : checking.value ? tr('正在核对原任务') : props.syncDelayed ? tr('视频状态暂未同步')
   : !props.video ? tr('正在提交生成请求') : queued.value ? tr('排队等待生成') : tr('视频生成中'))
@@ -40,6 +50,22 @@ const title = computed(() => syncing.value ? tr('云端已生成，正在同步'
   <div class="video-generation-progress">
     <div class="video-generation-progress__icon" aria-hidden="true"><RefreshCw v-if="syncDelayed" :size="26" /><LoaderCircle v-else :size="28" /></div>
     <strong class="video-generation-progress__title" role="status">{{ title }}</strong>
+    <div v-if="progressPercent !== null" class="video-generation-progress__meter">
+      <div class="video-generation-progress__meter-head">
+        <span>{{ tr('生成进度') }}</span>
+        <b>{{ progressPercent }}%</b>
+      </div>
+      <div
+        class="video-generation-progress__bar"
+        role="progressbar"
+        :aria-label="tr('生成进度')"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="progressPercent"
+      >
+        <i :style="{ width: `${progressPercent}%` }" />
+      </div>
+    </div>
     <div class="video-generation-progress__timer">
       <span><Clock3 :size="14" aria-hidden="true" />{{ tr('已用时') }}</span>
       <time v-if="elapsedSeconds !== null" :datetime="`PT${elapsedSeconds}S`">{{ elapsed }}</time>
@@ -57,6 +83,11 @@ const title = computed(() => syncing.value ? tr('云端已生成，正在同步'
 .video-generation-progress__icon { display: grid; place-items: center; width: 58px; height: 58px; border-radius: 18px; color: var(--app-accent); background: var(--app-accent-soft); }
 .video-generation-progress__icon .lucide-loader-circle { animation: progress-spin 1.2s linear infinite; }
 .video-generation-progress__title { font-size: 16px; font-weight: 600; line-height: 1.5; }
+.video-generation-progress__meter { display: grid; gap: 7px; width: min(230px, 100%); }
+.video-generation-progress__meter-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--app-text-secondary); font-variant-numeric: tabular-nums; }
+.video-generation-progress__meter-head b { color: var(--app-accent); font-size: 13px; font-weight: 650; }
+.video-generation-progress__bar { width: 100%; height: 7px; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--app-border-strong) 55%, var(--app-surface)); }
+.video-generation-progress__bar > i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #8b5cf6, #6366f1); transition: width 0.42s cubic-bezier(0.22, 1, 0.36, 1); }
 .video-generation-progress__timer { display: grid; justify-items: center; gap: 8px; padding: 18px 28px; min-width: 190px; border: 1px solid var(--app-border); border-radius: 14px; background: var(--app-surface); }
 .video-generation-progress__timer > span:first-child { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--app-text-secondary); }
 .video-generation-progress__timer time { font-size: clamp(22px, 2.5vw, 30px); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.4; }

@@ -51,7 +51,11 @@ onBeforeUnmount(() => { epoch += 1 })
       <table><thead><tr><th>{{ tr('时间') }}</th><th>{{ tr('模型 / 用量') }}</th><th>{{ tr('状态') }}</th><th v-if="showSource">{{ tr('来源') }}</th><th class="is-num">{{ tr('成本') }}</th></tr></thead>
         <tbody><tr v-for="record in records" :key="record.id">
           <td>{{ record.created_at }}</td><td>{{ record.model_name || record.model }}<small>{{ usageLabel(record) }}</small></td>
-          <td :title="recordStatusHint(record)">{{ recordStatus(record) }}</td><td v-if="showSource">{{ costSourceLabel(record.cost_source) }}</td>
+          <td :title="recordStatusHint(record)" class="detail-status-cell">
+            <span>{{ recordStatus(record) }}</span>
+            <small v-if="record.error_message" class="detail-sub-error" :title="record.error_message">{{ record.error_message }}</small>
+          </td>
+          <td v-if="showSource">{{ costSourceLabel(record.cost_source) }}</td>
           <td class="is-num">{{ recordCost(record) }}<small v-if="record.balance_after != null">{{ tr('扣后余额') }} {{ money(Number(record.balance_after), record.currency) }}</small></td>
         </tr></tbody>
       </table>
@@ -69,6 +73,9 @@ p { margin: 0 0 10px; font-size: 11px; }
 table { width: 100%; border-collapse: collapse; font-size: 11px; }
 th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--app-border); white-space: nowrap; }
 th { color: var(--app-text-muted); font-weight: 500; }small { display: block; margin-top: 3px; color: var(--app-text-muted); }
+.detail-status-cell { max-width: 280px; white-space: normal; }
+.detail-sub-error { color: var(--app-danger, #dc2626); overflow-wrap: anywhere; line-height: 1.4; }
+:root[data-app-theme='dark'] .detail-sub-error { color: #fca5a5; }
 .is-num { text-align: right; font-variant-numeric: tabular-nums; } footer, footer > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 footer { margin-top: 8px; font-size: 11px; }
 </style>

@@ -34,7 +34,8 @@ const scopeName = (scope: { kind?: string }) => ({ get project() { return tr('é¡
 </template>
 
 <style scoped>
-.agent-usage { margin: 2px 0 0; color: var(--app-text-secondary); font-size: 11px; line-height: 1.6; }
+.agent-usage { margin: 3px 0 0; color: var(--app-text-muted); font-size: 11px; line-height: 1.5; opacity: .82; }
+.agent-usage :deep(.agent-disclosure__toggle) { width: fit-content; flex: none; min-height: 22px; padding: 1px 6px; border-radius: 999px; color: var(--app-text-muted); font-size: 10.5px; }
 summary { cursor: pointer; width: fit-content; }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 8px 0; }
 dd { margin: 0; text-align: right; overflow-wrap: anywhere; }

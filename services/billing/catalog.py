@@ -89,6 +89,14 @@ VIDEO_PRICING: dict[str, dict] = {
         "prices": {"480P": 0.0, "720P": 0.0, "1080P": 0.0},
         "video_reference_prices": {"480P": 0.0, "720P": 0.0, "1080P": 0.0},
     },
+    "happywan": {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "reference_video_rounding": "nearest_second",
+        "prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
+        "video_reference_prices": {"480p": 0.0, "720p": 0.0, "1080p": 0.0},
+    },
 }
 
 # 语音识别模型：按分钟计费（元 / 分钟）

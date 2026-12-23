@@ -148,7 +148,24 @@ def public_provider_error(
         code = original_code[0] if original_code else "ResourceDownloadFailed"
         message = "resource download failed: " + " ".join(params)
     else:
-        trusted = structured_video_error(payload, secrets=secrets) if trusted_details else {}
+        if trusted_details:
+            trusted = structured_video_error(payload, secrets=secrets)
+        else:
+            candidate = structured_video_error(payload, secrets=secrets)
+            cand_code = (candidate.get("code") or "").casefold()
+            cand_msg = candidate.get("message") or ""
+            is_internal = cand_code in {"internal", "internal_error", "server_error", "system_error"}
+            has_diagnostic = bool(
+                re.search(
+                    r"[\u4e00-\u9fff]|duration|audio|video|image|resolution|ratio|size|format|frame|codec|fps|limit|exceed|invalid|unsupported|param|sensitive|moderation|policy|quota|rate",
+                    cand_msg,
+                    re.I,
+                )
+            )
+            trusted = {
+                **({"code": candidate["code"]} if candidate.get("code") and not is_internal else {}),
+                **({"message": cand_msg} if cand_msg and not is_internal and has_diagnostic else {}),
+            }
         code = trusted.get("code")
         message = trusted.get("message") or localized_message('视频生成失败，请检查生成内容或联系管理员')
 

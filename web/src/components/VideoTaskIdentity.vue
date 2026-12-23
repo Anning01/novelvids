@@ -51,8 +51,38 @@ const modelIdLabel = computed(() => {
 </template>
 
 <style scoped>
-.video-task-identity { display: grid; width: min(360px, 100%); gap: 4px; margin: 0; padding: 9px 11px; border: 1px solid var(--app-border); border-radius: 8px; background: var(--app-surface); color: var(--app-text-secondary); font-size: 10px; line-height: 1.5; text-align: left; }
-.video-task-identity > div { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; }
-.video-task-identity dt { color: var(--app-text-muted); }
-.video-task-identity dd { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--app-text); font-variant-numeric: tabular-nums; user-select: text; }
+.video-task-identity {
+  display: grid;
+  box-sizing: border-box;
+  width: 100%;
+  gap: 6px;
+  margin: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--app-border, #e4e7ef);
+  border-radius: 10px;
+  background: var(--app-fill-subtle, var(--app-surface-muted, #f6f7fa));
+  color: var(--app-text-secondary, #5f6574);
+  font-size: 11.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+.video-task-identity > div {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: baseline;
+  gap: 10px;
+}
+.video-task-identity dt {
+  color: var(--app-text-muted, #868d9d);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.video-task-identity dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--app-text, #262a36);
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+}
 </style>

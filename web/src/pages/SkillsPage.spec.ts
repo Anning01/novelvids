@@ -12,6 +12,7 @@ vi.mock('@/features/creation-agent/skillsApi', () => ({
     remove: vi.fn(),
     setActive: vi.fn(),
     importArchive: vi.fn(),
+    importGithub: vi.fn(),
     setDefault: vi.fn(),
   },
 }))
@@ -70,4 +71,52 @@ it('renders Skill 管理 header and deletes a custom skill via confirmation dial
   expect(skillsApi.remove).toHaveBeenCalledWith(3)
   expect(wrapper.findAll('tbody tr')).toHaveLength(1)
   expect(wrapper.get('tbody tr:first-child .default-tag').text()).toBe('默认')
+})
+
+it('shows all 6 creation stage tabs and installs a GitHub skill directly as default', async () => {
+  const githubInstalled: CreativeSkill = {
+    id: 19,
+    task: 'story',
+    name: 'GitHub 黑色电影分镜',
+    description: '从 GitHub 导入的中文技能',
+    instructions: '# 规则',
+    references: [],
+    builtin: false,
+    is_active: true,
+    version: 1,
+    version_label: 'v1',
+  }
+  vi.mocked(skillsApi.importGithub).mockResolvedValue({
+    code: 0,
+    message: '',
+    data: { ...githubInstalled, set_as_default: true },
+  })
+  wrapper = mount(SkillsPage)
+  await flushPromises()
+  const tabLabels = wrapper.findAll('.task-tabs button').map(btn => btn.text())
+  expect(tabLabels).toEqual(['故事分析', '剧本改编', '资产提取', '分镜生成', '图像生成', '视频生成'])
+
+  const ghBtn = wrapper.findAll('button').find(btn => btn.text().includes('从 GitHub 导入'))
+  expect(ghBtn).toBeDefined()
+  await ghBtn!.trigger('click')
+  await flushPromises()
+
+  const dialog = document.body.querySelector('dialog.github-skill-dialog')!
+  expect(dialog).not.toBeNull()
+  const urlInput = dialog.querySelector<HTMLInputElement>('input[name="github-skill-url"]')!
+  urlInput.value = 'https://github.com/demo/skills/tree/main/noir-skill'
+  urlInput.dispatchEvent(new Event('input', { bubbles: true }))
+  await flushPromises()
+
+  dialog.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  await flushPromises()
+
+  expect(skillsApi.importGithub).toHaveBeenCalledWith({
+    task: 'story',
+    url: 'https://github.com/demo/skills/tree/main/noir-skill',
+    save: true,
+    set_as_default: true,
+  })
+  expect(wrapper.text()).toContain('GitHub 黑色电影分镜')
+  expect(wrapper.get('[role="status"]').text()).toContain('已从 GitHub 安装')
 })

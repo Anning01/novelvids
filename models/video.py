@@ -22,6 +22,18 @@ class Video(AbstractBaseModel):
     metadata = fields.JSONField(default=dict, description="元数据")
     status = fields.IntField(default=TaskStatusEnum.pending.value, db_index=True)
 
+    @property
+    def progress(self) -> int | None:
+        if self.status == TaskStatusEnum.completed.value:
+            return 100
+        meta = self.metadata if isinstance(self.metadata, dict) else {}
+        raw = meta.get("progress")
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return max(0, min(100, int(round(raw))))
+        if meta.get("cloud_generation_status") == "completed":
+            return 100
+        return None
+
     class Meta:
         table = "videos"
         table_description = "视频表"

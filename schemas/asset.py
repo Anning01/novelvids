@@ -122,7 +122,7 @@ class AssetReferenceCreate(BaseModel):
     """Submit an asset image-generation run with optional image references."""
 
     variant_id: Optional[int] = Field(default=None, ge=1)
-    reference_images: list[str] = Field(default_factory=list, max_length=10)
+    reference_images: list[str] = Field(default_factory=list, max_length=200)
 
     @field_validator("reference_images")
     @classmethod

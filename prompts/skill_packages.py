@@ -8,7 +8,13 @@ import yaml
 from prompts.skill_pack import FILES, ROOT, read_skill
 from utils.skill_package import LINK, SkillPackage, package_file
 
-PACKAGES = {'screenplay': 'novelvids-screenplay', 'assets': 'novelvids-assets', 'storyboard': 'novelvids-storyboard'}
+PACKAGES = {
+    'screenplay': 'novelvids-screenplay',
+    'assets': 'novelvids-assets',
+    'storyboard': 'novelvids-storyboard',
+    'image': 'novelvids-image',
+    'video': 'novelvids-video',
+}
 
 
 def legacy_package(task: str, instructions: str, references: list[dict], description='') -> SkillPackage:

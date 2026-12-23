@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+import re
 from typing import Any
 
 from tortoise.queryset import QuerySet
@@ -85,12 +86,23 @@ def _extract_prompt_preview(billing_type: str, task_type: int, req_params: Any, 
 
 
 def _sanitize_error_text(raw: Any) -> str | None:
+    if isinstance(raw, dict):
+        for key in ('message', 'error_message', 'detail', 'reason', 'error'):
+            candidate = raw.get(key)
+            if isinstance(candidate, (str, dict)):
+                extracted = _sanitize_error_text(candidate)
+                if extracted:
+                    code = raw.get('code') or raw.get('type')
+                    if isinstance(code, str) and code.strip() and code not in extracted:
+                        return f"{extracted}（{code.strip()[:80]}）"[:1000]
+                    return extracted
+        return None
     if not isinstance(raw, str) or not raw.strip():
         return None
     text = raw.strip()
-    if 'http://' in text or 'https://' in text:
-        return '任务执行异常，请重试或检查模型参数配置'
-    return text[:240]
+    text = re.sub(r"(?i)(?:https?://|data:[^\s,]*,)[^\s，。；<>\"')）]+", "[地址已隐去]", text)
+    text = re.sub(r"(?i)\b(?:bearer\s+|(?:(?:sk|ark|secret)[_-]|nv_|cat-(?:key|sk|secret)[_-]))[\w.=/+-]+", "[已隐去]", text)
+    return text.strip()[:1000] or None
 
 
 class BillingRecordView:
@@ -398,10 +410,16 @@ class BillingRecordView:
                 req_params,
                 video.get('metadata') if video else None,
             )
+            v_meta = (video.get('metadata') if video and isinstance(video.get('metadata'), dict) else None) or {}
+            rec_usage = (raw_rec.usage if raw_rec and isinstance(raw_rec.usage, dict) else None) or {}
             err_msg = _sanitize_error_text(
                 (erasure.get('error_message') if erasure else None)
                 or (dubbing.get('error_message') if dubbing else None)
+                or v_meta.get('error_message')
+                or v_meta.get('error')
                 or (task.get('error_message') if task else None)
+                or rec_usage.get('error_message')
+                or rec_usage.get('error')
             )
 
             enriched.append(

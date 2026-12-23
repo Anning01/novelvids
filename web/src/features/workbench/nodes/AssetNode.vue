@@ -360,6 +360,15 @@ async function save() {
 
 async function generate() {
   if (!canGenerate.value) return
+  const maxRefs = selectedImageModel.value?.capabilities.max_reference_images
+  if (maxRefs !== undefined && maxRefs !== null && generationReferenceCount.value > maxRefs) {
+    const errMsg = maxRefs <= 0
+      ? tr('当前生图模型不支持参考图片')
+      : tr('资产设定图最多支持 {p0} 张参考图片', { p0: maxRefs })
+    store.assetGenerationErrors[props.id] = errMsg
+    notice.error(errMsg)
+    return
+  }
   const variantId = selectedVariantId.value
   rememberImageSettings(normalizedDraftConfig())
   await store.generateAsset(asset.value.id, variantId, save)

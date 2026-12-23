@@ -1289,14 +1289,25 @@ function onLibraryScroll(event: Event) {
   if (target.scrollHeight - target.scrollTop - target.clientHeight < 140) void loadMoreLibrary()
 }
 
+function currentMaxReferenceImages(): number | null {
+  const configured = selectedModel.value?.capabilities.max_reference_images
+  return configured === undefined ? 10 : configured
+}
+
+function currentReferenceImageMaxSizeMb(): number | null {
+  const configured = selectedModel.value?.capabilities.reference_image_max_size_mb
+  return configured === undefined ? 30 : configured
+}
+
 function acceptFile(file?: File) {
   if (!file) return
-  if (!['image/jpeg', 'image/png'].includes(file.type)) {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
     notice.info(tr('仅支持 JPG、PNG 格式'))
     return
   }
-  if (file.size > 20 * 1024 * 1024) {
-    notice.info(tr('图片不能超过 20MB'))
+  const maxSizeMb = currentReferenceImageMaxSizeMb()
+  if (maxSizeMb !== null && file.size > maxSizeMb * 1024 * 1024) {
+    notice.info(tr('单张参考图片不能超过 {p0}MB', { p0: maxSizeMb }))
     return
   }
   uploadFile.value = file
@@ -1312,16 +1323,25 @@ function onDrop(event: DragEvent) {
 
 function acceptReferenceFiles(files?: FileList | File[]) {
   if (!files) return
-  const available = Math.max(0, 10 - effectiveReferenceCount.value)
-  const accepted = Array.from(files).slice(0, available)
-  if (Array.from(files).length > available) notice.info(tr('资产设定图最多支持 10 张参考图片'))
+  const maxRefs = currentMaxReferenceImages()
+  if (maxRefs !== null && maxRefs <= 0) {
+    notice.info(tr('当前生图模型不支持参考图片'))
+    return
+  }
+  const incoming = Array.from(files)
+  const available = maxRefs === null ? incoming.length : Math.max(0, maxRefs - effectiveReferenceCount.value)
+  const accepted = incoming.slice(0, available)
+  if (maxRefs !== null && incoming.length > available) {
+    notice.info(tr('资产设定图最多支持 {p0} 张参考图片', { p0: maxRefs }))
+  }
+  const maxSizeMb = currentReferenceImageMaxSizeMb()
   accepted.forEach((file) => {
-    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       notice.info(tr('{p0} 不是 JPG 或 PNG 图片', { p0: file.name }))
       return
     }
-    if (file.size > 15 * 1024 * 1024) {
-      notice.info(tr('{p0} 不能超过 15MB', { p0: file.name }))
+    if (maxSizeMb !== null && file.size > maxSizeMb * 1024 * 1024) {
+      notice.info(tr('单张参考图片不能超过 {p0}MB', { p0: maxSizeMb }))
       return
     }
     pendingReferenceImages.value.push({ file, previewUrl: URL.createObjectURL(file) })
@@ -1349,8 +1369,13 @@ function removeReferenceImage(index: number) {
 function addReferenceImage(url: string) {
   if (!url) return
   if (referenceImages.value.includes(url)) return
-  if (effectiveReferenceCount.value >= 10) {
-    notice.info(tr('资产设定图最多支持 10 张参考图片'))
+  const maxRefs = currentMaxReferenceImages()
+  if (maxRefs !== null && maxRefs <= 0) {
+    notice.info(tr('当前生图模型不支持参考图片'))
+    return
+  }
+  if (maxRefs !== null && effectiveReferenceCount.value >= maxRefs) {
+    notice.info(tr('资产设定图最多支持 {p0} 张参考图片', { p0: maxRefs }))
     return
   }
   // Persisted entries precede pending uploads, so keep existing prompt bindings aligned.

@@ -796,6 +796,8 @@ onBeforeUnmount(() => {
       :show-episode-rail="false"
       :chapters="chapters"
       :active-chapter-id="selectedEpisodeBrief?.id || 0"
+      :assistant-busy="adapting || startingAnalysis || analysisRunning || generatingCover"
+      :assistant-status="adapting ? tr('正在生成剧本…') : (startingAnalysis || analysisRunning) ? tr('正在理解故事') : generatingCover ? tr('正在生成封面…') : ''"
     >
       <template #default="{ reviewTarget }">
       <section class="agent-content">

@@ -9,7 +9,7 @@ import VideoTaskIdentity from '@/components/VideoTaskIdentity.vue'
 import { api } from '@/api'
 import { confirmVideoDeletion } from '@/shared/confirmCreativeDeletion'
 import { notice } from '@/shared/notice'
-import { formatVideoGenerationError } from '@/shared/videoGenerationError'
+import { extractVideoErrorText, formatVideoGenerationError } from '@/shared/videoGenerationError'
 import { videoPosterUrl } from '@/shared/mediaDerivatives'
 import { TaskStatusEnum } from '@/types'
 import type { Video } from '@/types'
@@ -35,12 +35,8 @@ const errorDetails = computed(() => errorRecord.value ? formatVideoGenerationErr
 const sortedRecords = computed(() => [...props.records].sort((left, right) => right.id - left.id))
 
 function errorMessage(record: Video) {
-  const metadata = record.metadata || {}
-  for (const key of ['error_message', 'error', 'message', 'detail']) {
-    const value = metadata[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return record.status === TaskStatusEnum.CANCELLED ? tr('生成任务已取消') : tr('视频生成失败')
+  const defaultMsg = record.status === TaskStatusEnum.CANCELLED ? tr('生成任务已取消') : tr('视频生成失败')
+  return extractVideoErrorText(record.metadata, defaultMsg)
 }
 
 function displayTime(value: string) {
@@ -82,11 +78,22 @@ function enhancementTag(record: Video): string {
   return ''
 }
 
+function recordProgress(record: Video): number | null {
+  const raw = typeof record.progress === 'number' && Number.isFinite(record.progress)
+    ? record.progress
+    : (typeof record.metadata?.progress === 'number' && Number.isFinite(record.metadata.progress) ? record.metadata.progress : null)
+  return raw === null ? null : Math.max(0, Math.min(100, Math.round(raw)))
+}
+
 function versionLabel(record: Video, index: number) {
   if (record.metadata?.recovery_expired) return tr('同步已停止')
   if (record.metadata?.cloud_generation_status === 'completed' && isRunning(record)) return tr('同步中')
   if (record.metadata?.sync_state === 'checking' && isRunning(record)) return tr('核对中')
   if (isFailed(record)) return tr('生成失败')
+  const pct = recordProgress(record)
+  if (isRunning(record) && pct !== null && pct > 0) {
+    return record.id === props.currentId ? tr('当前 {p0}%', { p0: pct }) : tr('生成中 {p0}%', { p0: pct })
+  }
   if (record.id === props.currentId) return tr('当前分镜')
   if (isRunning(record)) return tr('生成中')
   const tag = enhancementTag(record)
@@ -177,14 +184,16 @@ async function remove(record: Video, position: number) {
             </div>
             <button type="button" :aria-label="tr('关闭失败原因')" @click="closeError"><X :size="16" /></button>
           </header>
-          <p class="video-history-error-message">{{ errorDetails.message }}</p>
-          <VideoTaskIdentity :video="errorRecord" />
-          <p v-if="errorDetails.errorCode || errorDetails.httpStatus || errorDetails.requestId || errorDetails.param" class="video-history-error-fields">
-            <span v-if="errorDetails.errorCode">{{ tr('错误码') }} {{ errorDetails.errorCode }}</span>
-            <span v-if="errorDetails.param">{{ tr('参数') }} {{ errorDetails.param }}</span>
-            <span v-if="errorDetails.httpStatus">HTTP {{ errorDetails.httpStatus }}</span>
-            <span v-if="errorDetails.requestId">{{ tr('请求编号') }} {{ errorDetails.requestId }}</span>
-          </p>
+          <div class="video-history-error-body">
+            <p class="video-history-error-message">{{ errorDetails.message }}</p>
+            <VideoTaskIdentity :video="errorRecord" />
+            <div v-if="errorDetails.errorCode || errorDetails.httpStatus || errorDetails.requestId || errorDetails.param" class="video-history-error-fields">
+              <span v-if="errorDetails.errorCode"><em>{{ tr('错误码') }}</em> {{ errorDetails.errorCode }}</span>
+              <span v-if="errorDetails.param"><em>{{ tr('参数') }}</em> {{ errorDetails.param }}</span>
+              <span v-if="errorDetails.httpStatus"><em>HTTP</em> {{ errorDetails.httpStatus }}</span>
+              <span v-if="errorDetails.requestId"><em>{{ tr('请求编号') }}</em> {{ errorDetails.requestId }}</span>
+            </div>
+          </div>
           <footer>
             <button type="button" class="video-history-error-dialog__cancel" @click="closeError">{{ tr('关闭') }}</button>
             <button v-if="!errorRecord.metadata?.recovery_expired" type="button" class="video-history-error-dialog__retry" :disabled="busy" @click="retryFailedRecord"><RotateCcw :size="13" />{{ tr('重新生成') }}</button>
@@ -219,24 +228,165 @@ async function remove(record: Video, position: number) {
 </style>
 
 <style>
-.video-history-error-backdrop { position: fixed; z-index: 1800; inset: 0; display: grid; padding: 20px; place-items: center; background: rgb(24 27 36 / 32%); backdrop-filter: blur(2px); }
-.video-history-error-dialog { width: min(400px,100%); overflow: hidden; color: var(--app-text,#313542); border: 1px solid var(--app-border,#e3e6ee); border-radius: 13px; background: var(--app-surface,#fff); box-shadow: 0 18px 55px rgb(23 28 43 / 20%); }
-.video-history-error-dialog > header { display: grid; grid-template-columns: 36px minmax(0,1fr) 28px; gap: 10px; align-items: center; padding: 14px 15px 11px; }
-.video-history-error-dialog > header > span { display: grid; width: 36px; height: 36px; place-items: center; color: #d65367; border-radius: 9px; background: rgb(222 82 104 / 9%); }
-.video-history-error-dialog > header div { display: grid; min-width: 0; gap: 2px; }
-.video-history-error-dialog > header strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.video-history-error-dialog > header small { color: var(--app-text-muted,#9298a7); font-size: 10px; }
-.video-history-error-dialog > header button { display: grid; width: 28px; height: 28px; padding: 0; place-items: center; border: 0; border-radius: 7px; color: var(--app-text-muted,#858b99); background: transparent; cursor: pointer; }
-.video-history-error-dialog > header button:hover { color: var(--app-text,#313542); background: var(--app-fill-subtle,#f3f4f8); }
-.video-history-error-dialog > p { margin: 0; padding: 0 15px; color: var(--app-text-secondary,#5f6574); font-size: 11px; line-height: 1.65; }
-.video-history-error-fields { display:flex; flex-wrap:wrap; gap:4px 12px; overflow-wrap:anywhere; }
-.video-history-error-message { white-space: pre-wrap; overflow-wrap: anywhere; }
-.video-history-error-dialog > footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 13px; padding: 11px 15px; border-top: 1px solid var(--app-border,#eceef3); background: var(--app-fill-subtle,#fafbfc); }
-.video-history-error-dialog > footer button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 5px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
-.video-history-error-dialog__cancel { color: var(--app-text-secondary,#5d6371); background: var(--app-surface,#fff); box-shadow: inset 0 0 0 1px var(--app-border,#e1e4eb); }
-.video-history-error-dialog__retry { color: #fff; background: var(--app-accent,#5b5cf6); }
-.video-history-error-dialog__retry:disabled { cursor: wait; opacity: .55; }
-@media (prefers-color-scheme: dark) {
-  .video-history-error-dialog__cancel { background: var(--app-surface,#252834); }
+.video-history-error-backdrop {
+  position: fixed;
+  z-index: 1800;
+  inset: 0;
+  display: grid;
+  padding: 20px;
+  place-items: center;
+  background: rgb(15 18 28 / 42%);
+  backdrop-filter: blur(4px);
+}
+.video-history-error-dialog {
+  box-sizing: border-box;
+  width: min(440px, 100%);
+  overflow: hidden;
+  color: var(--app-text, #262a36);
+  border: 1px solid var(--app-border, #e3e6ee);
+  border-radius: 16px;
+  background: var(--app-surface, #fff);
+  box-shadow: 0 22px 60px rgb(15 20 34 / 24%);
+}
+.video-history-error-dialog > header {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 30px;
+  gap: 12px;
+  align-items: center;
+  padding: 16px 18px 12px;
+}
+.video-history-error-dialog > header > span {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  color: #dc4c64;
+  border-radius: 10px;
+  background: color-mix(in srgb, #dc4c64 11%, transparent);
+}
+.video-history-error-dialog > header div {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.video-history-error-dialog > header strong {
+  overflow: hidden;
+  font-size: 14.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.video-history-error-dialog > header small {
+  color: var(--app-text-muted, #8c93a4);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.video-history-error-dialog > header button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  color: var(--app-text-muted, #858b99);
+  background: transparent;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+.video-history-error-dialog > header button:hover {
+  color: var(--app-text, #262a36);
+  background: var(--app-fill-subtle, #f2f4f8);
+}
+.video-history-error-dialog > header button:focus-visible,
+.video-history-error-dialog > footer button:focus-visible {
+  outline: 2px solid var(--app-accent, #5b5cf6);
+  outline-offset: 2px;
+}
+.video-history-error-body {
+  display: grid;
+  gap: 10px;
+  padding: 2px 18px 16px;
+}
+.video-history-error-message {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, #dc4c64 24%, var(--app-border, #e3e6ee));
+  border-radius: 10px;
+  background: color-mix(in srgb, #dc4c64 7%, var(--app-surface, #fff));
+  color: var(--app-text, #262a36);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.video-history-error-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+.video-history-error-fields > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 8px;
+  border: 1px solid var(--app-border, #e3e6ee);
+  border-radius: 6px;
+  background: var(--app-fill-subtle, #f5f6fa);
+  color: var(--app-text-secondary, #545b6b);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.video-history-error-fields > span > em {
+  color: var(--app-text-muted, #8890a0);
+  font-family: inherit;
+  font-style: normal;
+}
+.video-history-error-dialog > footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--app-border, #eceef3);
+  background: var(--app-fill-subtle, #fafbfc);
+}
+.video-history-error-dialog > footer button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter .15s ease, background .15s ease;
+}
+.video-history-error-dialog__cancel {
+  color: var(--app-text-secondary, #545b6b);
+  background: var(--app-surface, #fff);
+  box-shadow: inset 0 0 0 1px var(--app-border, #dfe3ec);
+}
+.video-history-error-dialog__cancel:hover {
+  background: var(--app-surface-muted, #f3f5f9);
+}
+.video-history-error-dialog__retry {
+  color: #fff;
+  background: var(--app-accent, #5b5cf6);
+}
+.video-history-error-dialog__retry:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+.video-history-error-dialog__retry:disabled {
+  cursor: wait;
+  opacity: .55;
 }
 </style>

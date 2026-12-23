@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { parse } from '@vue/compiler-sfc'
 import AppButton from '@/components/AppButton.vue'
 import AppSelect from '@/components/AppSelect.vue'
 import ConfigPage from './ConfigPage.vue'
+import configPageSource from './ConfigPage.vue?raw'
 import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
 import { formatGroupRateBadge, toGroupedSelectOption } from '@/shared/groupedModelOptions'
@@ -698,6 +700,17 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
       },
     })
     await flushPromises()
+
+    // Section action bar renders horizontally (flex) rather than falling back to vertical grid via specificity override
+    const styleEl = document.createElement('style')
+    styleEl.textContent = parse(configPageSource).descriptor.styles.map(block => block.content).join('\n')
+    document.head.appendChild(styleEl)
+    try {
+      const sectionActions = wrapper.get('.model-section-actions').element as HTMLElement
+      expect(window.getComputedStyle(sectionActions).display).toBe('flex')
+    } finally {
+      styleEl.remove()
+    }
 
     // 1) Enable all inactive models in current LLM category (only 301 is inactive)
     await wrapper.get('[data-test="batch-enable-all"]').trigger('click')

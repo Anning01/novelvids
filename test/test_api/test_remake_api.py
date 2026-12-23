@@ -727,3 +727,94 @@ async def test_stream_publishes_clip_changes_even_when_timestamp_does_not_change
     assert '"completed_clips":57' in events[0]
     assert '"completed_clips":58' in events[1]
     assert "event: terminal" in events[2]
+
+
+@pytest.mark.asyncio
+async def test_remake_upload_policy_supports_both_aliyun_oss_post_and_cloudflare_r2_put(
+    client, tmp_path, monkeypatch,
+):
+    import api.remake as remake_api
+    from config import settings
+    from services.oss.aliyun import AliyunProvider
+    from services.oss.base import _build_provider
+    from services.oss.s3 import S3Provider
+    from services.remake.materializer import RemakeMediaMaterializer
+
+    aliyun = AliyunProvider(
+        bucket="my-oss-bucket",
+        endpoint="oss-cn-beijing.aliyuncs.com",
+        internal_endpoint="oss-cn-beijing-internal.aliyuncs.com",
+        public_base="https://oss-cdn.example.com",
+        access_key_id="ali-ak",
+        access_key_secret="ali-sk",
+    )
+    monkeypatch.setattr(
+        remake_api,
+        "remake_upload_service",
+        RemakeUploadService(validator=FakeValidator(), provider=aliyun, media_root=tmp_path),
+    )
+    oss_res = await client.get(
+        "/api/remake/uploads/policy",
+        params={"filename": "ep01.mp4", "content_type": "video/mp4", "size_bytes": 1048576},
+    )
+    oss_data = oss_res.json()["data"]
+    assert oss_data["direct"] is True
+    assert oss_data["provider"] == "aliyun"
+    assert oss_data["method"] == "POST"
+    assert oss_data["upload_url"] == "https://my-oss-bucket.oss-cn-beijing.aliyuncs.com"
+    assert oss_data["fields"]["OSSAccessKeyId"] == "ali-ak"
+    assert oss_data["fields"]["key"] == oss_data["object_key"]
+
+    r2 = S3Provider(
+        endpoint="https://acct123.r2.cloudflarestorage.com",
+        bucket="my-r2-bucket",
+        access_key_id="r2-ak",
+        secret_access_key="r2-sk",
+        region="auto",
+        public_base="https://r2-cdn.example.com",
+    )
+    monkeypatch.setattr(
+        remake_api,
+        "remake_upload_service",
+        RemakeUploadService(validator=FakeValidator(), provider=r2, media_root=tmp_path),
+    )
+    r2_res = await client.get(
+        "/api/remake/uploads/policy",
+        params={"filename": "ep02.mp4", "content_type": "video/mp4", "size_bytes": 2097152},
+    )
+    r2_data = r2_res.json()["data"]
+    assert r2_data["direct"] is True
+    assert r2_data["provider"] == "s3"
+    assert r2_data["method"] == "PUT"
+    assert r2_data["headers"] == {"Content-Type": "video/mp4"}
+    assert r2_data["fields"] == {}
+    assert "acct123.r2.cloudflarestorage.com/my-r2-bucket/remake/sources/" in r2_data["upload_url"]
+    assert "X-Amz-Signature=" in r2_data["upload_url"]
+
+    # RemakeMediaMaterializer accepts 's3' storage_provider records
+    async def fake_download(key: str, dest: Path) -> None:
+        dest.write_bytes(b"fake-mp4-data")
+
+    monkeypatch.setattr(r2, "download_to_file", fake_download)
+    materializer = RemakeMediaMaterializer(media_root=tmp_path, provider=r2)
+    from types import SimpleNamespace
+    source_path = await materializer.materialize(
+        SimpleNamespace(
+            storage_provider="s3",
+            object_key=r2_data["object_key"],
+            original_filename="ep02.mp4",
+        ),
+        tmp_path / "work",
+    )
+    assert source_path.read_bytes() == b"fake-mp4-data"
+
+    # Env-based R2 startup builder works when DEPLOYMENT_ROLE != 'studio'
+    monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "commercial")
+    monkeypatch.setattr(settings, "OSS_PROVIDER", "r2")
+    monkeypatch.setattr(settings, "S3_ENDPOINT", "https://acct123.r2.cloudflarestorage.com")
+    monkeypatch.setattr(settings, "S3_BUCKET", "my-r2-bucket")
+    monkeypatch.setattr(settings, "S3_ACCESS_KEY_ID", "r2-ak")
+    monkeypatch.setattr(settings, "S3_SECRET_ACCESS_KEY", "r2-sk")
+    built = _build_provider()
+    assert isinstance(built, S3Provider)
+    assert built.is_cloudflare_r2 is True

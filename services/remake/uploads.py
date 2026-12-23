@@ -157,7 +157,13 @@ class RemakeUploadService:
             team_id=team_id,
             created_by=user_id,
         )
-        return upload, self.provider.sign_form_upload(key, content_type, self.max_bytes)
+        try:
+            policy = self.provider.sign_form_upload(
+                key, content_type, self.max_bytes, size_bytes=size_bytes
+            )
+        except TypeError:
+            policy = self.provider.sign_form_upload(key, content_type, self.max_bytes)
+        return upload, policy
 
     async def finalize_oss(
         self,

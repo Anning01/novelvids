@@ -70,6 +70,52 @@ STORYBOARD_BUILTIN_PRESETS = (
 )
 
 
+VIDEO_BUILTIN_PRESETS = (
+    {
+        'id': 0,
+        'version_label': '1.0',
+        'name': '通用视频生成',
+        'description': '结合目标视频模型语法编排镜头动作、运镜、多模态引用与声效提示词',
+        'package_folder': 'novelvids-video',
+    },
+    {
+        'id': -1,
+        'version_label': '2.5',
+        'name': 'Seedance 2.5 视频提示词',
+        'description': '面向即梦 Seedance 2.5 的多模态参考、运镜、表演与声画同步提示词优化规范',
+        'package_folder': 'video-optimizers/sd25-pe',
+    },
+    {
+        'id': -2,
+        'version_label': '2.0',
+        'name': 'Seedance 2.0 视频提示词',
+        'description': '面向即梦 Seedance 2.0 的多参考素材编号与镜头叙事提示词优化规范',
+        'package_folder': 'video-optimizers/sd2-pe',
+    },
+    {
+        'id': -3,
+        'version_label': 'H3',
+        'name': 'MiniMax H3 音画提示词',
+        'description': '面向海螺 MiniMax H3 的音画一体描述、主体参考标签与环境声景撰写规范',
+        'package_folder': 'video-optimizers/h3-prompt-writing',
+    },
+    {
+        'id': -4,
+        'version_label': '3.0',
+        'name': '万相 Wan 3.0 视频提示词',
+        'description': '面向通义万相 Wan 3.0 的核心任务、素材定义、时间轴脚本与技术参数五段式规范',
+        'package_folder': 'video-optimizers/wan3-pe',
+    },
+    {
+        'id': -5,
+        'version_label': '1.0',
+        'name': 'HappyWan 视频提示词',
+        'description': '面向 HappyWan 的多素材参考、关键帧、音频驱动与续写提示词撰写规范',
+        'package_folder': 'video-optimizers/happywan-pe',
+    },
+)
+
+
 def is_director_1_5_method(method: dict | None) -> bool:
     if not isinstance(method, dict):
         return False
@@ -87,24 +133,45 @@ def is_director_1_5_method(method: dict | None) -> bool:
 
 
 def builtin_method(task: str, *, include_files=True, blocking_maps=False, identifier: int = 0) -> dict:
-    names = {'story': '故事分析', 'screenplay': '剧本改编', 'assets': '资产提取', 'storyboard': '分镜生成'}
+    names = {
+        'story': '故事分析',
+        'screenplay': '剧本改编',
+        'assets': '资产提取',
+        'storyboard': '分镜生成',
+        'image': '图像生成',
+        'video': '视频生成',
+    }
+    descriptions = {
+        'story': '提炼小说题材类型、核心故事大纲与主要角色关系脉络',
+        'screenplay': '将小说章节改编为场次清晰、视听可拍的短剧导演剧本',
+        'assets': '提取角色、群像、场景、道具及分章衍生形态与生图设定',
+        'image': '编写与修订角色三视图、空镜场景、道具及基于原图参考的局部改图提示词',
+        'video': '结合目标视频模型语法编排镜头动作、运镜、多模态引用与声效提示词',
+    }
+    if task not in names:
+        raise ValueError(f'Unknown skill task: {task}')
     preset = None
     if task == 'storyboard':
         preset = next((item for item in STORYBOARD_BUILTIN_PRESETS if item['id'] == identifier), None)
         if preset is None:
             raise ValueError(f'Unknown builtin storyboard skill: {identifier}')
+    elif task == 'video':
+        preset = next((item for item in VIDEO_BUILTIN_PRESETS if item['id'] == identifier), None)
+        if preset is None:
+            raise ValueError(f'Unknown builtin video skill: {identifier}')
     elif identifier != 0:
         raise ValueError(f'Unknown builtin skill: {identifier}')
     result = {
         'id': preset['id'] if preset else 0,
         'task': task,
         'name': preset['name'] if preset else names[task],
-        'description': preset['description'] if preset else '内置创作方法',
+        'description': preset['description'] if preset else descriptions.get(task, '内置创作方法'),
         'instructions': '',
         'references': [],
         'is_active': True,
         'builtin': True,
-        **({'version_label': preset['version_label'], 'rendering_profile': preset['rendering_profile']} if preset else {}),
+        **({'version_label': preset['version_label']} if preset and 'version_label' in preset else {}),
+        **({'rendering_profile': preset['rendering_profile']} if preset and 'rendering_profile' in preset else {}),
     }
     if not include_files:
         return {**result, 'is_summary': True}
@@ -132,6 +199,9 @@ def builtin_methods(task: str, *, include_files=False) -> list[dict]:
     if task == 'storyboard':
         return [builtin_method(task, include_files=include_files, identifier=item['id'])
                 for item in STORYBOARD_BUILTIN_PRESETS]
+    if task == 'video':
+        return [builtin_method(task, include_files=include_files, identifier=item['id'])
+                for item in VIDEO_BUILTIN_PRESETS]
     return [builtin_method(task, include_files=include_files, identifier=0)]
 
 

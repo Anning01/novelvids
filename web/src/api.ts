@@ -2,7 +2,7 @@ import type { SheetHistory } from '@/shared/storyboardSheetHistory'
 import { generationRequest, finishGenerationRequest } from '@/shared/generationRequests'
 
 import { tr } from '@/i18n'
-import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectOverview, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
+import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectEpisodesOverview, ProjectOverview, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
@@ -437,27 +437,42 @@ async function streamRemakeProgress(
 export const api = {
   applyVideoDefaults: (id: number, chapterId: number, settings: import('./types').VideoDefaults, remember: boolean) => request<SingleResponse<{ settings: import('./types').VideoDefaults; scene_count: number; remembered: boolean }>>(`/novel/${id}/video-defaults`, { method: 'POST', body: JSON.stringify({ chapter_id: chapterId, settings, remember }) }),
   projectOverview: () => request<SingleResponse<ProjectOverview>>('/novel/overview'),
+  projectEpisodes: (novelId: number, signal?: AbortSignal) => request<SingleResponse<ProjectEpisodesOverview>>(`/novel/${novelId}/episodes`, signal ? { signal } : undefined),
   remakeCapabilities: (novelId?: number) => request<SingleResponse<RemakeCapabilities>>(`/remake/capabilities${qs({ novel_id: novelId })}`),
   async uploadRemakeVideo(file: File, onProgress?: (percent: number) => void): Promise<RemakeUpload> {
+    const contentType = file.type || 'application/octet-stream'
     const policyResponse = await request<SingleResponse<{
       direct: boolean
       provider?: string
       upload_token?: string
       object_key?: string
+      method?: 'POST' | 'PUT'
       upload_url?: string
+      headers?: Record<string, string>
       fields?: Record<string, string>
     }>>(`/remake/uploads/policy${qs({
       filename: file.name,
-      content_type: file.type || 'application/octet-stream',
+      content_type: contentType,
       size_bytes: file.size,
     })}`)
     if (policyResponse.data.direct) {
       const policy = policyResponse.data
       if (!policy.upload_url || !policy.object_key) throw new Error(tr('对象存储上传策略不完整'))
-      const form = new FormData()
-      Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, value))
-      form.append('file', file)
-      const uploaded = await uploadWithProgress(policy.upload_url, form, {}, onProgress)
+      const isPut = policy.method === 'PUT'
+      let body: FormData | Blob = file
+      let directHeaders: Record<string, string> = {}
+      if (isPut) {
+        directHeaders = { ...(policy.headers ?? {}) }
+        if (!directHeaders['Content-Type'] && !directHeaders['content-type']) {
+          directHeaders['Content-Type'] = contentType
+        }
+      } else {
+        const form = new FormData()
+        Object.entries(policy.fields ?? {}).forEach(([name, value]) => form.append(name, value))
+        form.append('file', file)
+        body = form
+      }
+      const uploaded = await uploadWithProgress(policy.upload_url, body, directHeaders, onProgress, isPut ? 'PUT' : 'POST')
       if (uploaded.status < 200 || uploaded.status >= 300) throw new Error(tr('视频直传失败，请稍后重试'))
       const finalized = await request<SingleResponse<RemakeUpload>>('/remake/uploads/finalize', {
         method: 'POST',

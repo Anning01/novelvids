@@ -77,12 +77,15 @@ const durations = computed(() => {
   return Array.from({ length: maxDuration - caps.duration_min + 1 }, (_, index) => String(index + caps.duration_min))
 })
 const referenceLimits = computed(() => {
-  if (taskType.value === 'image') return { image: 10, video: 0, audio: 0 }
+  if (taskType.value === 'image') {
+    const maxImgs = imageModel.value?.capabilities.max_reference_images
+    return { image: maxImgs === undefined ? 10 : (maxImgs === null ? Infinity : maxImgs), video: 0, audio: 0 }
+  }
   const caps = videoModel.value?.capabilities
   return {
-    image: caps?.max_reference_images ?? 0,
-    video: caps?.max_reference_videos ?? 0,
-    audio: caps?.max_reference_audios ?? 0,
+    image: !caps ? 0 : (caps.max_reference_images === null ? Infinity : caps.max_reference_images),
+    video: !caps ? 0 : (caps.max_reference_videos === null ? Infinity : caps.max_reference_videos),
+    audio: !caps ? 0 : (caps.max_reference_audios === null ? Infinity : caps.max_reference_audios),
   }
 })
 const uploadAccept = computed(() => [

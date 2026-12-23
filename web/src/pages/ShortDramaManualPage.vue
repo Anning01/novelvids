@@ -132,6 +132,7 @@ const dismissedExtractionId = ref('')
 const refreshAssetButton = ref<InstanceType<typeof AppButton> | null>(null)
 const generatingAssetIds = ref(new Set<number>())
 const failedAssetIds = ref(new Set<number>())
+const failedAssetErrors = ref<Record<number, string>>({})
 const mergingAssetIds = ref(new Set<number>())
 const draggingAssetId = ref<number | null>(null)
 const mergeHoverTargetId = ref<number | null>(null)
@@ -792,10 +793,14 @@ function setAssetGenerating(assetId: number, value: boolean) {
   generatingAssetIds.value = next
 }
 
-function setAssetFailed(assetId: number, value: boolean) {
+function setAssetFailed(assetId: number, value: boolean, reason = '') {
   const next = new Set(failedAssetIds.value)
   value ? next.add(assetId) : next.delete(assetId)
   failedAssetIds.value = next
+  const nextErrors = { ...failedAssetErrors.value }
+  if (value && reason.trim()) nextErrors[assetId] = reason.trim()
+  else delete nextErrors[assetId]
+  failedAssetErrors.value = nextErrors
 }
 
 async function monitorAssetGeneration(assetId: number, taskId: string, variantId?: number | null): Promise<boolean> {
@@ -823,13 +828,22 @@ async function monitorAssetGeneration(assetId: number, taskId: string, variantId
       }
       if (!current()) return false
       const completed = task.status === TaskStatusEnum.COMPLETED
-      if (!completed) failedTargets.value.add(targetKey)
-      setAssetFailed(assetId, !completed)
-      if (completed) await refreshAssets()
+      if (!completed) {
+        failedTargets.value.add(targetKey)
+        const reason = (task.error_message || '').trim() || tr('参考图生成失败，请检查提示词或模型参数')
+        setAssetFailed(assetId, true, reason)
+        notice.error(reason)
+      } else {
+        setAssetFailed(assetId, false)
+        await refreshAssets()
+      }
       return completed
-    } catch {
+    } catch (error) {
       if (current()) {
-        setAssetFailed(assetId, true)
+        const reason = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : tr('参考图生成失败，请检查提示词或模型参数')
+        setAssetFailed(assetId, true, reason)
         failedTargets.value.add(targetKey)
       }
       return false
@@ -957,6 +971,8 @@ onBeforeUnmount(() => {
       :chapters="chapters"
       :active-chapter-id="selectedChapter?.id || 0"
       :agent-targets="showAssetDialog ? (editingVariantId ? [{ kind: 'variant', id: editingVariantId }] : editingAsset ? [{ kind: 'asset', id: editingAsset.id }] : []) : []"
+      :assistant-busy="extractionBusy || batchGenerating || generatingAssetIds.size > 0"
+      :assistant-status="extractionBusy ? tr('正在提取资产…') : tr('正在生成设定图…')"
       @select-chapter="selectChapter"
       @prompts-changed="refreshAgentChanges"
     >
@@ -1147,6 +1163,9 @@ onBeforeUnmount(() => {
                 </button>
                 <div class="asset-card-body" @click="handleAssetClick(asset)">
                   <strong class="asset-card-title" :title="asset.canonical_name">{{ asset.canonical_name }}</strong>
+                  <p v-if="failedAssetErrors[asset.id]" class="asset-card-error" role="alert" :title="failedAssetErrors[asset.id]">
+                    {{ failedAssetErrors[asset.id] }}
+                  </p>
                   <p class="asset-card-summary">
                     <span>{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
                     <i aria-hidden="true" />
@@ -1708,6 +1727,20 @@ onBeforeUnmount(() => {
 }
 
 .is-spinning { animation: spin .8s linear infinite; }
+.asset-card-error {
+  margin: 4px 0 2px;
+  color: var(--app-danger, #dc2626);
+  font-size: 12px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+:root[data-app-theme='dark'] .asset-card-error {
+  color: #fca5a5;
+}
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes generation-shimmer { 55%,100% { transform: translateX(100%); } }
 @keyframes generation-pulse { 70%,100% { box-shadow: 0 0 0 7px rgb(104 106 245 / 0%); } }

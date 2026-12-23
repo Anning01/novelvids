@@ -235,13 +235,16 @@ async def generate_images(
                 from services.billing.platform import capture_platform_response
                 await capture_platform_response(platform_call, response)
     except httpx.HTTPError as exc:
+        from services.video.provider_http import network_error_detail
         logger.warning(
             "image_generation_network_error protocol=%s endpoint=%s error_type=%s",
             api_protocol,
             safe_endpoint,
             type(exc).__name__,
         )
-        raise ImageGenerationError("生图供应商网络请求失败") from exc
+        raise ImageGenerationError(
+            "生图供应商网络请求失败：" + network_error_detail(exc, secrets=(api_key,))
+        ) from exc
 
     request_id = _request_id(response)
     if response.status_code >= 400:
@@ -294,6 +297,9 @@ async def generate_images(
     error_code, original_status, payload_request_id = _payload_error(payload)
     request_id = request_id or payload_request_id
     if error_code:
+        provider_detail = _provider_error(payload)
+        if provider_detail and api_key:
+            provider_detail = provider_detail.replace(api_key, "[redacted]")
         logger.warning(
             "image_generation_provider_error protocol=%s endpoint=%s status=%s "
             "original_status=%s request_id=%s code=%s",
@@ -306,6 +312,10 @@ async def generate_images(
         )
         status_suffix = f"，上游 HTTP {original_status}" if original_status else ""
         request_suffix = f"，request_id={request_id}" if request_id else ""
+        if provider_detail:
+            raise ImageGenerationError(
+                f"生图供应商返回错误：{provider_detail}（{error_code}{status_suffix}{request_suffix}）"
+            )
         raise ImageGenerationError(
             f"生图供应商返回错误（{error_code}{status_suffix}{request_suffix}）"
         )

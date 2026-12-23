@@ -29,15 +29,16 @@ class VideoModelCapabilities:
     duration_max: int
     supports_auto_duration: bool
     supports_audio: bool
-    max_reference_images: int
-    max_reference_videos: int
-    max_reference_audios: int
-    reference_video_duration_max: int
-    reference_video_total_duration_max: int
-    reference_audio_duration_max: int
-    reference_audio_total_duration_max: int
+    max_reference_images: int | None
+    max_reference_videos: int | None
+    max_reference_audios: int | None
+    reference_video_duration_max: int | None
+    reference_video_total_duration_max: int | None
+    reference_audio_duration_max: int | None
+    reference_audio_total_duration_max: int | None
     reference_audio_duration_min: int
     max_request_size_mb: int | None
+    max_total_references: int | None = None
     reference_audio_without_output_toggle: bool = False
     supports_return_last_frame: bool = True
     system_audio_asset_scheme: str | None = None
@@ -51,8 +52,9 @@ class VideoModelCapabilities:
     reference_video_codecs: tuple[str, ...] = ("h264", "hevc")
     reference_video_audio_codecs: tuple[str, ...] = ("aac", "mp3")
     reference_video_resolutions: tuple[str, ...] = ("480p", "720p", "1080p", "4k")
-    reference_image_max_size_mb: int = 30
-    reference_video_max_size_mb: int = 200
+    reference_image_max_size_mb: int | None = 30
+    reference_video_max_size_mb: int | None = 200
+    reference_audio_max_size_mb: int | None = 15
     reference_media_duration_min: int = 2
     reference_media_ratio_min: float = 0.4
     reference_media_ratio_max: float = 2.5
@@ -97,6 +99,7 @@ class VideoModelCapabilities:
             "max_reference_images": self.max_reference_images,
             "max_reference_videos": self.max_reference_videos,
             "max_reference_audios": self.max_reference_audios,
+            "max_total_references": self.max_total_references,
             "reference_audio_without_output_toggle": self.reference_audio_without_output_toggle,
             "reference_video_duration_max": self.reference_video_duration_max,
             "reference_video_total_duration_max": self.reference_video_total_duration_max,
@@ -118,6 +121,7 @@ class VideoModelCapabilities:
             "reference_video_resolutions": list(self.reference_video_resolutions),
             "reference_image_max_size_mb": self.reference_image_max_size_mb,
             "reference_video_max_size_mb": self.reference_video_max_size_mb,
+            "reference_audio_max_size_mb": self.reference_audio_max_size_mb,
             "reference_media_duration_min": self.reference_media_duration_min,
             "reference_media_ratio_min": self.reference_media_ratio_min,
             "reference_media_ratio_max": self.reference_media_ratio_max,
@@ -164,6 +168,7 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_audio_total_duration_max=15,
         reference_audio_duration_min=2,
         max_request_size_mb=64,
+        max_total_references=12,
     ),
     VideoGenerationModelTypeEnum.seedance_2_fast: VideoModelCapabilities(
         resolutions=("480p", "720p"),
@@ -184,6 +189,7 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_audio_total_duration_max=15,
         reference_audio_duration_min=2,
         max_request_size_mb=64,
+        max_total_references=12,
     ),
     VideoGenerationModelTypeEnum.seedance_2_mini: VideoModelCapabilities(
         resolutions=("480p", "720p"),
@@ -204,6 +210,7 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_audio_total_duration_max=15,
         reference_audio_duration_min=2,
         max_request_size_mb=64,
+        max_total_references=12,
     ),
     VideoGenerationModelTypeEnum.seedance_2_5: VideoModelCapabilities(
         resolutions=("480p", "720p", "1080p"),
@@ -227,6 +234,7 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_audio_total_duration_max=30,
         reference_audio_duration_min=2,
         max_request_size_mb=64,
+        max_total_references=50,
     ),
     VideoGenerationModelTypeEnum.minimax_h3: VideoModelCapabilities(
         resolutions=("768P", "2K"),
@@ -248,8 +256,9 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_video_total_duration_max=15,
         reference_audio_duration_max=15,
         reference_audio_total_duration_max=15,
-        reference_audio_duration_min=2,
+        reference_audio_duration_min=1,
         max_request_size_mb=64,
+        max_total_references=12,
         # 官方不返回尾帧时，由完成态收口服务通过 FFmpeg 从成片提取。
         supports_return_last_frame=True,
         reference_image_formats=("jpg", "jpeg", "png", "webp", "heic", "heif"),
@@ -257,9 +266,9 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_video_codecs=("h264", "hevc"),
         reference_video_audio_codecs=("aac", "mp3"),
         reference_video_resolutions=(),
-        reference_image_max_size_mb=30,
+        reference_image_max_size_mb=20,
         reference_video_max_size_mb=50,
-        reference_media_duration_min=2,
+        reference_media_duration_min=1,
         reference_media_ratio_min=0.4,
         reference_media_ratio_max=2.5,
         reference_media_side_min=256,
@@ -290,12 +299,13 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         max_reference_images=10,
         max_reference_videos=5,
         max_reference_audios=5,
-        reference_video_duration_max=15,
-        reference_video_total_duration_max=15,
-        reference_audio_duration_max=15,
-        reference_audio_total_duration_max=15,
-        reference_audio_duration_min=1,
+        reference_video_duration_max=30,
+        reference_video_total_duration_max=30,
+        reference_audio_duration_max=30,
+        reference_audio_total_duration_max=30,
+        reference_audio_duration_min=2,
         max_request_size_mb=None,
+        max_total_references=20,
         # 官方不返回尾帧时，由完成态收口服务通过 FFmpeg 从成片提取。
         supports_return_last_frame=True,
         supports_audio_data_uri=False,
@@ -306,9 +316,9 @@ CAPABILITIES: dict[VideoGenerationModelTypeEnum, VideoModelCapabilities] = {
         reference_video_codecs=(),
         reference_video_audio_codecs=(),
         reference_video_resolutions=(),
-        reference_image_max_size_mb=20,
+        reference_image_max_size_mb=10,
         reference_video_max_size_mb=100,
-        reference_media_duration_min=1,
+        reference_media_duration_min=2,
         reference_media_ratio_min=0.125,
         reference_media_ratio_max=8.0,
         reference_media_side_min=240,
@@ -335,6 +345,59 @@ CAPABILITIES[VideoGenerationModelTypeEnum.seedance_2_5_flash] = replace(
     max_reference_images=10,
     max_reference_videos=5,
     max_reference_audios=5,
+    max_total_references=20,
+    reference_video_duration_max=15,
+    reference_video_total_duration_max=15,
+    reference_audio_duration_max=15,
+    reference_audio_total_duration_max=15,
+    reference_video_max_size_mb=50,
+)
+
+_HAPPYWAN_RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4", "21:9")
+CAPABILITIES[VideoGenerationModelTypeEnum.happywan] = replace(
+    CAPABILITIES[VideoGenerationModelTypeEnum.seedance_2_5],
+    resolutions=("480p", "720p", "1080p"),
+    default_resolution="720p",
+    default_aspect_ratio="16:9",
+    aspect_ratios=_HAPPYWAN_RATIOS,
+    aspect_ratios_by_mode={mode: _HAPPYWAN_RATIOS for mode in GENERATION_MODES},
+    output_formats=("mp4",),
+    duration_min=4,
+    duration_max=45,
+    supports_auto_duration=False,
+    supports_return_last_frame=True,
+    supports_audio_data_uri=False,
+    supports_temporary_file_upload=True,
+    max_reference_images=50,
+    max_reference_videos=10,
+    max_reference_audios=10,
+    max_total_references=70,
+    reference_video_duration_max=45,
+    reference_video_total_duration_max=45,
+    reference_audio_duration_min=2,
+    reference_audio_duration_max=45,
+    reference_audio_total_duration_max=45,
+    reference_media_duration_min=2,
+    reference_image_formats=("jpg", "jpeg", "png", "webp", "bmp", "tiff", "gif", "heic", "heif"),
+    reference_video_formats=("mp4", "mov"),
+    reference_video_codecs=(),
+    reference_video_audio_codecs=(),
+    reference_video_resolutions=(),
+    reference_image_max_size_mb=30,
+    reference_video_max_size_mb=200,
+    reference_audio_max_size_mb=15,
+    reference_media_ratio_min=0.125,
+    reference_media_ratio_max=8.0,
+    reference_media_side_min=240,
+    reference_media_side_max=8000,
+    reference_video_side_min=240,
+    reference_video_side_max=4096,
+    reference_video_pixels_min=240 * 240,
+    reference_video_pixels_max=4096 * 4096,
+    reference_video_fps_min=0,
+    reference_video_fps_max=1000,
+    max_request_size_mb=None,
+    api_protocol=ImageApiProtocol.novelvids,
 )
 
 # 独立渠道能力，避免向 AutoDL 暴露官方接口专属参数。
@@ -421,9 +484,49 @@ def capabilities_for(
 _PLATFORM_CAPABILITIES = TypeAdapter(VideoModelCapabilities)
 
 
-def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
+def platform_video_capabilities(
+    raw: object,
+    model_type: str | VideoGenerationModelTypeEnum | None = None,
+) -> VideoModelCapabilities:
     """Read only the public video capability fields from the model catalog."""
+    if isinstance(raw, dict) and model_type is not None:
+        try:
+            base_caps = CAPABILITIES.get(VideoGenerationModelTypeEnum(model_type))
+        except ValueError:
+            base_caps = None
+        if base_caps is not None:
+            omitted_defaults = {
+                field_name: getattr(base_caps, field_name)
+                for field_name in (
+                    "max_total_references",
+                    "reference_image_max_size_mb",
+                    "reference_video_max_size_mb",
+                    "reference_audio_max_size_mb",
+                    "input_output_video_duration_max",
+                    "max_request_size_mb",
+                )
+                if field_name not in raw
+            }
+            if omitted_defaults:
+                raw = {**omitted_defaults, **raw}
     public = VideoGenerationCapabilitiesOut.model_validate(raw, strict=True)
+    numeric_limits = [
+        value
+        for value in (
+            public.max_reference_images,
+            public.max_reference_videos,
+            public.max_reference_audios,
+            public.max_total_references,
+            public.reference_image_max_size_mb,
+            public.reference_video_max_size_mb,
+            public.reference_audio_max_size_mb,
+            public.reference_video_duration_max,
+            public.reference_video_total_duration_max,
+            public.reference_audio_duration_max,
+            public.reference_audio_total_duration_max,
+        )
+        if value is not None
+    ]
     if (not 1 <= public.duration_min <= public.duration_max <= 3600
             or any(not public.duration_min <= item <= public.duration_max for item in public.duration_choices)
             or any(not public.duration_min <= item <= public.duration_max for item in public.duration_max_by_resolution.values())
@@ -434,9 +537,118 @@ def platform_video_capabilities(raw: object) -> VideoModelCapabilities:
             or any(not public.aspect_ratios_by_mode.get(mode)
                    or not set(public.aspect_ratios_by_mode[mode]).issubset(public.aspect_ratios)
                    for mode in public.generation_modes)
-            or min(public.max_reference_images, public.max_reference_videos, public.max_reference_audios) < 0):
+            or (numeric_limits and min(numeric_limits) < 0)):
         raise ValueError("无效的平台视频能力")
     return _PLATFORM_CAPABILITIES.validate_python({**public.model_dump(), "api_protocol": ImageApiProtocol.novelvids})
+
+
+_NULLABLE_INT_OVERRIDES = {
+    "max_reference_images",
+    "max_reference_videos",
+    "max_reference_audios",
+    "max_total_references",
+    "reference_image_max_size_mb",
+    "reference_video_max_size_mb",
+    "reference_audio_max_size_mb",
+    "reference_video_duration_max",
+    "reference_video_total_duration_max",
+    "reference_audio_duration_max",
+    "reference_audio_total_duration_max",
+    "max_request_size_mb",
+    "input_output_video_duration_max",
+    "reference_video_side_min",
+    "reference_video_side_max",
+}
+_INT_OVERRIDES = {
+    "duration_min",
+    "duration_max",
+    "reference_audio_duration_min",
+    "reference_media_duration_min",
+    "reference_media_side_min",
+    "reference_media_side_max",
+    "reference_video_pixels_min",
+    "reference_video_pixels_max",
+}
+_FLOAT_OVERRIDES = {
+    "reference_media_ratio_min",
+    "reference_media_ratio_max",
+    "reference_video_fps_min",
+    "reference_video_fps_max",
+}
+_TUPLE_STR_OVERRIDES = {
+    "resolutions",
+    "aspect_ratios",
+    "output_formats",
+    "generation_modes",
+    "reference_image_formats",
+    "reference_video_formats",
+    "reference_video_codecs",
+    "reference_video_audio_codecs",
+    "reference_video_resolutions",
+}
+_BOOL_OVERRIDES = {
+    "supports_auto_duration",
+    "supports_audio",
+    "supports_return_last_frame",
+    "reference_audio_without_output_toggle",
+    "default_generate_audio",
+}
+_STR_OVERRIDES = {
+    "default_resolution",
+    "default_aspect_ratio",
+    "default_output_format",
+}
+
+
+def apply_video_capability_overrides(base: VideoModelCapabilities, raw_overrides: object) -> VideoModelCapabilities:
+    if not isinstance(raw_overrides, dict) or not raw_overrides:
+        return base
+    updates: dict[str, object] = {}
+    for key, value in raw_overrides.items():
+        if key in _NULLABLE_INT_OVERRIDES:
+            if value is None:
+                updates[key] = None
+            elif not isinstance(value, bool) and isinstance(value, int) and value >= 0:
+                updates[key] = value
+        elif key in _INT_OVERRIDES:
+            if not isinstance(value, bool) and isinstance(value, int) and value >= 0:
+                updates[key] = value
+        elif key in _FLOAT_OVERRIDES:
+            if not isinstance(value, bool) and isinstance(value, (int, float)) and value >= 0:
+                updates[key] = float(value)
+        elif key in _TUPLE_STR_OVERRIDES:
+            if isinstance(value, (list, tuple)) and all(isinstance(item, str) and item.strip() for item in value):
+                updates[key] = tuple(item.strip() for item in value)
+        elif key in _BOOL_OVERRIDES:
+            if isinstance(value, bool):
+                updates[key] = value
+        elif key in _STR_OVERRIDES:
+            if isinstance(value, str) and value.strip():
+                updates[key] = value.strip()
+        elif key == "duration_choices" and isinstance(value, (list, tuple)):
+            if all(not isinstance(item, bool) and isinstance(item, int) and item > 0 for item in value):
+                updates[key] = tuple(value)
+        elif key == "aspect_ratios_by_mode" and isinstance(value, dict):
+            parsed_modes = {
+                str(mode): tuple(str(r).strip() for r in ratios if isinstance(r, str) and str(r).strip())
+                for mode, ratios in value.items()
+                if isinstance(ratios, (list, tuple))
+            }
+            if parsed_modes:
+                updates[key] = parsed_modes
+        elif key == "duration_max_by_resolution" and isinstance(value, dict):
+            updates[key] = {
+                str(res): int(sec)
+                for res, sec in value.items()
+                if not isinstance(sec, bool) and isinstance(sec, int) and sec > 0
+            }
+    if "aspect_ratios" in updates and "aspect_ratios_by_mode" not in updates:
+        ratios = updates["aspect_ratios"]
+        updates["aspect_ratios_by_mode"] = {
+            mode: (ratios if mode == "reference" or base.aspect_ratios_by_mode.get(mode) == base.aspect_ratios else values)
+            for mode, values in base.aspect_ratios_by_mode.items()
+        }
+    return replace(base, **updates) if updates else base
 
 
 class VideoLimits(BaseModel):
@@ -461,19 +673,26 @@ def video_limits(config) -> VideoLimits | None:
 
 
 def capabilities_for_config(config) -> VideoModelCapabilities:
+    options = getattr(config, "processing_options", None) or {}
     if getattr(config, "scope", None) == "studio_platform" and config.api_protocol == "novelvids":
-        raw = (getattr(config, "processing_options", None) or {}).get("video_capabilities")
+        raw = options.get("video_capabilities") if isinstance(options, dict) else None
         if raw is not None:
             try:
-                return platform_video_capabilities(raw)
+                base = platform_video_capabilities(raw, model_type=config.video_model_type)
             except ValueError:
                 raise HTTPException(400, "平台视频能力无效，请重新同步目录") from None
+            if isinstance(options, dict):
+                base = apply_video_capability_overrides(base, options.get("capability_overrides"))
+            return base
     caps = capabilities_for(config.video_model_type, config.api_protocol)
     if config.api_protocol in (ImageApiProtocol.video_tasks, ImageApiProtocol.guangying):
         if limits := video_limits(config):
-            return replace(caps, resolutions=limits.resolutions, duration_min=limits.duration_min,
+            caps = replace(caps, resolutions=limits.resolutions, duration_min=limits.duration_min,
                            aspect_ratios=limits.aspect_ratios, aspect_ratios_by_mode={"reference": limits.aspect_ratios},
                            reference_audio_without_output_toggle=True)
+    if isinstance(options, dict):
+        caps = apply_video_capability_overrides(caps, options.get("video_capabilities"))
+        caps = apply_video_capability_overrides(caps, options.get("capability_overrides"))
     if getattr(config, 'scope', None) != 'studio_platform':
         return caps
     pricing = config.pricing or {}

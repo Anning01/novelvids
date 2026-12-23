@@ -44,8 +44,8 @@ async function follow(taskId: string) {
         if (task.status !== 3) {
           failed.value = true
           if (task.request_params?.operation === 'storyboard_sheet_edit') failedEditTaskId.value = task.id
-          const detail = task.error_message || ''
-          throw new Error(detail && !/核对|(?:manual|pending|needs) review/i.test(detail) ? detail : tr('故事版未完成，可重新生成。'))
+          const detail = (task.error_message || '').trim()
+          throw new Error(detail || tr('故事版未完成，可重新生成。'))
         }
         const scene = (await api.scene(props.scene.id)).data
         if (!task.response_data?.saved) { unapplied.value = true; throw new Error(tr('新版线稿已保留，请在历史中查看并选择是否使用')) }

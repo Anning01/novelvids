@@ -3,7 +3,7 @@ import { tr } from '@/i18n'
 import type { SingleResponse } from '@/types'
 import type { EpisodePacing } from '@/types'
 
-export type TextTask = 'story' | 'screenplay' | 'assets' | 'storyboard'
+export type TextTask = 'story' | 'screenplay' | 'assets' | 'storyboard' | 'image' | 'video'
 export interface SkillReference { name: string; content: string }
 export interface SkillFile { path: string; content: string; encoding: 'utf-8' | 'base64'; executable?: boolean }
 export interface SkillPackageLimits { max_files: number; max_file_bytes: number; max_package_bytes: number; max_archive_bytes: number }
@@ -89,6 +89,11 @@ export const skillsApi = {
     body.append('task', task); body.append('file', file)
     return request<SingleResponse<SkillPackageDraft>>('/skills/import', { method: 'POST', body })
   },
+  importGithub: (body: { task: TextTask; url: string; save?: boolean; set_as_default?: boolean }) =>
+    request<SingleResponse<CreativeSkill & { set_as_default?: boolean; source_url?: string }>>('/skills/import-github', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   exportArchive: async (body: CreativeSkillInput) => {
     const response = await fetch(`${API_BASE}/skills/export`, { method: 'POST', headers: { ...authHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(skillRequestBody(body)) })
     if (!response.ok) {

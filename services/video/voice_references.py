@@ -284,27 +284,59 @@ async def resolve_voice_references(
             grouped[reference_id] = (kind, [subject])
         elif subject not in current[1]:
             current[1].append(subject)
-    if len(grouped) > capabilities.max_reference_audios:
-        raise HTTPException(
-            400,
-            detail=localized_message('当前模型单个镜头最多使用 {p1} 个不同音色，请合并或减少说话角色', p1=f'{capabilities.max_reference_audios}'),
-        )
+    if capabilities.max_reference_audios is not None:
+        if capabilities.max_reference_audios <= 0 and grouped:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+        if len(grouped) > capabilities.max_reference_audios:
+            raise HTTPException(
+                400,
+                detail=localized_message('当前模型单个镜头最多使用 {p1} 个不同音色，请合并或减少说话角色', p1=f'{capabilities.max_reference_audios}'),
+            )
 
     known_total_duration = 0.0
     for reference_id in grouped:
         reference = references[reference_id]
+        if reference.duration is None and isinstance(reference.audio_url, str) and reference.audio_url.startswith("/media/"):
+            from pathlib import Path
+            import asyncio
+            from config import settings
+            from services.video.reference_media import _audio_stream, _positive_float, _probe
+            media_root = Path(settings.MEDIA_PATH).resolve()
+            candidate = (media_root / Path(reference.audio_url.removeprefix("/media/")).as_posix()).resolve()
+            if media_root in candidate.parents and candidate.is_file():
+                if (
+                    capabilities.reference_audio_max_size_mb is not None
+                    and candidate.stat().st_size > capabilities.reference_audio_max_size_mb * 1024 * 1024
+                ):
+                    raise HTTPException(
+                        400,
+                        detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{capabilities.reference_audio_max_size_mb}'),
+                    )
+                try:
+                    probe = await asyncio.to_thread(_probe, candidate)
+                    stream = _audio_stream(probe) or {}
+                    probed = _positive_float(probe.get("format", {}).get("duration")) or _positive_float(stream.get("duration"))
+                    if probed and probed > 0:
+                        reference.duration = round(float(probed), 3)
+                        await AudioReference.filter(id=reference.id, duration__isnull=True).update(duration=reference.duration)
+                except HTTPException:
+                    pass
         if reference.duration is None:
             continue
         duration = float(reference.duration)
-        if not capabilities.reference_audio_duration_min <= duration <= capabilities.reference_audio_duration_max:
+        aud_max = capabilities.reference_audio_duration_max
+        if duration < capabilities.reference_audio_duration_min or (aud_max is not None and duration > aud_max):
             raise HTTPException(
                 400,
                 detail=(
-                    localized_message('音色“{p1}”时长为 {p3} 秒，当前模型要求单段参考音频为 {p5}-{p7} 秒', p1=f'{reference.nickname}', p3=f'{duration:g}', p5=f'{capabilities.reference_audio_duration_min}', p7=f'{capabilities.reference_audio_duration_max}')
+                    localized_message('音色“{p1}”时长为 {p3} 秒，当前模型要求单段参考音频为 {p5}-{p7} 秒', p1=f'{reference.nickname}', p3=f'{duration:g}', p5=f'{capabilities.reference_audio_duration_min}', p7=f'{aud_max if aud_max is not None else "∞"}')
                 ),
             )
         known_total_duration += duration
-    if known_total_duration > capabilities.reference_audio_total_duration_max + 0.001:
+    if (
+        capabilities.reference_audio_total_duration_max is not None
+        and known_total_duration > capabilities.reference_audio_total_duration_max + 0.001
+    ):
         raise HTTPException(
             400,
             detail=(

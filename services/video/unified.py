@@ -33,9 +33,20 @@ class VideoOutput(BaseModel):
 
 class VideoTask(BaseModel):
     id: str = Field(min_length=1)
-    status: Literal["queued", "in_progress", "completed", "failed"]
+    status: Literal["queued", "in_progress", "completed", "failed", "cancelled", "canceled", "expired"]
     progress: int = Field(default=0, ge=0, le=100)
     metadata: VideoOutput | None = None
+
+
+def _normalize_task_error(raw: Any, *, secret: str = "", trace: str | None = None) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        return cleaned or None
+    if isinstance(raw, dict):
+        return platform_error_text({"error": raw}, secret=secret, request_id=trace)
+    return None
 
 
 def _endpoint(base_url: str, task_id: str | None = None) -> str:
@@ -90,11 +101,41 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         error = data.get("error") if isinstance(data, dict) else None
         code = error.get("code") if isinstance(error, dict) else None
         # A rejected submission can carry a trace header even though no job was created.
-        if platform and submitting and response.status_code == 502 and code == "video_submit_failed":
+        _timeout_codes = {"gateway_timeout", "upstream_timeout", "request_timeout"}
+        _unaccepted_client_statuses = {400, 401, 402, 403, 404, 413, 415, 422, 429}
+        if platform and submitting and (
+            response.status_code in _unaccepted_client_statuses
+            or (
+                response.status_code == 502
+                and isinstance(code, str)
+                and code.strip()
+                and code.strip().lower() not in _timeout_codes
+            )
+        ):
             if platform_call:
                 from services.billing.platform import reject_unaccepted_call
                 await reject_unaccepted_call(platform_call)
-            raise VideoProviderError(localized_message("视频提交失败，平台未创建任务，请稍后重试。"), status_code=502)
+            trace_rejected = response.headers.get("x-cat-request-id") or request_id(response)
+            raw_msg = str(error.get("message") or "").strip() if isinstance(error, dict) else ""
+            is_opaque_trace = bool(raw_msg) and raw_msg.lower().startswith("internal-trace")
+            detail_rejected = (
+                platform_error_text(
+                    response_error_body(response),
+                    secret=self.config.api_key,
+                    status=response.status_code,
+                    request_id=trace_rejected,
+                )
+                if raw_msg and not is_opaque_trace
+                else localized_message("视频提交失败，平台未创建任务，请稍后重试。")
+                if response.status_code == 502
+                else platform_error_text(
+                    response_error_body(response),
+                    secret=self.config.api_key,
+                    status=response.status_code,
+                    request_id=trace_rejected,
+                )
+            )
+            raise VideoProviderError(detail_rejected, status_code=response.status_code, submission_uncertain=False)
         if platform_call:
             from services.billing.platform import capture_platform_response
             await capture_platform_response(platform_call, response)
@@ -106,9 +147,15 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
         if platform and not trace and isinstance(data, dict):
             trace = data.get("id")
         if platform and (response.status_code >= 400 or isinstance(data, dict)
-                         and (data.get("error") or data.get("status") == "failed")):
-            message = platform_error_text(response_error_body(response), secret=self.config.api_key,
-                                          status=response.status_code, request_id=trace)
+                         and (data.get("error") or data.get("status") in {"failed", "cancelled", "canceled", "expired"})):
+            if response.status_code < 400 and isinstance(data, dict) and not data.get("error") and data.get("billing_status") == "review":
+                return {**data, "error": None}
+            message = platform_error_text(
+                response_error_body(response),
+                secret=self.config.api_key,
+                status=response.status_code if response.status_code >= 400 else None,
+                request_id=trace,
+            )
             if response.status_code >= 400:
                 raise VideoProviderError(message, status_code=response.status_code,
                     submission_uncertain=submitting and (response.status_code >= 500 or response.status_code == 408))
@@ -120,8 +167,10 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
                 status_code=response.status_code)
         if not isinstance(data, dict):
             raise VideoProviderError(localized_message('视频接口返回了无效响应'), submission_uncertain=submitting)
-        if data.get("error"):
-            data = {**data, "error": public_task_error(data, public_provider_error(data, status_code=response.status_code,
+        nested_meta_error = (data.get("metadata") or {}).get("error") if isinstance(data.get("metadata"), dict) else None
+        if data.get("error") or nested_meta_error:
+            error_source = data if data.get("error") else {**data, "error": nested_meta_error}
+            data = {**data, "error": public_task_error(error_source, public_provider_error(error_source, status_code=response.status_code,
                 transport_request_id=trace, secrets=(self.config.api_key,), trusted_details=platform))}
         return data
 
@@ -187,11 +236,19 @@ class UnifiedVideoGenerator(BaseVideoGenerator):
             exclude = {"url"} if self.config.api_protocol == "novelvids" else {"url","last_frame_url"}
             return self._build_result(TaskStatusEnum.completed, progress=100, url=url,
                                       **task.metadata.model_dump(exclude_none=True,exclude=exclude))
-        if task.status == "failed":
-            message = data.get("error")
+        if task.status in {"failed", "cancelled", "canceled", "expired"}:
+            message = _normalize_task_error(data.get("error"), secret=self.config.api_key, trace=task.id)
+            if not message and isinstance(data.get("metadata"), dict):
+                message = _normalize_task_error(data["metadata"].get("error"), secret=self.config.api_key, trace=task.id)
             if not message and self.config.api_protocol == "novelvids" and data.get("billing_status") == "review":
                 message = localized_message('CAT API 返回生成失败，费用待核对。请求号：{p0}', p0=task.id)
-            message = message or localized_message('视频生成失败，请检查生成内容或联系管理员')
-            return self._build_result(TaskStatusEnum.failed, error=message)
+            if not message:
+                message = (
+                    localized_message('生成任务已取消')
+                    if task.status in {"cancelled", "canceled"}
+                    else localized_message('视频生成失败，请检查生成内容或联系管理员')
+                )
+            terminal_state = TaskStatusEnum.cancelled if task.status in {"cancelled", "canceled"} else TaskStatusEnum.failed
+            return self._build_result(terminal_state, error=message)
         status = TaskStatusEnum.queued if task.status == "queued" else TaskStatusEnum.running
         return self._build_result(status, progress=task.progress)

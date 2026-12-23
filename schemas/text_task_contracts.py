@@ -234,6 +234,8 @@ CONTRACTS = {
         })},
     }),
     'screenplay': _object({'screenplay': _STRING}),
+    'image': _object({'prompt': _STRING}),
+    'video': _object({'prompt': _STRING}),
 }
 
 
