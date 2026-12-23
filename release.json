@@ -1,9 +1,10 @@
 {
-  "version": "3.7.0",
+  "version": "3.9.0",
   "minimum": {
     "pixel_tier_images": "1.1.0"
   },
-  "summary": "工作台 3.7.0，支持 Cat Connect 一键授权与默认模型自动绑定、模型批量开关与统一倍率、参考音频自动编号引用、按分辨率限制视频时长及任务批量轮询与流式上传优化。",
-  "summary_en": "Studio 3.7.0 adds Cat Connect one-click authorization with automatic default binding, batch model toggles and rate multipliers, reference audio auto-mentions, per-resolution video duration caps, and batched task polling with streaming uploads.",
-  "update_format": 1
+  "summary": "工作台 3.9.0，包含本次合并的功能与修复。",
+  "summary_en": "Studio 3.9.0, including the merged features and fixes.",
+  "update_format": 1,
+  "source_commit": "d79fa31fd9de781cde5a9a9d32567ca1f574d74a"
 }
