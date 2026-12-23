@@ -345,6 +345,7 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
                 <Square :size="11" fill="currentColor" aria-hidden="true" />
               </button>
               <button
+                v-else
                 type="button"
                 class="agent-composer__send"
                 :class="{ 'is-ready': canSend || submitting }"

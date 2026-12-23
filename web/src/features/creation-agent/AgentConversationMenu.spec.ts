@@ -27,7 +27,8 @@ describe('会话列表', () => {
   it('keeps the current title and new-session action separate; filters and selects history', async () => {
     const wrapper = setup()
     expect(wrapper.get('[aria-label="对话记录"]').text()).toContain(rows[0]!.title)
-    expect(wrapper.get('[aria-label="新建对话"]').text()).toBe('新会话')
+    expect(wrapper.get('[aria-label="新建对话"]').attributes('title')).toBe('新建对话')
+    expect(wrapper.get('[aria-label="新建对话"]').text()).toBe('')
     await wrapper.get('[aria-label="对话记录"]').trigger('click')
     expect(wrapper.get('[aria-current="true"]').text()).toContain('当前会话')
     expect(wrapper.emitted('refresh')).toHaveLength(1)
