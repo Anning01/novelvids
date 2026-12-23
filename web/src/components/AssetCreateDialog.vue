@@ -2,6 +2,7 @@
 import { tr, dateLocale } from '@/i18n'
 import { appConfirm } from '@/shared/confirmDialog'
 import { imageReferenceCount } from '@/shared/assetImageDependencies'
+import { parseGenerationError } from '@/shared/generationError'
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
@@ -493,15 +494,18 @@ const canAnnotateCurrentImage = computed(() => Boolean(
   && !variantDraft.value?.is_new
   && !stageGenerating.value,
 ))
+const parsedGenerationError = computed(() =>
+  generationError.value ? parseGenerationError(generationError.value) : null,
+)
 const generationStatusText = computed(() => {
-  if (generationError.value) return tr('生成失败')
+  if (parsedGenerationError.value) return parsedGenerationError.value.title
   if (!generationBusy.value && props.externalGenerating) return tr('生成中')
   if (!generationTask.value) return tr('正在提交')
   if (generationTask.value.stage === 'waiting_dependencies') return tr('等待参考图')
   return historyStatus(generationTask.value.status)
 })
 const generationStatusMessage = computed(() => {
-  if (generationError.value) return generationError.value
+  if (parsedGenerationError.value) return parsedGenerationError.value.detail
   if (!generationBusy.value && props.externalGenerating) return tr('正在生成图像，完成后这里会自动显示最新结果。')
   if (!generationTask.value) return tr('正在保存当前配置并创建生成任务…')
   if (generationTask.value.stage === 'waiting_dependencies') return tr('参考图尚未就绪，生成或上传成功后自动继续。上游失败时会保持等待。')
@@ -894,11 +898,12 @@ function toggleHistoryError(recordId: string) {
 }
 
 function summarizedError(message: string) {
-  return isLongError(message) ? `${message.slice(0, 20).trimEnd()}...` : message
+  const friendly = parseGenerationError(message).summary
+  return friendly.length > 24 ? `${friendly.slice(0, 20).trimEnd()}...` : friendly
 }
 
 function isLongError(message: string) {
-  return message.length > 48
+  return parseGenerationError(message).hasTechnicalDetails || message.length > 48
 }
 
 function isCurrentGeneration(record: AssetGenerationRecord) {
@@ -1081,7 +1086,7 @@ async function generateAndTrack(assetId: number, variantId?: number, references:
     if (completed.status !== TaskStatusEnum.COMPLETED) {
       generationError.value = completed.error_message || (completed.status === TaskStatusEnum.CANCELLED ? tr('生成任务已取消') : tr('图片生成失败，请查看生成记录'))
       await loadGenerationHistory()
-      notice.error(generationError.value)
+      notice.error(parseGenerationError(generationError.value).summary)
       return
     }
 
@@ -1092,7 +1097,7 @@ async function generateAndTrack(assetId: number, variantId?: number, references:
     if (isAbortError(error)) return
     generationError.value = (error as Error).message || tr('生成任务提交失败')
     generationTask.value = null
-    notice.error(generationError.value)
+    notice.error(parseGenerationError(generationError.value).summary)
   } finally {
     if (generationController === controller) generationController = null
   }
@@ -2128,7 +2133,25 @@ onUnmounted(() => {
             <Transition name="asset-generation-status">
               <div v-if="(stageGenerating && generatedImage) || generationError" class="asset-generation-status" :class="{ 'is-error': generationError }" role="status" aria-live="polite">
                 <span><LoaderCircle v-if="!generationError" :size="17" /><CircleAlert v-else :size="17" /></span>
-                <div><strong>{{ generationStatusText }}</strong><small>{{ generationStatusMessage }}</small></div>
+                <div>
+                  <strong>{{ generationStatusText }}</strong>
+                  <small>{{ generationStatusMessage }}</small>
+                  <details v-if="parsedGenerationError?.hasTechnicalDetails" class="asset-generation-status__tech">
+                    <summary>{{ tr('查看技术详情') }}</summary>
+                    <dl v-if="parsedGenerationError.errorCode || parsedGenerationError.requestId || parsedGenerationError.httpStatus">
+                      <template v-if="parsedGenerationError.errorCode">
+                        <dt>{{ tr('错误码') }}</dt><dd>{{ parsedGenerationError.errorCode }}</dd>
+                      </template>
+                      <template v-if="parsedGenerationError.httpStatus">
+                        <dt>HTTP</dt><dd>{{ parsedGenerationError.httpStatus }}</dd>
+                      </template>
+                      <template v-if="parsedGenerationError.requestId">
+                        <dt>{{ tr('请求编号') }}</dt><dd>{{ parsedGenerationError.requestId }}</dd>
+                      </template>
+                    </dl>
+                    <p>{{ parsedGenerationError.raw }}</p>
+                  </details>
+                </div>
               </div>
             </Transition>
           </section>
@@ -2520,15 +2543,22 @@ onUnmounted(() => {
 .asset-generated-preview__generating > span:last-child { font-size: 9px; }
 .asset-generated-preview__loader { display: grid; width: 52px; height: 52px; place-items: center; border: 1px solid color-mix(in srgb,var(--app-accent) 14%,var(--app-border)); border-radius: 16px; color: var(--app-accent); background: var(--app-surface-raised); box-shadow: var(--app-shadow); }
 .asset-generated-preview__loader svg { animation: asset-library-spin .8s linear infinite; }
-.asset-generation-status { display: grid; min-width: 0; grid-template-columns: 32px minmax(0,1fr); align-items: center; gap: 9px; padding: 9px 10px; border-radius: 11px; color: var(--app-accent); background: var(--app-accent-soft); }
+.asset-generation-status { display: grid; min-width: 0; grid-template-columns: 32px minmax(0,1fr); align-items: start; gap: 10px; padding: 11px 12px; border-radius: 11px; color: var(--app-accent); background: var(--app-accent-soft); }
 .asset-generation-status > span { display: grid; width: 32px; height: 32px; place-items: center; border-radius: 9px; background: var(--app-surface); }
 .asset-generation-status svg { animation: asset-library-spin .8s linear infinite; }
-.asset-generation-status div { display: grid; min-width: 0; gap: 2px; }
-.asset-generation-status strong { font-size: 10px; }
-.asset-generation-status small { overflow: hidden; color: var(--app-text-secondary); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.asset-generation-status.is-error { color: var(--creation-danger); background: color-mix(in srgb,var(--creation-danger) 10%,var(--app-surface)); }
+.asset-generation-status div { display: grid; min-width: 0; gap: 4px; }
+.asset-generation-status strong { font-size: 13px; line-height: 1.4; }
+.asset-generation-status small { color: var(--app-text-secondary); font-size: 12px; line-height: 1.55; white-space: normal; overflow-wrap: anywhere; }
+.asset-generation-status.is-error { border: 1px solid color-mix(in srgb,var(--creation-danger) 24%,transparent); color: var(--creation-danger); background: color-mix(in srgb,var(--creation-danger) 8%,var(--app-surface)); }
 .asset-generation-status.is-error > span { background: var(--app-surface); }
 .asset-generation-status.is-error svg { animation: none; }
+.asset-generation-status__tech { margin-top: 2px; font-size: 11px; color: var(--app-text-secondary); }
+.asset-generation-status__tech summary { width: max-content; color: var(--app-text-secondary); cursor: pointer; user-select: none; }
+.asset-generation-status__tech summary:hover { color: var(--app-text); }
+.asset-generation-status__tech dl { display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 3px 10px; margin: 6px 0 0; }
+.asset-generation-status__tech dt { color: var(--app-text-secondary); }
+.asset-generation-status__tech dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.asset-generation-status__tech p { margin: 6px 0 0; padding: 7px 9px; border-radius: 7px; background: color-mix(in srgb,var(--app-text) 5%,var(--app-surface)); color: var(--app-text-secondary); font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
 .asset-generation-status-enter-active,.asset-generation-status-leave-active { transition: opacity .18s ease,transform .2s cubic-bezier(.2,.72,.2,1); }
 .asset-generation-status-enter-from,.asset-generation-status-leave-to { opacity: 0; transform: translateY(-5px); }
 .asset-generation-history { display: grid; gap: 10px; padding-top: 4px; }

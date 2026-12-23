@@ -21,10 +21,12 @@ const props = withDefaults(defineProps<{
   assets: Asset[]
   selectedAssetIds: number[]
   selectedVariantIds: SceneVariantBindings
+  chapterNumber?: number
   initialAssetId?: number
   selectionMode?: 'add' | 'replace'
   placement?: 'auto' | 'below'
 }>(), {
+  chapterNumber: undefined,
   initialAssetId: 0,
   selectionMode: 'add',
   placement: 'auto',
@@ -39,13 +41,38 @@ const PANEL_MAX_WIDTH = 520
 const panel = ref<HTMLElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const query = ref('')
+const scope = ref<'chapter' | 'all'>('chapter')
 const activeAssetId = ref(0)
 const position = ref({ top: 0, left: 0, width: PANEL_MAX_WIDTH, maxHeight: 460 })
 
 const normalizedQuery = computed(() => query.value.trim().toLocaleLowerCase())
+function isChapterAsset(asset: Asset) {
+  return props.chapterNumber !== undefined && (asset.source_chapters || []).includes(props.chapterNumber)
+}
+function isChapterVariant(variant: AssetVariant) {
+  return props.chapterNumber !== undefined && (variant.chapter_numbers || []).includes(props.chapterNumber)
+}
+function sortChapterFirst<T>(items: T[], matcher: (item: T) => boolean) {
+  if (props.chapterNumber === undefined) return items
+  return [...items].sort((left, right) => Number(matcher(right)) - Number(matcher(left)))
+}
+const chapterAssets = computed(() => {
+  if (props.chapterNumber === undefined) return props.assets
+  return sortChapterFirst(
+    props.assets.filter(asset => isChapterAsset(asset) || props.selectedAssetIds.includes(asset.id) || props.initialAssetId === asset.id),
+    isChapterAsset,
+  )
+})
+const hasOtherChapterAssets = computed(() => props.chapterNumber !== undefined && props.assets.some(asset => !isChapterAsset(asset)))
+const scopedAssets = computed(() => {
+  if (props.chapterNumber === undefined || scope.value === 'all' || normalizedQuery.value) {
+    return sortChapterFirst(props.assets, isChapterAsset)
+  }
+  return chapterAssets.value
+})
 const filteredAssets = computed(() => {
-  if (!normalizedQuery.value) return props.assets
-  return props.assets.filter(asset => {
+  if (!normalizedQuery.value) return scopedAssets.value
+  return scopedAssets.value.filter(asset => {
     const searchable = [
       asset.canonical_name,
       ...(asset.aliases || []),
@@ -62,12 +89,13 @@ const activeAsset = computed(() => (
 const visibleVariants = computed(() => {
   const asset = activeAsset.value
   if (!asset) return []
-  if (!normalizedQuery.value) return asset.variants || []
+  const ordered = sortChapterFirst(asset.variants || [], isChapterVariant)
+  if (!normalizedQuery.value) return ordered
   const assetMatches = [asset.canonical_name, ...(asset.aliases || [])]
     .some(value => value.toLocaleLowerCase().includes(normalizedQuery.value))
   return assetMatches
-    ? asset.variants || []
-    : (asset.variants || []).filter(variant => variant.name.toLocaleLowerCase().includes(normalizedQuery.value))
+    ? ordered
+    : ordered.filter(variant => variant.name.toLocaleLowerCase().includes(normalizedQuery.value))
 })
 const panelStyle = computed(() => ({
   top: `${position.value.top}px`,
@@ -185,7 +213,8 @@ watch(() => props.open, async open => {
     query.value = ''
     return
   }
-  activeAssetId.value = props.initialAssetId || props.selectedAssetIds[0] || props.assets[0]?.id || 0
+  scope.value = chapterAssets.value.length > 0 ? 'chapter' : 'all'
+  activeAssetId.value = props.initialAssetId || props.selectedAssetIds[0] || filteredAssets.value[0]?.id || 0
   await nextTick()
   updatePlacement()
   searchInput.value?.focus()
@@ -226,6 +255,10 @@ onBeforeUnmount(() => {
             <Search :size="17" />
             <input ref="searchInput" v-model="query" type="search" :placeholder="tr('搜索{p0}{p1}或衍生状态', { p0: selectionMode === 'replace' ? '替换' : '', p1: label })" @keydown.esc.stop="emit('close')">
           </label>
+          <div v-if="hasOtherChapterAssets" class="scene-asset-variant-picker__scope" role="group" :aria-label="tr('资产范围')">
+            <button type="button" :aria-pressed="scope === 'chapter'" :class="{ 'is-active': scope === 'chapter' }" @click="scope = 'chapter'">{{ tr('本集') }}</button>
+            <button type="button" :aria-pressed="scope === 'all'" :class="{ 'is-active': scope === 'all' }" @click="scope = 'all'">{{ tr('全部') }}</button>
+          </div>
           <AppButton type="button" variant="ghost" size="sm" icon-only :aria-label="tr('关闭资产选择器')" @click="emit('close')"><X :size="16" /></AppButton>
         </header>
 
@@ -239,7 +272,7 @@ onBeforeUnmount(() => {
               @click="selectAsset(asset.id)"
             >
               <span class="scene-asset-variant-picker__thumb"><ImageIcon :size="16" /><img v-if="assetThumbnail(asset)" :src="assetThumbnail(asset)" alt="" loading="lazy" decoding="async" @error="fallbackImage($event, assetOriginal(asset))"></span>
-              <span><strong>{{ asset.canonical_name }}</strong><small v-if="asset.variants?.length">{{ asset.variants.length }} {{ tr('个衍生状态') }}</small><small v-else>{{ tr('仅基础形态') }}</small></span>
+              <span><span class="scene-asset-variant-picker__title"><strong>{{ asset.canonical_name }}</strong><em v-if="(scope === 'all' || normalizedQuery) && isChapterAsset(asset)" class="scene-asset-variant-picker__badge">{{ tr('本集') }}</em></span><small v-if="asset.variants?.length">{{ asset.variants.length }} {{ tr('个衍生状态') }}</small><small v-else>{{ tr('仅基础形态') }}</small></span>
               <Check v-if="selectedAssetIds.includes(asset.id)" class="scene-asset-variant-picker__selected-mark" :size="14" />
               <ChevronRight v-else :size="15" />
             </button>
@@ -268,7 +301,7 @@ onBeforeUnmount(() => {
               @click="selectVariant(activeAsset.id, variant.id)"
             >
               <span class="scene-asset-variant-picker__thumb" :class="{ 'is-empty': !variantIsAvailable(variant) }"><ImageIcon :size="16" /><img v-if="variantThumbnail(activeAsset, variant)" :src="variantThumbnail(activeAsset, variant)" alt="" loading="lazy" decoding="async" @error="fallbackImage($event, variantOriginal(activeAsset, variant))"></span>
-              <span><strong>{{ activeAsset.canonical_name }} · {{ variant.name }}</strong><small>{{ variantIsAvailable(variant) ? (variant.description || tr('衍生形态')) : tr('尚未生成') }}</small></span>
+              <span><span class="scene-asset-variant-picker__title"><strong>{{ activeAsset.canonical_name }} · {{ variant.name }}</strong><em v-if="isChapterVariant(variant)" class="scene-asset-variant-picker__badge">{{ tr('本集') }}</em></span><small>{{ variantIsAvailable(variant) ? (variant.description || tr('衍生形态')) : tr('尚未生成') }}</small></span>
               <span class="scene-asset-variant-picker__check"><Check v-if="variantIsAvailable(variant) && isSelected(activeAsset.id, variant.id)" :size="14" /></span>
             </button>
             <p v-if="normalizedQuery && !visibleVariants.length">{{ tr('该主体没有匹配的衍生状态，可选择基础形态。') }}</p>
@@ -286,6 +319,12 @@ onBeforeUnmount(() => {
 .scene-asset-variant-picker__header label { display: flex; min-width: 0; min-height: 42px; flex: 1; align-items: center; gap: 9px; padding: 0 12px; border-radius: 10px; color: var(--app-text-muted); background: var(--app-surface); box-shadow: inset 0 0 0 1px var(--app-border-strong); }
 .scene-asset-variant-picker__header label:focus-within { color: var(--app-accent); box-shadow: inset 0 0 0 2px color-mix(in srgb,var(--app-accent) 36%,transparent); }
 .scene-asset-variant-picker__header input { min-width: 0; flex: 1; border: 0; outline: 0; color: var(--app-text); background: transparent; font: inherit; font-size: 12px; }
+.scene-asset-variant-picker__scope { display: inline-flex; flex-shrink: 0; align-items: center; gap: 2px; padding: 3px; border-radius: 9px; background: var(--app-surface-muted); box-shadow: inset 0 0 0 1px var(--app-border); }
+.scene-asset-variant-picker__scope button { width: auto; min-height: 28px; padding: 0 9px; border-radius: 7px; color: var(--app-text-muted); font-size: 11px; font-weight: 550; white-space: nowrap; transition: color 140ms ease,background 140ms ease; }
+.scene-asset-variant-picker__scope button:hover { color: var(--app-text); }
+.scene-asset-variant-picker__scope button.is-active { color: var(--app-accent); background: var(--app-surface-raised); box-shadow: 0 1px 2px rgb(15 23 42 / 8%); }
+.scene-asset-variant-picker__title { display: flex; min-width: 0; align-items: center; gap: 5px; }
+.scene-asset-variant-picker__badge { flex-shrink: 0; padding: 1px 5px; border-radius: 999px; color: var(--app-accent); background: var(--app-accent-soft); font-size: 9px; font-style: normal; font-weight: 600; line-height: 1.4; }
 .scene-asset-variant-picker__body { display: grid; min-height: 230px; overflow: hidden; grid-template-columns: minmax(190px,40%) minmax(0,1fr); }
 .scene-asset-variant-picker nav,.scene-asset-variant-picker__variants { min-height: 0; overflow-y: auto; padding: 8px; }
 .scene-asset-variant-picker nav,.scene-asset-variant-picker__variants { scrollbar-width: none; }

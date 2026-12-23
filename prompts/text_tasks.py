@@ -252,6 +252,7 @@ def scene_prompt_edit_method(method: dict) -> dict:
     return {**method, 'instructions': (
         '根据 instructions 修改 target.prompt，返回修改后的完整提示词。'
         '只调整用户要求的内容，保留其余画面、声音、时长与已有资产引用；重复文字按语义一起修改。'
+        '若修改后该分镜的画面事件范围、开场/结尾动作或出镜主体发生了变化，同步在 description 中返回与修改后画面一致的分镜描述；未变化时 description 返回 null。'
         '这是已有分镜的文本修改，不重新生成分镜结构，不新增资产，不返回替换片段。\n'
         + method['instructions'])}
 

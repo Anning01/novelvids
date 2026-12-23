@@ -152,7 +152,7 @@ function openVoicePicker(wrapper: Awaited<ReturnType<typeof mountPage>>) {
 }
 
 describe('分镜角色音色选择', () => {
-  it.each([AssetTypeEnum.PERSON, AssetTypeEnum.SCENE, AssetTypeEnum.ITEM])('limits add/replace picker to chapter candidates while keeping saved bindings (%s)', async assetType => {
+  it.each([AssetTypeEnum.PERSON, AssetTypeEnum.SCENE, AssetTypeEnum.ITEM])('passes all project assets and chapter number to picker so cross-episode variants remain selectable (%s)', async assetType => {
     const response = bootstrap(null)
     const current = { ...character, asset_type: assetType, variants: [variant,
       { ...variant, id: 102, name: '第二章形态', chapter_numbers: [2] },
@@ -168,8 +168,9 @@ describe('分镜角色音色选择', () => {
     await flushPromises()
     const pickers = wrapper.findAllComponents(SceneAssetVariantPicker)
     const picker = pickers.find(item => item.props('assets').some(asset => asset.id === current.id))!
-    expect(picker.props('assets').map(asset => asset.id)).toEqual([current.id])
-    expect(picker.props('assets')[0]!.variants?.map(form => form.id)).toEqual([variant.id])
+    expect(picker.props('chapterNumber')).toBe(1)
+    expect(picker.props('assets').map(asset => asset.id)).toEqual([current.id, historical.id, 12])
+    expect(picker.props('assets')[0]!.variants?.map(form => form.id)).toEqual([variant.id, 102, 103])
     expect(picker.props('selectedAssetIds')).toEqual([historical.id])
     expect(wrapper.findAll('.asset-name-button').map(item => item.text())).toEqual(['旧镜头资产 · 旧形态'])
     expect(response.data.assets[0]!.variants).toHaveLength(3)

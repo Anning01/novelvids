@@ -280,7 +280,7 @@ it.each(['', '我的空项目'])('creates a blank project with an optional title
   await wrapper.get('form').trigger('submit')
   await flushPromises()
   const payload = vi.mocked(api.createNovel).mock.calls[0]?.[0]
-  expect(payload).toMatchObject({ name: title || '新项目', author: '人工创建', content: '', aspect_ratio: '9:16' })
+  expect(payload).toMatchObject({ name: title || '新项目', author: 'Agent 创建', content: '', aspect_ratio: '9:16' })
   expect(payload).not.toHaveProperty('source_kind')
   expect(payload).not.toHaveProperty('source_key')
   expect(payload).not.toHaveProperty('source_filename')

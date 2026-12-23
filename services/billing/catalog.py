@@ -107,6 +107,12 @@ ASR_PRICING: dict[str, dict] = {
         "billing_unit": "minute",
         "price_per_minute": 0.015,
     },
+    "volc.seedasr.sauc.duration": {
+        "type": "asr",
+        "currency": "CNY",
+        "billing_unit": "minute",
+        "price_per_minute": 0.016667,
+    },
 }
 
 # SeedAudio-1.5 模型（火山方舟刊例价：含视频多模态参考生音频 6.00 元/分钟，视频翻配 4.00 元/分钟）

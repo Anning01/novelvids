@@ -240,7 +240,7 @@ async function loadTargets(more = false) {
     const addedOptions = [
       ...(scenes?.data.items ?? []).map(scene => {
         const sheet = (scene.metadata as { storyboard_sheet?: { image_url?: string } } | undefined)?.storyboard_sheet
-        return { key: `scene:${scene.id}`, target: { kind: 'scene' as const, id: scene.id }, label: tr('镜头 {p0} · {p1}', { p0: scene.sequence, p1: scene.description || tr('未命名') }), imageUrl: sheet?.image_url || null }
+        return { key: `scene:${scene.id}`, target: { kind: 'scene' as const, id: scene.id }, label: tr('分镜 {p0} · {p1}', { p0: scene.sequence, p1: scene.description || tr('未命名') }), imageUrl: sheet?.image_url || null }
       }), ...assetOptions,
     ]
     options.value = more ? [...options.value, ...addedOptions] : addedOptions
@@ -579,6 +579,7 @@ onMounted(() => {
         ref="composer"
         v-model="draft"
         v-model:model-id="modelId"
+        :novel-id="projectId"
         :models="store.capabilities?.models || []"
         :slash-skills="phaseSkills"
         :disabled="!ready || store.loading || store.sessionBusy || operationBusy || suspended"

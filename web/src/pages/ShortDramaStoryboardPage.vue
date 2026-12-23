@@ -82,7 +82,7 @@ import { notice } from '@/shared/notice'
 import { episodeDisplayLabel, stripChapterOrdinal } from '@/shared/chapterTitle'
 import { chapterHasCompletedVideo } from '@/shared/chapterVideoTimeline'
 import { resolveSceneGenerationState, type SceneStatusRailItem } from '@/shared/sceneGenerationStatus'
-import { chapterAssetCandidates, replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
+import { replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
 import { readVideoReferenceMedia as readReferenceMedia, buildVideoInputImageReferences, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
 import { isSystemReferenceMedia, normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { readShortDramaSettings } from '@/shared/shortDramaProject'
@@ -332,7 +332,7 @@ let programmaticSceneId = 0
 const sceneAutoSaveTimers = new Map<number, ReturnType<typeof setTimeout>>()
 const sceneSaveQueues = new Map<number, Promise<boolean>>()
 
-const isAgent = computed(() => project.value?.creationMode === 'agent')
+const isAgent = computed(() => true)
 const workspaceView = computed<'workflow' | 'storyboard'>(() => route.query.view === 'workflow' ? 'workflow' : 'storyboard')
 const workbenchStore = useWorkbenchStore()
 const assistantTargets = computed<AgentTarget[]>(() => {
@@ -381,8 +381,21 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         sceneAutoSaveTimers.delete(old.id)
         // Retain orphaned drafts for a subsequent restore; never autosave them.
       }
+      const isReverted = changes.every(change => Boolean(change.reverted_at))
+      const createdSceneIds = isReverted
+        ? []
+        : targets.filter(target => target.kind === 'scene' && target.operation === 'create').map(target => target.target_id)
       assets.value = result.assets; scenes.value = result.scenes; videos.value = result.videos
-      if (!scenes.value.some(scene => scene.id === activeSceneId.value)) activeSceneId.value = scenes.value[0]?.id || 0
+      if (createdSceneIds.length) {
+        const firstCreated = scenes.value.find(scene => createdSceneIds.includes(scene.id))
+        if (firstCreated) {
+          activeSceneId.value = firstCreated.id
+          const createdSeqs = scenes.value.filter(scene => createdSceneIds.includes(scene.id)).map(scene => scene.sequence).join('、')
+          notice.success(tr('已新增分镜 {p0}，原有分镜已完整保留并自动顺延', { p0: createdSeqs }))
+        }
+      } else if (!scenes.value.some(scene => scene.id === activeSceneId.value)) {
+        activeSceneId.value = scenes.value[0]?.id || 0
+      }
       if (conflicts.length) notice.info(tr('{p0} 的调整已保存，本地编辑草稿已保留，请检查后再保存。', { p0: conflicts.join('、') }))
       if (workspaceView.value === 'workflow') await workbenchStore.refreshAgentObjects()
       void nextTick(setupSceneTracking)
@@ -397,7 +410,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         const timer = sceneAutoSaveTimers.get(id)
         if (timer) clearTimeout(timer)
         sceneAutoSaveTimers.delete(id)
-        notice.info(tr('镜头 {p0} 的助手修改已保存。你的本地草稿已保留，请检查后再保存。', { p0: current.sequence }))
+        notice.info(tr('分镜 {p0} 的助手修改已保存。你的本地草稿已保留，请检查后再保存。', { p0: current.sequence }))
       } else if (draft) { draft.prompt = updated.prompt || ''; draft.basePrompt = updated.prompt ?? null }
       scenes.value = scenes.value.map(scene => scene.id === id ? updated : scene)
     }
@@ -525,7 +538,7 @@ const assetGroups = computed(() => [
   { type: AssetTypeEnum.PERSON, get label() { return tr('出镜角色') }, icon: UsersRound, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.PERSON) },
   { type: AssetTypeEnum.SCENE, get label() { return tr('分镜场景') }, icon: ImageIcon, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.SCENE) },
   { type: AssetTypeEnum.ITEM, get label() { return tr('场景道具') }, icon: Boxes, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.ITEM) },
-].map(group => ({ ...group, candidates: chapterAssetCandidates(group.items, activeChapter.value?.number) })))
+])
 
 async function persistVideoModelPreference(modelId: number) {
   try {
@@ -1892,7 +1905,7 @@ async function createManualScene(chapterId = activeChapterId.value) {
     const created = (await api.createScene({
       chapter_id: chapter.id,
       sequence: nextManualSceneSequence(scenes.value),
-      description: stripChapterOrdinal(chapter.name) || tr('新分镜'),
+      description: '',
       prompt: '',
       duration: 6,
     })).data
@@ -1905,7 +1918,7 @@ async function createManualScene(chapterId = activeChapterId.value) {
     activeSceneId.value = created.id
     regenerateSetupOpen.value = false
     videos.value[created.id] = []
-    initializeSceneDrafts([created])
+    sceneDrafts.value[created.id] = makeSceneDraft(created)
     void nextTick(setupSceneTracking)
     // 人工模式创建分镜后切到故事板视图，直接展示空白分镜操作框
     if (workspaceView.value === 'workflow') selectWorkspaceView('storyboard')
@@ -2101,11 +2114,6 @@ async function loadChapter(chapterId: number) {
     void api.latestVideoBatch(chapterId).then(response => {
       if (alive && loadVersion === chapterLoadVersion && response.data) void monitorVideoBatch(response.data.id)
     }).catch(() => { /* Video polling remains available if batch status is temporarily unavailable. */ })
-    if (!result.scenes.length && !isAgent.value) {
-      // Agent 模式不再自动生成分镜：进入分镜页后由用户点击「生成全部分镜」触发，
-      // 避免一进页面就自动消耗生成额度。人工模式仍自动创建首个空分镜。
-      await createManualScene(chapterId)
-    }
   } catch (error) {
     if (loadVersion !== chapterLoadVersion || activeChapterId.value !== chapterId) return
     const message = (error as Error).message
@@ -2131,7 +2139,7 @@ async function load() {
       resolution: settings.resolution || '720p',
       style: settings.style || tr('写实通用'),
       workflowKind: novelResponse.data.workflow_kind,
-      creationMode: novelResponse.data.author?.includes('Agent') ? 'agent' : 'manual',
+      creationMode: 'agent',
     }
     shotDurationMax.value = novelResponse.data.shot_duration_max ?? 15
     chapters.value = chapterResponse.data.items
@@ -2355,15 +2363,6 @@ function useSavedSheet(scene: Scene) {
 function modelDrafts(scene: Scene) {
   return Array.from(modelPromptTexts(scene), ([model, text]) => ({model, text,
     label: videoModels.value.find(item => item.model_type === model)?.name || model}))
-}
-
-function previewModelDraft(scene: Scene, model: string, prompt: string) {
-  const sheet = sheetReference(scene)
-  const draft = draftFor(scene)
-  if (draft.videoGenerationMode !== 'reference') return prompt
-  let text = boundPrompt(prompt, scene, model, draft.sheetExcluded)
-  if (sheet) text = text.replace(videoReferenceMentionSyntax(sheet), tr('逐镜线稿故事版'))
-  return scene.blocking_reference ? text.replace(videoReferenceMentionSyntax(scene.blocking_reference), tr('空间定位图')) : text
 }
 
 function selectPromptVersion(scene: Scene, prompt: string, model: string) {
@@ -3229,7 +3228,7 @@ onBeforeUnmount(() => {
         />
         <header v-if="workspaceView === 'storyboard'" class="chapter-toolbar">
           <button type="button" class="chapter-summary" :disabled="!activeChapter" :aria-label="tr('查看并编辑当前章节详情')" @click="openChapterDetails">
-            <span :class="{ 'is-agent': isAgent }">{{ isAgent ? 'AGENT STORYBOARD' : 'MANUAL STORYBOARD' }}</span>
+            <span class="is-agent">AGENT STORYBOARD</span>
             <h1>{{ activeChapter ? episodeDisplayLabel(activeChapter) : tr('分镜制作') }}</h1>
             <p>{{ (activeChapter?.screenplay || activeChapter?.content)?.slice(0, 120) }}</p>
             <small>{{ tr('点击查看详情') }}</small>
@@ -3254,10 +3253,9 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="loading || generatingStoryboard || waitingAnalysis" class="storyboard-state"><LoaderCircle class="storyboard-state__spinner" :size="28" /><strong>{{ generatingStoryboard ? tr('Agent 正在生成第 {p0} 集的全部分镜', { p0: activeChapter?.number || '-' }) : waitingAnalysis ? tr('项目分析尚未完成') : tr('正在读取第 {p0} 集分镜', { p0: activeChapter?.number || '-' }) }}</strong><p>{{ generatingStoryboard ? tr('仅处理当前选中的这一集，不会自动生成其他集。') : waitingAnalysis ? tr('AI 正在理解书稿并生成封面，完成后将自动生成本集分镜，请稍候…') : tr('正在准备本集章节、资产和视频信息。') }}</p></div>
-        <div v-else-if="generationError && !scenes.length && (!isAgent || canReconnectStoryboard)" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ canReconnectStoryboard ? tr('生成进度暂时断开') : tr('暂时无法生成分镜') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><AppButton variant="primary" size="sm" @click="isAgent ? retryStoryboard() : createManualScene()">{{ canReconnectStoryboard ? tr('重新连接') : tr('重试') }}</AppButton></div></div>
-        <div v-else-if="!isAgent && !scenes.length" class="storyboard-state"><Clapperboard :size="28" /><strong>{{ tr('还没有分镜') }}</strong><p>{{ tr('从第一个分镜开始，逐步搭建你的镜头列表。') }}</p><AppButton variant="primary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" />{{ creatingManualScene ? tr('创建中') : tr('创建第一个分镜') }}</AppButton></div>
+        <div v-else-if="generationError && !scenes.length && canReconnectStoryboard" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ tr('生成进度暂时断开') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><AppButton variant="primary" size="sm" @click="retryStoryboard()">{{ tr('重新连接') }}</AppButton></div></div>
         <StoryboardGeneratePanel
-          v-else-if="isAgent && (!scenes.length || regenerateSetupOpen)"
+          v-else-if="!scenes.length || regenerateSetupOpen"
           :project-id="projectId"
           :chapter="activeChapter"
           :video-models="videoModels"
@@ -3304,7 +3302,7 @@ onBeforeUnmount(() => {
                 <h2>{{ tr('分镜信息') }}</h2>
                 <label><span>{{ tr('分镜描述') }}</span><textarea :value="draftFor(scene).description" rows="5" :placeholder="tr('请输入分镜描述')" @input="updateSceneText(scene, 'description', $event)" /></label>
                 <section v-for="group in assetGroups" :key="group.type" class="shot-assets">
-                  <header><span><component :is="group.icon" :size="15" />{{ group.label }}</span><span><small>{{ selectedAssetsFor(scene, group).length }}/{{ group.candidates.reduce((sum, asset) => sum + 1 + (asset.variants?.length || 0), 0) }}</small><AppButton :id="`asset-picker-trigger-${assetPickerKey(scene, group.type)}`" variant="ghost" size="sm" icon-only :aria-label="tr('选择{p0}及衍生状态', { p0: group.label })" @click="toggleAssetPicker(scene, group.type)"><Plus :size="15" /></AppButton></span></header>
+                  <header><span><component :is="group.icon" :size="15" />{{ group.label }}</span><span><small>{{ selectedAssetsFor(scene, group).length }}/{{ group.items.reduce((sum, asset) => sum + 1 + (asset.variants?.length || 0), 0) }}</small><AppButton :id="`asset-picker-trigger-${assetPickerKey(scene, group.type)}`" variant="ghost" size="sm" icon-only :aria-label="tr('选择{p0}及衍生状态', { p0: group.label })" @click="toggleAssetPicker(scene, group.type)"><Plus :size="15" /></AppButton></span></header>
                   <div v-if="selectedAssetsFor(scene, group).length" class="selected-assets">
                     <StoryboardAssetCard v-for="asset in selectedAssetsFor(scene, group)" :key="assetActionKey(scene, asset)"
                       :asset-id="asset.id" :label="selectedAssetLabel(scene, asset)" :icon="group.icon"
@@ -3326,7 +3324,8 @@ onBeforeUnmount(() => {
                     :open="openAssetPickerKey === assetPickerKey(scene, group.type)"
                     :anchor-id="assetPickerAnchorId(scene, group.type)"
                     :label="group.label"
-                    :assets="group.candidates"
+                    :assets="group.items"
+                    :chapter-number="activeChapter?.number"
                     :selected-asset-ids="draftFor(scene).selectedAssetIds"
                     :selected-variant-ids="resolvedSelectedVariantIdsFor(scene)"
                     :initial-asset-id="assetPickerFocusIds[assetPickerKey(scene, group.type)] || 0"
@@ -3387,9 +3386,6 @@ onBeforeUnmount(() => {
                   @choose-library="addLibraryReferences(scene, $event)"
                   @remove="removeReferenceMedia(scene, $event)"
                 />
-                <div v-for="version in modelDrafts(scene).filter(item => !videoModels.some(model => model.model_type === item.model))" :key="version.model" class="model-optimized-prompt">
-                  <details><summary>{{ tr('模型专项稿') }} · {{ version.label }}</summary><p>{{ previewModelDraft(scene, version.model, version.text) }}</p></details>
-                </div>
                 <ScenePromptEditor
                   :model-value="draftFor(scene).prompt"
                   :options="promptMentionOptions(scene)"

@@ -287,10 +287,16 @@ def bind_storyboard_candidates(contract: dict, entities: list[dict]) -> dict:
 
 
 def scene_prompt_edit_contract():
-    return {'name': 'scene_prompt_edit', 'schema': _object({'prompt': {
-        'type': 'string', 'minLength': 1,
-        'description': '修改后的完整分镜提示词，包含未修改的内容。',
-    }})}
+    return {'name': 'scene_prompt_edit', 'schema': _object({
+        'prompt': {
+            'type': 'string', 'minLength': 1,
+            'description': '修改后的完整分镜提示词，包含未修改的内容。',
+        },
+        'description': _nullable({
+            'type': 'string', 'minLength': 1,
+            'description': '当分镜画面段落、开场/结尾事件或出镜主体发生变化时，返回准确概括修改后分镜画面的简短分镜描述；若仅做光影/措辞微调且分镜剧情摘要无需改变，返回 null。',
+        }),
+    })}
 
 
 def scene_prompt_batch_contract(scene_ids):

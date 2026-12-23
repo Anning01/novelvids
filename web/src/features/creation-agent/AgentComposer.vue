@@ -5,9 +5,10 @@ import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { XSender } from 'vue-element-plus-x'
-import { ArrowUp, Blocks, LoaderCircle, Square } from 'lucide-vue-next'
+import { ArrowUp, Blocks, LoaderCircle, Mic, Square, X } from 'lucide-vue-next'
 import type { CreativeSkill } from './skillsApi'
 import type { AgentCapabilities } from './types'
+import { useVoiceInput } from './useVoiceInput'
 
 const MIN_PROMPT_HEIGHT = 60
 const MAX_PROMPT_HEIGHT = 240
@@ -16,6 +17,7 @@ const props = defineProps<{
   modelValue: string
   modelId: string
   models: AgentCapabilities['models']
+  novelId?: number
   slashSkills?: CreativeSkill[]
   disabled: boolean
   busy: boolean
@@ -141,6 +143,61 @@ function submit() {
   if (canSend.value) emit('submit', props.modelValue.trim())
 }
 
+let voiceBaseText: string | null = null
+
+function composeVoiceDraft(base: string, spoken: string) {
+  if (!spoken) return base
+  if (!base.trim()) return spoken
+  return `${base.replace(/[ \t]+$/, '')}${/\n$/.test(base) ? '' : ' '}${spoken}`
+}
+
+function applyVoicePartial(text: string) {
+  if (voiceBaseText === null) voiceBaseText = props.modelValue
+  const next = composeVoiceDraft(voiceBaseText, text)
+  emit('update:modelValue', next)
+  updateSlashDetection(next)
+}
+
+function applyVoiceFinal(text: string) {
+  const base = voiceBaseText ?? props.modelValue
+  voiceBaseText = null
+  const next = composeVoiceDraft(base, text)
+  emit('update:modelValue', next)
+  updateSlashDetection(next)
+  void nextTick(() => focus())
+}
+
+function revertVoiceDraft() {
+  if (voiceBaseText !== null) {
+    const base = voiceBaseText
+    voiceBaseText = null
+    emit('update:modelValue', base)
+    updateSlashDetection(base)
+  }
+}
+
+const voice = useVoiceInput({
+  getNovelId: () => props.novelId,
+  getModelId: () => props.modelId,
+  onPartial: applyVoicePartial,
+  onTranscribed: applyVoiceFinal,
+  onCancel: revertVoiceDraft,
+})
+
+function toggleVoice() {
+  if (voice.status.value === 'idle') {
+    voiceBaseText = props.modelValue
+  }
+  voice.toggle()
+}
+
+const voiceButtonLabel = computed(() => {
+  if (voice.status.value === 'connecting') return tr('正在连接麦克风')
+  if (voice.status.value === 'recording') return tr('结束语音输入')
+  if (voice.status.value === 'polishing') return tr('处理中')
+  return tr('语音输入')
+})
+
 function focus() { sender.value?.focus('last') }
 defineExpose({ focus })
 watch(() => props.modelValue, restore)
@@ -218,6 +275,17 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
       >
         <template #action-list><span /></template>
         <template #footer>
+          <div
+            v-if="voice.error.value && voice.status.value === 'idle'"
+            class="agent-composer__voice-error"
+            role="status"
+            aria-live="polite"
+          >
+            <span>{{ voice.error.value }}</span>
+            <button type="button" class="agent-composer__voice-dismiss" :aria-label="tr('关闭语音提示')" @click="voice.clearError()">
+              <X :size="13" aria-hidden="true" />
+            </button>
+          </div>
           <div class="agent-composer__tools">
             <div class="agent-composer__choices">
               <slot name="tools" />
@@ -235,6 +303,37 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
                 :disabled="busy || submitting || !models.length"
                 @update:model-value="emit('update:modelId', $event)"
               />
+              <button
+                v-if="voice.status.value === 'recording'"
+                type="button"
+                class="agent-composer__voice-cancel"
+                :aria-label="tr('取消语音输入')"
+                :title="tr('取消')"
+                @click="voice.cancel()"
+              >
+                <X :size="13" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                class="agent-composer__voice"
+                :class="{
+                  'is-recording': voice.status.value === 'recording',
+                  'is-transcribing': voice.status.value === 'connecting' || voice.status.value === 'polishing',
+                }"
+                :aria-label="voiceButtonLabel"
+                :aria-pressed="voice.status.value === 'recording'"
+                :title="voiceButtonLabel"
+                :disabled="disabled || submitting || voice.status.value === 'connecting' || voice.status.value === 'polishing'"
+                @click="toggleVoice"
+              >
+                <LoaderCircle v-if="voice.status.value === 'connecting' || voice.status.value === 'polishing'" :size="14" class="is-spin" aria-hidden="true" />
+                <template v-else-if="voice.status.value === 'recording'">
+                  <span class="agent-composer__voice-dot" aria-hidden="true" />
+                  <span class="agent-composer__voice-timer">{{ voice.formattedElapsed.value }}</span>
+                  <Square :size="9" fill="currentColor" aria-hidden="true" />
+                </template>
+                <Mic v-else :size="15" aria-hidden="true" />
+              </button>
               <button
                 v-if="busy"
                 type="button"
@@ -404,6 +503,122 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
 }
 .agent-composer__model {
   max-width: 172px;
+}
+.agent-composer__voice-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: color-mix(in srgb, #ef4444 8%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, #ef4444 26%, transparent);
+  color: color-mix(in srgb, #ef4444 82%, var(--app-text));
+}
+.agent-composer__voice-error > span {
+  flex: 1;
+  min-width: 0;
+}
+.agent-composer__voice-dismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.78;
+  cursor: pointer;
+}
+.agent-composer__voice-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--app-text) 8%, transparent);
+}
+.agent-composer__voice-cancel {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--app-text) 56%, var(--app-surface));
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.agent-composer__voice-cancel:hover {
+  background: color-mix(in srgb, var(--app-text) 8%, transparent);
+  color: var(--app-text);
+}
+.agent-composer__voice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 6%, transparent);
+  color: color-mix(in srgb, var(--app-text) 72%, var(--app-surface));
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, padding 0.15s ease, transform 0.15s ease;
+}
+.agent-composer__voice:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--app-text) 11%, transparent);
+  color: var(--app-text);
+}
+.agent-composer__voice:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--app-accent, #7c5cf6) 65%, transparent);
+  outline-offset: 2px;
+}
+.agent-composer__voice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.agent-composer__voice.is-recording {
+  padding: 0 9px;
+  background: #ef4444;
+  border-color: color-mix(in srgb, #ef4444 55%, transparent);
+  color: #fff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #ef4444 20%, transparent);
+}
+.agent-composer__voice.is-recording:hover:not(:disabled) {
+  background: #dc2626;
+  color: #fff;
+}
+.agent-composer__voice-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #fff;
+  animation: composer-voice-pulse 1.1s ease-in-out infinite;
+}
+.agent-composer__voice-timer {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.agent-composer__voice.is-transcribing {
+  background: color-mix(in srgb, var(--app-accent, #7c5cf6) 14%, transparent);
+  color: var(--app-accent, #7c5cf6);
+}
+.agent-composer__voice:active:not(:disabled) {
+  transform: scale(0.94);
+}
+@keyframes composer-voice-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }
 .agent-composer__stop {
   display: grid;

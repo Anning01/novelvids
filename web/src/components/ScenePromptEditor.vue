@@ -68,6 +68,41 @@ const playingAudioMentionId = ref('')
 let playingAudio: HTMLAudioElement | null = null
 
 const DURATION_MENTION_PATTERN = new RegExp(DURATION_MENTION_SOURCE, 'g')
+const MAX_UNDO_HISTORY = 100
+let historyEntries: string[] = [props.modelValue]
+let historyIndex = 0
+let lastTypingCommitAt = 0
+let applyingHistory = false
+let trackedSceneId: number | undefined = props.scene?.id
+
+function resetHistory(initialValue = props.modelValue) {
+  trackedSceneId = props.scene?.id
+  historyEntries = [initialValue]
+  historyIndex = 0
+  lastTypingCommitAt = 0
+}
+
+function recordHistory(value: string, mergeTyping = false) {
+  if (applyingHistory) return
+  const current = historyEntries[historyIndex]
+  if (value === current) return
+  historyEntries = historyEntries.slice(0, historyIndex + 1)
+  const now = Date.now()
+  if (
+    mergeTyping
+    && historyIndex > 0
+    && now - lastTypingCommitAt < 450
+    && !value.slice(-1).includes('\n')
+    && Math.abs(value.length - (current?.length ?? 0)) <= 6
+  ) {
+    historyEntries[historyIndex] = value
+  } else {
+    historyEntries.push(value)
+    if (historyEntries.length > MAX_UNDO_HISTORY) historyEntries.shift()
+    historyIndex = historyEntries.length - 1
+  }
+  lastTypingCommitAt = mergeTyping ? now : 0
+}
 
 const { image: blockingImage } = useSceneBlockingMap(() =>
   props.options.some(option => option.blockingPreview) ? props.scene : undefined)
@@ -331,9 +366,172 @@ function editorValue() {
     .replace(/\n$/, '')
 }
 
-function emitEditorValue() {
+function emitEditorValue(mergeTyping = false) {
   const value = editorValue()
+  recordHistory(value, mergeTyping)
   if (value !== props.modelValue) emit('update:modelValue', value)
+}
+
+function serializedOffsetForPoint(root: HTMLElement, targetContainer: Node, targetOffset: number): number {
+  let count = 0
+  let found = false
+  function walk(node: Node) {
+    if (found) return
+    if (node === targetContainer) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        count += Math.min(targetOffset, (node.textContent || '').replace(/\u00a0/g, ' ').length)
+      } else {
+        const limit = Math.min(targetOffset, node.childNodes.length)
+        for (let i = 0; i < limit; i++) {
+          count += serializeNode(node.childNodes[i]!).replace(/\u00a0/g, ' ').length
+        }
+      }
+      found = true
+      return
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      count += (node.textContent || '').replace(/\u00a0/g, ' ').length
+      return
+    }
+    if (!(node instanceof HTMLElement)) return
+    if (node.dataset.syntax) {
+      if (node.contains(targetContainer)) {
+        count += targetOffset > 0 ? node.dataset.syntax.length : 0
+        found = true
+      } else {
+        count += node.dataset.syntax.length
+      }
+      return
+    }
+    if (node.tagName === 'BR') {
+      count += 1
+      return
+    }
+    for (const child of node.childNodes) {
+      walk(child)
+      if (found) return
+    }
+    if (node.tagName === 'DIV' || node.tagName === 'P') count += 1
+  }
+  walk(root)
+  return count
+}
+
+function currentSerializedSelection(): { start: number; end: number } | null {
+  const root = editor.value
+  const selection = window.getSelection()
+  if (!root || !selection?.rangeCount) return null
+  const range = selection.getRangeAt(0)
+  if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null
+  const a = serializedOffsetForPoint(root, range.startContainer, range.startOffset)
+  const b = range.collapsed ? a : serializedOffsetForPoint(root, range.endContainer, range.endOffset)
+  return a <= b ? { start: a, end: b } : { start: b, end: a }
+}
+
+function placeCaretAtSerializedOffset(targetOffset: number) {
+  const root = editor.value
+  const selection = window.getSelection()
+  if (!root || !selection) return
+  let remaining = Math.max(0, targetOffset)
+  const range = document.createRange()
+  let placed = false
+
+  function locate(parent: Node): boolean {
+    for (const child of parent.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        const len = (child.textContent || '').length
+        if (remaining <= len) {
+          range.setStart(child, remaining)
+          range.collapse(true)
+          placed = true
+          return true
+        }
+        remaining -= len
+      } else if (child instanceof HTMLElement) {
+        if (child.dataset.syntax) {
+          const len = child.dataset.syntax.length
+          if (remaining === 0) {
+            range.setStartBefore(child)
+            range.collapse(true)
+            placed = true
+            return true
+          }
+          if (remaining <= len) {
+            range.setStartAfter(child)
+            range.collapse(true)
+            placed = true
+            return true
+          }
+          remaining -= len
+        } else if (child.tagName === 'BR') {
+          if (remaining === 0) {
+            range.setStartBefore(child)
+            range.collapse(true)
+            placed = true
+            return true
+          }
+          remaining -= 1
+          if (remaining === 0) {
+            range.setStartAfter(child)
+            range.collapse(true)
+            placed = true
+            return true
+          }
+        } else if (locate(child)) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  locate(root)
+  if (!placed) {
+    range.selectNodeContents(root)
+    range.collapse(false)
+  }
+  selection.removeAllRanges()
+  selection.addRange(range)
+}
+
+function applyHistoryStep(delta: -1 | 1): boolean {
+  const currentDom = editorValue()
+  if (delta === -1 && currentDom !== historyEntries[historyIndex]) {
+    recordHistory(currentDom, false)
+  }
+  const nextIndex = historyIndex + delta
+  if (nextIndex < 0 || nextIndex >= historyEntries.length) return false
+  applyingHistory = true
+  try {
+    historyIndex = nextIndex
+    const target = historyEntries[historyIndex] ?? ''
+    menuOpen.value = false
+    closeDurationEditor()
+    renderValue(target)
+    editor.value?.focus()
+    placeCaretAtSerializedOffset(target.length)
+    if (target !== props.modelValue) emit('update:modelValue', target)
+    return true
+  } finally {
+    applyingHistory = false
+  }
+}
+
+function handlePaste(event: ClipboardEvent) {
+  const rawText = event.clipboardData?.getData('text/plain')
+  if (rawText === undefined || rawText === null) return
+  event.preventDefault()
+  const before = editorValue()
+  recordHistory(before, false)
+  const cleanPasted = rawText.replace(/\r\n?/g, '\n')
+  const sel = currentSerializedSelection() ?? { start: before.length, end: before.length }
+  const next = `${before.slice(0, sel.start)}${cleanPasted}${before.slice(sel.end)}`
+  menuOpen.value = false
+  renderValue(next)
+  editor.value?.focus()
+  placeCaretAtSerializedOffset(sel.start + cleanPasted.length)
+  recordHistory(next, false)
+  if (next !== props.modelValue) emit('update:modelValue', next)
 }
 
 function selectionInsideEditor() {
@@ -383,7 +581,7 @@ function refreshMentionTrigger() {
 
 function handleInput() {
   if (editor.value) editor.value.dataset.empty = editorValue() ? 'false' : 'true'
-  emitEditorValue()
+  emitEditorValue(true)
   refreshMentionTrigger()
 }
 
@@ -662,16 +860,42 @@ function deleteMentionAtSelection(backward: boolean) {
 
 function handleBeforeInput(event: InputEvent) {
   if (event.isComposing) return
+  if (event.inputType === 'historyUndo') {
+    event.preventDefault()
+    applyHistoryStep(-1)
+    return
+  }
+  if (event.inputType === 'historyRedo') {
+    event.preventDefault()
+    applyHistoryStep(1)
+    return
+  }
   if (event.inputType === 'deleteContentBackward' || event.inputType === 'deleteContentForward') {
+    recordHistory(editorValue(), false)
     if (deleteMentionAtSelection(event.inputType === 'deleteContentBackward')) event.preventDefault()
   }
 }
 
 function handleEditorKeydown(event: KeyboardEvent) {
-  if (!event.isComposing && (event.key === 'Backspace' || event.key === 'Delete')
-    && deleteMentionAtSelection(event.key === 'Backspace')) {
-    event.preventDefault()
-    return
+  if (!event.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey) {
+    const lower = event.key.toLowerCase()
+    if (lower === 'z' && !event.shiftKey) {
+      event.preventDefault()
+      applyHistoryStep(-1)
+      return
+    }
+    if ((lower === 'z' && event.shiftKey) || (!event.metaKey && lower === 'y')) {
+      event.preventDefault()
+      applyHistoryStep(1)
+      return
+    }
+  }
+  if (!event.isComposing && (event.key === 'Backspace' || event.key === 'Delete')) {
+    recordHistory(editorValue(), false)
+    if (deleteMentionAtSelection(event.key === 'Backspace')) {
+      event.preventDefault()
+      return
+    }
   }
   const target = event.target
   if (target instanceof Element) {
@@ -734,9 +958,20 @@ function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && consumeEscape()) event.preventDefault()
 }
 
-watch(() => props.modelValue, () => {
-  if (editorValue() === props.modelValue) return
-  renderValue()
+watch(() => props.scene?.id, id => {
+  if (id !== trackedSceneId) {
+    resetHistory(props.modelValue)
+  }
+})
+
+watch(() => props.modelValue, nextValue => {
+  if (props.scene?.id !== trackedSceneId) {
+    resetHistory(nextValue)
+  } else if (!applyingHistory) {
+    recordHistory(nextValue, false)
+  }
+  if (editorValue() === nextValue) return
+  renderValue(nextValue)
 })
 
 watch(() => renderedOptions.value.map(option => [
@@ -795,6 +1030,7 @@ onBeforeUnmount(() => {
       spellcheck="true"
       @beforeinput="handleBeforeInput"
       @input="handleInput"
+      @paste="handlePaste"
       @scroll.passive="closeHoverPreview"
       @pointerdown="handleEditorPointerdown"
       @pointerover="handleEditorPointerover"

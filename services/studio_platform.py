@@ -102,6 +102,7 @@ class CatalogModel(BaseModel):
     strict_output: bool = False
     schema_in_prompt: bool = False
     pricing: dict | None = None
+    capabilities: dict | None = None
     processing_options: dict | None = None
     capability_overrides: dict | None = None
 
@@ -725,6 +726,16 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                     unsupported[entry.id] = "voice_design"
                     await synced.filter(group_key=gkey, model=entry.id).update(is_active=False, api_key=key)
                     continue
+
+            if AiTaskTypeEnum.audio_recognition.value in capabilities and isinstance(entry.capabilities, dict):
+                asr_caps: dict[str, object] = {}
+                if isinstance(entry.capabilities.get("streaming"), bool):
+                    asr_caps["streaming"] = entry.capabilities["streaming"]
+                ws_path = entry.capabilities.get("ws_path")
+                if isinstance(ws_path, str) and ws_path.strip().startswith("/"):
+                    asr_caps["ws_path"] = ws_path.strip()
+                if asr_caps:
+                    processing_options["asr_capabilities"] = asr_caps
 
             if AiTaskTypeEnum.video_enhancement.value in capabilities and entry.processing_options is not None:
                 try:

@@ -108,7 +108,7 @@
 
 - **📖 Novel to Screenplay &amp; Visual Styles**: Import `TXT / Word / PDF / Markdown` with automatic episode splitting, cross-episode **Story Memory**, and batch asset redrawing in a unified visual style.
 - **🎭 Characters, Outfits &amp; AI Voices**: Manage character turnarounds, outfit variants, scenes and props with bound AI voice profiles across episodes.
-- **🎬 Storyboard × Blocking Maps × Infinite Canvas × AI Assistant**: Generate overhead spatial blocking maps to verify positions and camera angles; switch between **Storyboard** and **Infinite Canvas**, or edit shots via the side-by-side **AI Assistant** with one-click undo.
+- **🎬 Storyboard × Blocking Maps × Infinite Canvas × AI Assistant**: Generate overhead spatial blocking maps to verify positions and camera angles; switch between **Storyboard** and **Infinite Canvas**, or edit shots via the floating **AI Assistant** (voice &amp; text) with one-click undo.
 - **🔄 Remake Workshop**: Break down single videos, multi-episode folders or past episodes into shots and dialogue, then re-shoot the story with your own cast.
 - **🪄 4-in-1 Video Finishing**: Built-in **AI Watermark Removal**, **Hard-Subtitle Removal**, **1080p/2K/4K Super-Resolution**, and **SeedAudio Enhancement**.
 - **🌍 30-Language Localization**: Batch-dub episodes into 30 languages with voice cloning, background audio retention, terminology glossaries or external SRTs.

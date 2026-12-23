@@ -33,6 +33,7 @@ import ChapterAssetReuseDialog from '@/components/ChapterAssetReuseDialog.vue'
 import AppButton from '@/components/AppButton.vue'
 import ShortDramaWorkspaceShell from '@/components/ShortDramaWorkspaceShell.vue'
 import { useCreationAgentStore } from '@/features/creation-agent/store'
+import { parseGenerationError } from '@/shared/generationError'
 import { dismissWorkbenchNotice, isWorkbenchNoticeDismissed } from '@/features/workbench/interaction/dismissedNotices'
 import type { AgentChange } from '@/features/creation-agent/types'
 import { api, sleep, statusLabel } from '@/api'
@@ -60,13 +61,13 @@ const fallbackProject: ManualProjectMeta = {
   aspectRatio: '9:16',
   resolution: '720p',
   style: tr('写实通用'),
-  creationMode: 'manual',
+  creationMode: 'agent',
 }
 
 function readProjectMeta(): ManualProjectMeta {
   try {
     const stored = sessionStorage.getItem('short-drama-manual-project')
-    return stored ? { ...fallbackProject, ...JSON.parse(stored) } : fallbackProject
+    return stored ? { ...fallbackProject, ...JSON.parse(stored), creationMode: 'agent' } : fallbackProject
   } catch {
     return fallbackProject
   }
@@ -400,7 +401,7 @@ async function loadProject(chapterId = selectedChapterId.value) {
       resolution: settings.resolution || project.value.resolution,
       style: settings.style || project.value.style,
       workflowKind: projectResponse.data.workflow_kind,
-      creationMode: projectResponse.data.author?.includes('Agent') ? 'agent' : 'manual',
+      creationMode: 'agent',
     }
     selectedChapter.value = chapterResponse?.data ?? null
     assets.value = assetResponse.data.items
@@ -1163,8 +1164,13 @@ onBeforeUnmount(() => {
                 </button>
                 <div class="asset-card-body" @click="handleAssetClick(asset)">
                   <strong class="asset-card-title" :title="asset.canonical_name">{{ asset.canonical_name }}</strong>
-                  <p v-if="failedAssetErrors[asset.id]" class="asset-card-error" role="alert" :title="failedAssetErrors[asset.id]">
-                    {{ failedAssetErrors[asset.id] }}
+                  <p
+                    v-if="failedAssetErrors[asset.id]"
+                    class="asset-card-error"
+                    role="alert"
+                    :title="parseGenerationError(failedAssetErrors[asset.id]!).detail"
+                  >
+                    {{ parseGenerationError(failedAssetErrors[asset.id]!).summary }}
                   </p>
                   <p class="asset-card-summary">
                     <span>{{ 1 + (asset.variants?.length || 0) }} {{ tr('个形象') }}</span>
@@ -1728,7 +1734,11 @@ onBeforeUnmount(() => {
 
 .is-spinning { animation: spin .8s linear infinite; }
 .asset-card-error {
-  margin: 4px 0 2px;
+  margin: 4px 0 4px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--app-danger, #dc2626) 24%, transparent);
+  background: color-mix(in srgb, var(--app-danger, #dc2626) 7%, var(--app-surface));
   color: var(--app-danger, #dc2626);
   font-size: 12px;
   line-height: 1.45;
@@ -1739,6 +1749,8 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 :root[data-app-theme='dark'] .asset-card-error {
+  border-color: color-mix(in srgb, #f87171 28%, transparent);
+  background: color-mix(in srgb, #ef4444 12%, var(--app-surface));
   color: #fca5a5;
 }
 @keyframes spin { to { transform: rotate(360deg); } }

@@ -40,3 +40,22 @@ def test_editing_skill_stops_sending_authorized_writes_through_a_declaration():
     rules = read_skill("editing")
     assert "仅“删除”需要在 get_creation_context 的 capabilities 里声明" in rules
     assert "复杂操作再通过 capabilities 启用" not in rules
+
+
+def test_render_preserved_tracks_respects_explicit_silence_and_sound_continuity_headings():
+    from prompts.creation_agent import render_preserved_tracks
+
+    eagle_prompt = (
+        "【生成目标】\n10秒写实电影开场。\n"
+        "【声音与衔接】\n高空风雨声转为密雨敲瓦声，老钟走针声逐渐清晰。无对白、无旁白、无配乐。"
+    )
+    rendered = render_preserved_tracks(
+        eagle_prompt,
+        {
+            "prompt_language": "zh",
+            "dialogue": ["25.5s-28s: @{陆衍}：我找了她三年。"],
+            "narration": ["15.5s-17.5s: @{沈玥瑶}：是我的字。"],
+            "sound_design": "瓷盏在青砖上摔得粉碎",
+        },
+    )
+    assert rendered == eagle_prompt

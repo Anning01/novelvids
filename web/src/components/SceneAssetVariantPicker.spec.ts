@@ -211,4 +211,92 @@ describe('SceneAssetVariantPicker', () => {
     await emptyVariantButton.trigger('click')
     expect(wrapper.emitted('select')).toBeUndefined()
   })
+
+  it('shows all variants with current-episode variants prioritized and allows selecting cross-episode variants', async () => {
+    const crossEpisodeAssets: Asset[] = [
+      {
+        ...assets[0]!,
+        source_chapters: [1],
+        variants: [
+          {
+            id: 21,
+            asset_id: 1,
+            name: '南山车祸重伤血衣态',
+            description: '重伤血衣形态',
+            chapter_numbers: [3, 8, 11],
+            images: ['/media/bloody.png'],
+            created_at: '',
+            updated_at: '',
+          },
+          {
+            id: 22,
+            asset_id: 1,
+            name: '海边洁白婚纱礼服态',
+            chapter_numbers: [1],
+            images: [],
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      },
+      {
+        ...assets[1]!,
+        source_chapters: [3],
+        variants: [
+          {
+            id: 31,
+            asset_id: 2,
+            name: '第三集形态',
+            chapter_numbers: [3],
+            images: ['/media/other.png'],
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      },
+    ]
+
+    const wrapper = mount(SceneAssetVariantPicker, {
+      props: {
+        open: true,
+        anchorId: 'missing-test-anchor',
+        label: '出镜角色',
+        assets: crossEpisodeAssets,
+        chapterNumber: 1,
+        selectedAssetIds: [1],
+        selectedVariantIds: { 1: null },
+        initialAssetId: 1,
+        selectionMode: 'replace',
+      },
+      global: { stubs: { Teleport: true } },
+    })
+
+    // Default scope shows current-episode assets; all variants of active asset are listed with 本集 first
+    expect(wrapper.findAll('nav button').map(btn => btn.text())).toHaveLength(1)
+    expect(wrapper.get('nav button').text()).toContain('2 个衍生状态')
+
+    const variantButtons = wrapper.findAll('.scene-asset-variant-picker__variants button')
+    expect(variantButtons).toHaveLength(3)
+    expect(variantButtons[1]!.text()).toContain('海边洁白婚纱礼服态')
+    expect(variantButtons[1]!.text()).toContain('本集')
+    expect(variantButtons[2]!.text()).toContain('南山车祸重伤血衣态')
+    expect(variantButtons[2]!.attributes('disabled')).toBeUndefined()
+
+    await variantButtons[2]!.trigger('click')
+    expect(wrapper.emitted('select')).toEqual([[{ assetId: 1, variantId: 21, selected: true }]])
+
+    // Switching scope to 全部 reveals assets from other episodes
+    const scopeButtons = wrapper.findAll('.scene-asset-variant-picker__scope button')
+    expect(scopeButtons.map(btn => btn.text())).toEqual(['本集', '全部'])
+    await scopeButtons[1]!.trigger('click')
+    expect(wrapper.findAll('nav button')).toHaveLength(2)
+    expect(wrapper.findAll('nav button')[1]!.text()).toContain('雷恩')
+
+    // Searching in 本集 scope still finds assets from other episodes
+    await scopeButtons[0]!.trigger('click')
+    expect(wrapper.findAll('nav button')).toHaveLength(1)
+    await wrapper.get('input[type="search"]').setValue('雷恩')
+    expect(wrapper.findAll('nav button')).toHaveLength(1)
+    expect(wrapper.get('nav button').text()).toContain('雷恩')
+  })
 })
