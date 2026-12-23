@@ -3,7 +3,7 @@ import { tr, dateLocale } from '@/i18n'
 
 import { computed, nextTick, ref, watch } from 'vue'
 import { ElPopover } from 'element-plus'
-import { Check, ChevronDown, History, MessageSquare, Plus, RotateCcw, Search, Trash2, X } from 'lucide-vue-next'
+import { Check, ChevronDown, History, MessageSquare, MessageSquarePlus, RotateCcw, Search, Trash2, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import type { AgentConversation } from './types'
 
@@ -19,7 +19,7 @@ const open = ref(false)
 const deleted = ref(false)
 const search = ref('')
 const confirming = ref<number | null>(null)
-const trigger = ref<InstanceType<typeof AppButton> | null>(null)
+const trigger = ref<HTMLButtonElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
 const current = computed(() => props.conversations.find(item => item.id === props.currentId))
 const title = (item?: AgentConversation) => item?.title?.trim() || tr('新会话')
@@ -36,7 +36,7 @@ const time = (value: string) => {
 function close() {
   open.value = false
   confirming.value = null
-  void nextTick(() => trigger.value?.$el?.focus())
+  void nextTick(() => trigger.value?.focus())
 }
 function switchView() {
   deleted.value = !deleted.value
@@ -54,16 +54,27 @@ watch(() => props.conversations.map(item => item.id).join(','), () => { confirmi
 </script>
 
 <template>
-  <div class="agent-conversations" :aria-label="tr('对话管理')">
-    <ElPopover :visible="open" :disabled="disabled && !open" trigger="click" placement="bottom-start" :width="380" :show-arrow="false"
+  <header class="agent-conversations" :aria-label="tr('对话管理')">
+    <ElPopover :visible="open" :disabled="disabled && !open" trigger="click" placement="bottom-start" :width="360" :show-arrow="false"
       :popper-class="['agent-conversation-popover', { 'is-workflow': workflow }]" :popper-style="{ padding: '0', maxWidth: 'calc(100vw - 24px)' }"
       @update:visible="open = $event" @after-enter="searchInput?.focus()">
       <template #reference>
-        <AppButton ref="trigger" class="agent-conversations__trigger" size="sm" :disabled="disabled" :aria-label="tr('对话记录')" :title="tr('查看对话记录')" aria-haspopup="dialog" :aria-expanded="open">
-          <History :size="14" class="agent-conversations__history" />
+        <button
+          ref="trigger"
+          type="button"
+          class="agent-conversations__trigger"
+          :disabled="disabled"
+          :aria-label="tr('对话记录')"
+          :title="tr('查看对话记录')"
+          aria-haspopup="dialog"
+          :aria-expanded="open"
+        >
+          <span class="agent-conversations__mark" aria-hidden="true">
+            <img src="/logo.png" alt="" />
+          </span>
           <span class="agent-conversations__current" :title="title(current)">{{ title(current) }}</span>
-          <ChevronDown :size="13" class="agent-conversations__chevron" />
-        </AppButton>
+          <ChevronDown :size="14" class="agent-conversations__chevron" aria-hidden="true" />
+        </button>
       </template>
       <section class="agent-conversation-list" role="dialog" :aria-label="tr('会话列表')" :aria-busy="disabled" @keydown.esc.stop.prevent="close">
         <header><div><strong>{{ deleted ? tr('已删除会话') : tr('最近会话') }}</strong><span>{{ deleted ? tr('恢复后可继续查看和对话') : tr('选择一个会话，接着创作') }}</span></div><AppButton size="sm" icon-only :aria-label="tr('关闭会话列表')" @click="close"><X :size="16" /></AppButton></header>
@@ -87,21 +98,128 @@ watch(() => props.conversations.map(item => item.id).join(','), () => { confirmi
         <footer><AppButton size="xs" :disabled="disabled" @click="switchView"><component :is="deleted ? History : Trash2" :size="13" />{{ deleted ? tr('返回最近会话') : tr('已删除') }}</AppButton><span>{{ tr('最近 30 条') }}</span></footer>
       </section>
     </ElPopover>
-    <AppButton class="agent-conversations__new" size="sm" :disabled="disabled" :aria-label="tr('新建对话')" @click="create"><Plus :size="14" />{{ tr('新会话') }}</AppButton>
-  </div>
+    <div class="agent-conversations__actions">
+      <button
+        type="button"
+        class="agent-conversations__icon-btn"
+        :disabled="disabled"
+        :aria-label="tr('新建对话')"
+        :title="tr('新建对话')"
+        @click="create"
+      >
+        <MessageSquarePlus :size="16" aria-hidden="true" />
+      </button>
+      <slot name="actions" />
+    </div>
+  </header>
 </template>
 
 <style>
 .agent-conversation-popover.el-popper { overflow: hidden; color: var(--app-text); background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 14px; box-shadow: 0 12px 36px rgb(0 0 0 / 20%); }
 </style>
 <style scoped>
-.agent-conversations { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 3px 8px 0; flex-shrink: 0; }
-.agent-conversations__trigger { flex: 0 1 auto; min-width: 0; height: 28px; min-height: 28px; padding: 0 5px; gap: 5px; text-align: left; border-radius: 7px; }
-.agent-conversations__trigger:hover:not(:disabled),.agent-conversations__trigger[aria-expanded=true] { color: var(--app-text); background: var(--app-surface-hover); }
-.agent-conversations__history,.agent-conversations__chevron { flex-shrink: 0; color: var(--app-text-muted); }
-.agent-conversations__current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 500; line-height: 1.4; }
-.agent-conversations__new { flex: 0 0 auto; margin-left: auto; height: 28px; min-height: 28px; padding-inline: 5px; gap: 4px; border-radius: 7px; font-weight: 500; color: var(--app-accent); }
-.agent-conversations__new:hover:not(:disabled) { color: var(--app-accent); background: var(--app-accent-soft); }
+.agent-conversations {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 12px 6px 14px;
+  flex-shrink: 0;
+}
+.agent-conversations__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 8px 4px 4px;
+  margin-left: -4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--app-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.agent-conversations__trigger:hover:not(:disabled),
+.agent-conversations__trigger[aria-expanded=true] {
+  background: color-mix(in srgb, var(--app-text) 5%, transparent);
+}
+.agent-conversations__trigger:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.agent-conversations__trigger:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.agent-conversations__mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-surface));
+}
+.agent-conversations__mark img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+.agent-conversations__chevron {
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--app-text) 52%, var(--app-surface));
+}
+.agent-conversations__current {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.agent-conversations__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: auto;
+  color: color-mix(in srgb, var(--app-text) 58%, var(--app-surface));
+}
+.agent-conversations__icon-btn,
+.agent-conversations__actions :deep(.agent-header-icon-btn) {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.agent-conversations__icon-btn:hover:not(:disabled),
+.agent-conversations__actions :deep(.agent-header-icon-btn:hover:not(:disabled)) {
+  background: color-mix(in srgb, var(--app-text) 7%, transparent);
+  color: var(--app-text);
+}
+.agent-conversations__icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.agent-conversations__icon-btn:focus-visible,
+.agent-conversations__actions :deep(.agent-header-icon-btn:focus-visible) {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
 .agent-conversation-list { color: var(--app-text); font-size: 12px; }
 header { display: flex; justify-content: space-between; align-items: center; padding: 12px 12px 8px 16px; }header > div { display: grid; gap: 4px; }header strong { font-size: 14px; }header span { font-size: 11px; color: var(--app-text-muted); }
 .agent-conversation-list__search { display: flex; align-items: center; gap: 8px; margin: 4px 12px 8px; padding: 9px 10px; border: 1px solid var(--app-border); border-radius: 8px; color: var(--app-text-muted); background: var(--app-surface-muted); }

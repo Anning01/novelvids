@@ -92,16 +92,40 @@ describe('手动创建分镜', () => {
     } as never)
   })
 
-  it('无章节时点击「创建第一个分镜」自动建章并展示分镜操作框', async () => {
+  it('无章节且旧 author 为人工创建时仍按 Agent 模式展示一键生成，点击右上角「创建分镜」可自动建章', async () => {
     const wrapper = await mountPage()
     await flushPromises()
-    const button = wrapper.findAll('button').find(item => item.text().includes('创建第一个分镜'))
+    expect(wrapper.text()).toContain('AGENT STORYBOARD')
+    expect(wrapper.text()).not.toContain('MANUAL STORYBOARD')
+    expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(true)
+    const button = wrapper.get('.chapter-actions').findAll('button').find(item => item.text().includes('创建分镜'))
     expect(button).toBeTruthy()
     await button!.trigger('click')
     await flushPromises()
     expect(api.createChapter).toHaveBeenCalledWith(expect.objectContaining({ novel_id: 9, number: 1, name: '第一章' }))
     expect(api.createScene).toHaveBeenCalledWith(expect.objectContaining({ chapter_id: 1, sequence: 1 }))
     expect(wrapper.findAll('.shot-editor').length).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
+
+  it('导入项目 author 不含 Agent 时不自动创建空分镜，直接展示一键生成分镜面板', async () => {
+    vi.mocked(api.novelMeta).mockResolvedValue({
+      code: 0, message: 'ok',
+      data: { id: 9, name: '导入剧本', author: '外部导出作者', total_chapters: 1, content_length: 100, created_at: '', updated_at: '' },
+    } as never)
+    vi.mocked(api.chapters).mockResolvedValue({
+      code: 0, message: 'ok',
+      data: { items: [{ ...chapter, content: '第1集 签名是我' }], pagination: { total: 1, page: 1, page_size: 100, pages: 1 } },
+    } as never)
+    vi.mocked(api.workbenchBootstrap).mockResolvedValue({
+      code: 0, message: 'ok',
+      data: { chapter: { ...chapter, content: '第1集 签名是我' }, assets: [], scenes: [], videos: {} },
+    } as never)
+    const wrapper = await mountPage()
+    await flushPromises()
+    expect(api.createScene).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('AGENT STORYBOARD')
+    expect(wrapper.find('[data-test="storyboard-generate-panel"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

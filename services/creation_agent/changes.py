@@ -102,11 +102,18 @@ class CreationChanges:
             self.observed[('chapter', chapter.id)] = version
             return change
 
-    async def save_scene_prompts(self, prompts: dict[int, str], tool_call_id: str):
+    async def save_scene_prompts(
+        self,
+        prompts: dict[int, str],
+        tool_call_id: str,
+        *,
+        descriptions: dict[int, str] | None = None,
+        prune_unused_assets: bool = False,
+    ):
         """Save complete documents atomically with conflict and undo protections."""
         from services.creation_agent.operations import CreationOperations
         from schemas.creation_agent import StoryboardVisualChanges
-        digest = _digest(prompts)
+        digest = _digest([prompts, descriptions] if descriptions else prompts)
         async with project_write(self.novel_id):
             await self.authorize()
             self.scope.writable()
@@ -130,12 +137,26 @@ class CreationChanges:
                 CreationOperations.validate_timing(prompt_text, scene.duration)
                 scenes.append(scene)
             records = []
+            ops = CreationOperations(self)
             for scene in scenes:
                 before = await object_state(scene)
                 params = {key: value for key, value in (scene.prompt_params or {}).items()
                           if key not in StoryboardVisualChanges.model_fields or key == 'reference_only_types'}
-                await write_fields(self.objects, scene, {'prompt': prompts[scene.id], 'prompt_params': params})
-                records.append(await CreationOperations(self).record('scene', scene, 'update', before))
+                updates: dict = {'prompt': prompts[scene.id], 'prompt_params': params}
+                if descriptions and descriptions.get(scene.id):
+                    updates['description'] = descriptions[scene.id]
+                if prune_unused_assets:
+                    current_bindings = await ops.bindings(scene, None, None)
+                    reconciled = await ops._reconcile_prompt_bindings(
+                        current_bindings['asset_ids'],
+                        current_bindings['variant_bindings'],
+                        prompts[scene.id],
+                        lock_unspecified_base=False,
+                    )
+                    if reconciled['asset_ids'] != current_bindings['asset_ids']:
+                        updates.update(reconciled)
+                await write_fields(self.objects, scene, updates)
+                records.append(await ops.record('scene', scene, 'update', before))
             return await PromptChange.create(novel_id=self.novel_id, task_id=self.task_id,
                 tool_call_id=tool_call_id, request_hash=digest, changes=records)
 

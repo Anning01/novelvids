@@ -30,7 +30,7 @@ class PreparedVideoContent:
 
 def limit_subject_images(
     subjects: list[dict[str, Any]] | None,
-    max_reference_images: int,
+    max_reference_images: int | None,
     reference_images: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Reserve uploaded references, then keep asset images in mention order."""
@@ -39,7 +39,7 @@ def limit_subject_images(
     for subject in subjects or []:
         images = []
         for image in subject.get("images", []):
-            if image in selected or len(selected) < max_reference_images:
+            if image in selected or max_reference_images is None or len(selected) < max_reference_images:
                 selected.add(image)
                 images.append(image)
         result.append({**subject, "images": images})
@@ -49,7 +49,7 @@ def limit_subject_images(
 def process_subject_prompt(
     prompt: str,
     subjects: list[dict[str, Any]] | None,
-    max_ref_images: int,
+    max_ref_images: int | None,
 ) -> tuple[str, list[str]]:
     """将 @资产转换为顺序图片引用，并收集对应参考图。"""
     subject_map: dict[str, dict[str, Any]] = {
@@ -60,7 +60,7 @@ def process_subject_prompt(
 
     for subject in subjects or []:
         for image in subject.get('images', []):
-            if image not in reference_images and len(reference_images) < max_ref_images:
+            if image not in reference_images and (max_ref_images is None or len(reference_images) < max_ref_images):
                 reference_images.append(image)
             if image in reference_images:
                 name_to_index.setdefault(subject['name'], reference_images.index(image) + 1)

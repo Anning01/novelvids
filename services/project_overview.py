@@ -10,6 +10,7 @@ from models.asset_variant import AssetVariant
 from models.audio_reference import AudioReference
 from models.chapter import Chapter
 from models.novel import CLIP_AUTHOR, Novel
+from models.portfolio import PortfolioWork
 from models.remake_source import RemakeSource
 from models.scene import Scene
 from models.video import Video
@@ -138,7 +139,7 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
     async def _empty_list():
         return []
 
-    variants, scenes, remake_sources, edit_rows = await asyncio.gather(
+    variants, scenes, remake_sources, edit_rows, portfolio_rows = await asyncio.gather(
         AssetVariant.filter(asset_id__in=asset_ids).values("asset_id", "images", "metadata", "updated_at")
         if asset_ids else _empty_list(),
         Scene.filter(chapter_id__in=chapter_ids).values("id", "chapter_id", "metadata", "updated_at")
@@ -148,7 +149,9 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
             "duration_seconds", "width", "height", "original_filename",
         ) if (remake_ids and chapter_ids) else _empty_list(),
         completed_edit_rows(chapter_projects) if chapter_projects else _empty_list(),
+        PortfolioWork.filter(novel_id__in=ids).values("novel_id", "status", "featured"),
     )
+    portfolio_by_project = {row["novel_id"]: row for row in portfolio_rows}
     scene_ids = [scene["id"] for scene in scenes]
     videos = (
         await Video.filter(scene_id__in=scene_ids).order_by("-id").values(
@@ -332,9 +335,13 @@ async def _load_project_overview(team_id: int | None) -> ProjectOverview:
                 metric.state = "ready"
             elif clip.kind == "video" and metric.completed_shot_count:
                 metric.state = "ready"
+        archive = portfolio_by_project.get(project["id"])
+        arch_status = archive["status"] if archive else None
         items.append(ProjectOverviewItem.model_validate({
             **project,
             "tags": project["tags"] or [],
+            "portfolio_status": arch_status,
+            "portfolio_featured": bool(archive and arch_status == "public" and archive.get("featured")),
             "production": metric,
             "clip": clip,
             "remake": remake,

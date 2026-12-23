@@ -822,3 +822,28 @@ it('locks the generate button only while the new submission request is in flight
   expect(wrapper.get('button[aria-label="生成视频"]').attributes('disabled')).toBeUndefined()
   expect(wrapper.get('button[aria-label="生成视频"]').text()).not.toContain('提交中')
 })
+
+it('polls video status every 3 seconds and renders live CatAPI progress percentage and progressbar', async () => {
+  vi.mocked(api.queryVideo)
+    .mockResolvedValueOnce({ data: { ...pending, status: 2, progress: 30 } } as never)
+    .mockResolvedValueOnce({ data: { ...pending, status: 2, progress: 75 } } as never)
+    .mockResolvedValue({ data: completed } as never)
+  const { wrapper } = await render()
+  await flushPromises()
+
+  expect(api.queryVideo).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('30')
+  expect(wrapper.text()).toContain('30%')
+  expect(wrapper.get('.video-history__label').text()).toContain('30%')
+
+  await vi.advanceTimersByTimeAsync(3000)
+  await flushPromises()
+  expect(api.queryVideo).toHaveBeenCalledTimes(2)
+  expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('75')
+  expect(wrapper.text()).toContain('75%')
+
+  await vi.advanceTimersByTimeAsync(3000)
+  await flushPromises()
+  expect(api.queryVideo).toHaveBeenCalledTimes(3)
+  expect(wrapper.get('[data-testid="preview"]').attributes('src')).toBe('/media/finished.mp4')
+})

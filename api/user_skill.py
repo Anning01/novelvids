@@ -2,7 +2,15 @@ from fastapi import APIRouter, Depends, File, Form, UploadFile, HTTPException
 from fastapi.responses import StreamingResponse, Response
 from starlette.concurrency import run_in_threadpool
 from auth.deps import AuthContext, require_roles
-from schemas.user_skill import TextTask, UserSkillInput, UserSkillUpdate, SkillPreferenceInput, SkillTrialInput, SkillStatusInput
+from schemas.user_skill import (
+    TextTask,
+    UserSkillInput,
+    UserSkillUpdate,
+    SkillGithubImportInput,
+    SkillPreferenceInput,
+    SkillTrialInput,
+    SkillStatusInput,
+)
 from services import user_skills
 from services.model_resolution import resolve_scope_configs
 from utils.enums import AiTaskTypeEnum
@@ -38,6 +46,39 @@ async def import_skill(task: TextTask = Form(...), file: UploadFile = File(...),
     return ResponseSchema(data={'task': task, 'name': package.metadata['name'],
         'description': package.metadata['description'][:1000], 'files': package.files,
         'instructions': package.body, 'references': [], 'is_active': True, 'limits': PACKAGE_LIMITS})
+
+
+@router.post('/import-github', response_model=ResponseSchema)
+async def import_github_skill(body: SkillGithubImportInput, ctx: AuthContext = _EDITOR):
+    import httpx
+    from services.github_skills import download_github_skill
+    from utils.messages import localized_message
+    try:
+        draft = await download_github_skill(body.url)
+    except ValueError as error:
+        raise HTTPException(400, localized_message(str(error))) from None
+    except httpx.HTTPError:
+        raise HTTPException(502, localized_message('连接 GitHub 超时或网络异常，请稍后重试')) from None
+
+    if not body.save:
+        return ResponseSchema(data={'task': body.task, **draft})
+
+    owner = user_skills.owner_id(ctx)
+    create_input = UserSkillInput(
+        task=body.task,
+        name=draft['name'],
+        description=draft['description'],
+        files=draft['files'],
+        is_active=True,
+    )
+    saved = await user_skills.save_skill(owner, create_input)
+    if body.set_as_default:
+        await user_skills.set_default(owner, body.task, saved['id'])
+    return ResponseSchema(data={
+        **user_skills.summary_data(saved),
+        'set_as_default': body.set_as_default,
+        'source_url': draft.get('source_url'),
+    })
 
 
 @router.post('/export')

@@ -403,8 +403,10 @@ async def generate(execution, facts: dict) -> dict:
             raise
         if response.finish_reason == 'content_filter':
             raise ValueError(localized_message('模型未完成本次请求，请调整内容后重试'))
-        if response.finish_reason != 'stop':
+        if response.finish_reason == 'length':
             raise ValueError(localized_message('模型未完整返回结果，请调整输出上限或模型后重试'))
+        if response.finish_reason != 'stop':
+            raise ValueError(localized_message('上游流式连接超时或被网关提前截断（结果未完整返回），请重试'))
         # Decode JSON once; field instructions are supplied up front, without output validators or repairs.
         return parse_strict_json_parts(response.parts)
 

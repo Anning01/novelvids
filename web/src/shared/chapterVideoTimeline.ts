@@ -1,6 +1,7 @@
 import { TaskStatusEnum, type Scene, type Video } from '@/types'
 import { activeVideoIdForScene } from '@/features/workbench/graph/videoVersions'
 import { videoDurationSeconds, videoThumbnailUrl } from '@/features/workbench/graph/videoMedia'
+import { extractVideoErrorText } from '@/shared/videoGenerationError'
 
 export type ChapterVideoState = 'completed' | 'generating' | 'failed' | 'pending'
 
@@ -16,12 +17,7 @@ export interface ChapterVideoTimelineItem {
 const RUNNING_STATUSES = new Set([TaskStatusEnum.PENDING, TaskStatusEnum.PROCESSING, TaskStatusEnum.QUEUED])
 
 function videoErrorMessage(video: Video | undefined) {
-  if (!video?.metadata) return ''
-  for (const key of ['error_message', 'error', 'message', 'detail']) {
-    const value = video.metadata[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return ''
+  return extractVideoErrorText(video?.metadata, '')
 }
 
 export function completedVideoForScene(scene: Scene, videos: readonly Video[]) {

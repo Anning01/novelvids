@@ -60,6 +60,14 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         raise HTTPException(
             400, localized_message("首尾帧模式需要两张关键帧且不能使用参考素材")
         )
+    await _preflight_video_references(
+        req,
+        scene=scene,
+        config=config,
+        capabilities=capabilities_for_config(config),
+        selection=selection,
+        team_id=team_id,
+    )
     # 提交即预检：平台托管模型按本次请求的预估成本校验「余额 − 在途」，自配 Key 模型仅做欠费/限额预检。
     # 真正的额度占用仍在 begin_platform_call 写事务锁内落 pending 记录。
     from services.billing.platform import estimate_platform_cost, is_platform_model
@@ -172,6 +180,297 @@ async def submit_video(req, *, media_base_url="", team_id=None, user_id=None):
         task = await submit_once(4, params, create)
         video = await Video.get(id=task.request_params["video_id"]).using_db(connection)
     return video
+
+
+async def _preflight_video_references(req, *, scene, config, capabilities, selection, team_id=None) -> None:
+    """在创建排队任务前同步拦截超限的参考数量、单文件大小与音视频时长。"""
+    from pathlib import Path
+    from config import settings
+    from models.novel import Novel
+    from schemas.video import VideoReferenceMedia
+    from services.storyboard.blocking_reference import BLOCKING_ID, blocking_sources, resolve_provider_image
+    from services.video.content import limit_subject_images
+    from services.video.reference_media import (
+        _validate_geometry,
+        reference_mention_syntax,
+        select_referenced_media,
+        verify_local_reference,
+        verify_remote_or_inline_reference,
+    )
+    from services.video.voice_references import resolve_voice_references
+    from controllers.video import is_cat_media_model, normalize_selected_variant_ids, resolve_assets
+    from prompts.storyboard_sheet_binding import bind_blocking, blocking_rules, unbind_blocking
+
+    def _check_local_image_size(url: str | None) -> None:
+        if not url or capabilities.reference_image_max_size_mb is None or not url.startswith("/media/"):
+            return
+        media_root = Path(settings.MEDIA_PATH).resolve()
+        candidate = (media_root / Path(url.removeprefix("/media/")).as_posix()).resolve()
+        if media_root in candidate.parents and candidate.is_file():
+            if candidate.stat().st_size > capabilities.reference_image_max_size_mb * 1024 * 1024:
+                raise HTTPException(
+                    400,
+                    detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{capabilities.reference_image_max_size_mb}'),
+                )
+
+    if req.generation_mode == "keyframes":
+        _check_local_image_size(req.first_frame_url)
+        _check_local_image_size(req.last_frame_url)
+        return
+
+    await scene.fetch_related("assets")
+    metadata = scene.metadata if isinstance(scene.metadata, dict) else {}
+    prompt = (scene.prompt or "").strip()
+    prompt_model = str(metadata.get("video_prompt_model") or "")
+    general = (
+        metadata.get("generic_video_prompt")
+        or (scene.prompt_params or {}).get("generic_prompt")
+        or ((metadata.get("work_package") or {}).get("drafts") or {}).get("general")
+        or (metadata.get("work_package") or {}).get("prompt")
+        or ""
+    )
+    references = list(req.reference_media or [])
+    sources = blocking_sources(scene.id, metadata)
+    blocking_url = await resolve_provider_image(scene, sources)
+    references = [
+        item
+        for item in references
+        if item.mention_url != BLOCKING_ID and item.url not in sources and item.url != blocking_url
+    ]
+    marker = reference_mention_syntax("image", BLOCKING_ID)
+    if blocking_url:
+        references.append(
+            VideoReferenceMedia(type="image", url=blocking_url, mention_url=BLOCKING_ID, name=localized_message("空间定位图"))
+        )
+        rules = blocking_rules(metadata.get("prompt_language", "zh"))
+        prompt = bind_blocking(prompt, rules.get(prompt_model, rules["general"]), marker)
+    else:
+        prompt = unbind_blocking(prompt, marker)
+        general = unbind_blocking(general, marker)
+
+    asset_prompt = general + "\n" + prompt if prompt_model else prompt
+    novel_id = scene.chapter.novel_id
+    try:
+        subjects = await resolve_assets(
+            (general or prompt) if prompt_model else asset_prompt,
+            novel_id,
+            chapter_number=scene.chapter.number,
+            selected_asset_ids=[asset.id for asset in scene.assets],
+            selected_variant_ids=normalize_selected_variant_ids(metadata.get("asset_variant_ids")),
+            **({"include_selected": True} if prompt_model else {}),
+        )
+    except ValueError as error:
+        raise HTTPException(409, detail=str(error)) from None
+
+    referenced_media = select_referenced_media(asset_prompt, references)
+    novel = await Novel.get_or_none(id=novel_id)
+    cat_media = is_cat_media_model(config)
+    use_reference_audio = selection.generate_audio or capabilities.reference_audio_without_output_toggle
+    voice_references = (
+        await resolve_voice_references(
+            scene=scene,
+            novel=novel,
+            subjects=subjects,
+            capabilities=capabilities,
+            cat_media=cat_media,
+        )
+        if novel and use_reference_audio
+        else []
+    )
+
+    seen_references: set[tuple[str, str]] = set()
+    ref_images: list[str] = []
+    ref_videos: list[str] = []
+    ref_video_duration = 0.0
+    ref_audios: list[str] = []
+    ref_audio_durations: dict[str, float] = {}
+
+    for reference in referenced_media:
+        library_verified = None
+        if reference.library_resource_id is not None:
+            from services.resource_references import reference_kind, resource_for, validate_resource_model
+            resource = await resource_for(
+                (novel.team_id or 0) if settings.AUTH_ENABLED and novel else 0,
+                reference.library_resource_id,
+                kind=None,
+            )
+            validate_resource_model(resource, capabilities)
+            if reference.type != reference_kind(resource):
+                raise HTTPException(400, detail=localized_message("引用类型与资源类型不一致"))
+            reference.url = resource.storage_ref
+            for field in ("duration", "width", "height", "fps", "codec", "content_type", "size_bytes"):
+                if field in resource.media:
+                    setattr(reference, field, resource.media[field])
+            library_verified = resource.media
+        identity = (reference.type, reference.url)
+        if identity in seen_references:
+            continue
+        seen_references.add(identity)
+        verified = library_verified or await verify_local_reference(reference.type, reference.url, capabilities)
+        if verified is None:
+            missing_meta = (
+                (reference.width is None or reference.height is None or reference.size_bytes is None)
+                if reference.type == "image"
+                else (reference.duration is None or reference.size_bytes is None)
+                if reference.type == "audio"
+                else (
+                    reference.width is None
+                    or reference.height is None
+                    or reference.duration is None
+                    or reference.size_bytes is None
+                )
+            )
+            verified = await verify_remote_or_inline_reference(
+                reference.type,
+                reference.url,
+                capabilities,
+                probe_remote=missing_meta,
+            )
+
+        if reference.type == "image":
+            if capabilities.max_reference_images is not None and capabilities.max_reference_images <= 0:
+                raise HTTPException(400, detail=localized_message('当前模型不支持参考图片'))
+            if verified is None and reference.width is not None and reference.height is not None:
+                _validate_geometry("image", reference.width, reference.height, capabilities)
+            if (
+                capabilities.reference_image_max_size_mb is not None
+                and reference.size_bytes is not None
+                and reference.size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024
+            ):
+                raise HTTPException(
+                    400,
+                    detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{capabilities.reference_image_max_size_mb}'),
+                )
+            _check_local_image_size(reference.url)
+            ref_images.append(reference.url)
+            continue
+
+        if reference.type == "audio":
+            if capabilities.max_reference_audios is not None and capabilities.max_reference_audios <= 0:
+                raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
+            if not use_reference_audio:
+                raise HTTPException(400, detail=localized_message('使用参考音频时需开启生成音频'))
+            if (
+                capabilities.reference_audio_max_size_mb is not None
+                and reference.size_bytes is not None
+                and reference.size_bytes > capabilities.reference_audio_max_size_mb * 1024 * 1024
+            ):
+                raise HTTPException(
+                    400,
+                    detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{capabilities.reference_audio_max_size_mb}'),
+                )
+            duration_value = (verified or {}).get("duration") or reference.duration
+            if duration_value is not None:
+                audio_duration = float(duration_value)
+                aud_max = capabilities.reference_audio_duration_max
+                if audio_duration < capabilities.reference_audio_duration_min or (
+                    aud_max is not None and audio_duration > aud_max
+                ):
+                    raise HTTPException(
+                        400,
+                        detail=localized_message(
+                            '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
+                            p1=f'{capabilities.reference_audio_duration_min}',
+                            p3=f'{aud_max if aud_max is not None else "∞"}',
+                        ),
+                    )
+                ref_audio_durations.setdefault(reference.url, audio_duration)
+            ref_audios.append(reference.url)
+            continue
+
+        if capabilities.max_reference_videos is not None and capabilities.max_reference_videos <= 0:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考视频'))
+        if verified is None and reference.width is not None and reference.height is not None:
+            _validate_geometry("video", reference.width, reference.height, capabilities)
+        if (
+            capabilities.reference_video_max_size_mb is not None
+            and reference.size_bytes is not None
+            and reference.size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024
+        ):
+            raise HTTPException(
+                400,
+                detail=localized_message('单个参考视频不能超过 {p1}MB', p1=f'{capabilities.reference_video_max_size_mb}'),
+            )
+        duration_value = (verified or {}).get("duration") or reference.duration
+        if duration_value is not None:
+            vid_dur = float(duration_value)
+            vid_max = capabilities.reference_video_duration_max
+            if vid_dur < capabilities.reference_media_duration_min or (vid_max is not None and vid_dur > vid_max):
+                raise HTTPException(
+                    400,
+                    detail=localized_message(
+                        '当前模型要求单个参考视频时长为 {p1}-{p3} 秒',
+                        p1=f'{capabilities.reference_media_duration_min}',
+                        p3=f'{vid_max if vid_max is not None else "∞"}',
+                    ),
+                )
+            ref_video_duration += vid_dur
+        ref_videos.append(reference.url)
+
+    trimmed_subjects = (
+        limit_subject_images(subjects, capabilities.max_reference_images, ref_images)
+        if capabilities.max_reference_images is not None
+        else subjects
+    )
+    subject_imgs = [img for subj in trimmed_subjects for img in subj.get("images", [])]
+    for img_url in subject_imgs:
+        _check_local_image_size(img_url)
+    ordered_images = list(dict.fromkeys(subject_imgs + ref_images))
+    if capabilities.max_reference_images is not None and len(ordered_images) > capabilities.max_reference_images:
+        if capabilities.max_reference_images <= 0:
+            raise HTTPException(400, detail=localized_message('当前模型不支持参考图片'))
+        raise HTTPException(
+            400,
+            detail=localized_message('当前模型最多接收 {p1} 张参考图片，已包含分镜所选资产图', p1=f'{capabilities.max_reference_images}'),
+        )
+    if capabilities.max_reference_videos is not None and len(ref_videos) > capabilities.max_reference_videos:
+        raise HTTPException(400, detail=localized_message('当前模型最多接收 {p1} 个参考视频', p1=f'{capabilities.max_reference_videos}'))
+    if (
+        capabilities.reference_video_total_duration_max is not None
+        and ref_video_duration > capabilities.reference_video_total_duration_max + 0.001
+    ):
+        raise HTTPException(
+            400,
+            detail=localized_message('当前模型参考视频总时长不能超过 {p1} 秒', p1=f'{capabilities.reference_video_total_duration_max}'),
+        )
+    if (
+        capabilities.input_output_video_duration_max is not None
+        and selection.duration != -1
+        and ref_video_duration + selection.duration > capabilities.input_output_video_duration_max + 0.001
+    ):
+        raise HTTPException(
+            400,
+            detail=localized_message('当前模型要求输入参考视频与输出视频总时长不超过 {p1} 秒', p1=f'{capabilities.input_output_video_duration_max}'),
+        )
+
+    audio_keys = list(dict.fromkeys([*(f"voice:{item.reference_id}" for item in voice_references), *ref_audios]))
+    if capabilities.max_reference_audios is not None and len(audio_keys) > capabilities.max_reference_audios:
+        raise HTTPException(
+            400,
+            detail=localized_message('当前模型最多接收 {p1} 段参考音频', p1=f'{capabilities.max_reference_audios}'),
+        )
+    total_audio_duration = sum(float(item.duration) for item in voice_references if item.duration is not None) + sum(
+        ref_audio_durations.values()
+    )
+    if (
+        capabilities.reference_audio_total_duration_max is not None
+        and total_audio_duration > capabilities.reference_audio_total_duration_max + 0.001
+    ):
+        raise HTTPException(
+            400,
+            detail=localized_message('当前镜头参考音频总时长为 {p1} 秒，当前模型最多允许 {p3} 秒', p1=f'{total_audio_duration:g}', p3=f'{capabilities.reference_audio_total_duration_max}'),
+        )
+
+    total_refs = len(ordered_images) + len(ref_videos) + len(audio_keys)
+    if capabilities.max_total_references is not None and total_refs > capabilities.max_total_references:
+        raise HTTPException(
+            400,
+            detail=localized_message(
+                '当前模型最多接收 {p1} 个参考素材（当前图片、视频与音频共 {p3} 个）',
+                p1=f'{capabilities.max_total_references}',
+                p3=f'{total_refs}',
+            ),
+        )
 
 
 class VideoProductionHandler:

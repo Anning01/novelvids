@@ -5,6 +5,7 @@ import type { NodeProps } from '@vue-flow/core'
 import { Download, LoaderCircle, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { statusLabel } from '@/api'
+import { extractVideoErrorText } from '@/shared/videoGenerationError'
 import { videoRecoveryLabel } from '@/shared/videoRecovery'
 import { downloadFile } from '@/shared/downloadFile'
 import { confirmVideoDeletion } from '@/shared/confirmCreativeDeletion'
@@ -27,11 +28,8 @@ const video = computed(() => props.data.video as Video)
 const processing = computed(() => ![TaskStatusEnum.COMPLETED, TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED].includes(video.value.status))
 const failed = computed(() => [TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED].includes(video.value.status))
 const failureMessage = computed(() => {
-  const metadata = video.value.metadata || {}
-  for (const value of [metadata.error_message, metadata.error, metadata.message, metadata.detail]) {
-    if (typeof value === 'string' && value.trim()) return value
-  }
-  return video.value.status === TaskStatusEnum.CANCELLED ? tr('生成任务已取消') : tr('视频生成失败')
+  const defaultMsg = video.value.status === TaskStatusEnum.CANCELLED ? tr('生成任务已取消') : tr('视频生成失败')
+  return extractVideoErrorText(video.value.metadata, defaultMsg)
 })
 const title = computed(() => tr('视频结果 · #{p0}', { p0: video.value.id }))
 const filename = computed(() => videoDownloadFilename(video.value, title.value))
@@ -113,7 +111,7 @@ async function removeVideo() {
         :failure-label="videoRecoveryLabel(video)"
         :failed="failed"
         :error="failureMessage"
-        :progress="video.progress || 0"
+        :progress="typeof video.progress === 'number' ? video.progress : (typeof video.metadata?.progress === 'number' ? Number(video.metadata.progress) : 0)"
         @metadata="measuredVideoSize = $event"
       />
       <AppButton v-if="processing" class="workbench-inline-action" type="button" @click="store.refreshVideo(video.id)">

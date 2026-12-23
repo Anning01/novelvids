@@ -771,7 +771,11 @@ async def test_查询视频状态_进行中():
         result = await video_controller.query_status(video.id)
 
     assert result.status == TaskStatusEnum.running.value
-    print(f"    查询进行中: status={result.status}, video_id={result.id}")
+    assert result.progress == 50
+    from schemas.video import VideoOut, VideoQueryOut
+    assert VideoQueryOut.model_validate(result).progress == 50
+    assert VideoOut.model_validate(result).progress == 50
+    print(f"    查询进行中: status={result.status}, progress={result.progress}, video_id={result.id}")
 
 
 @pytest.mark.asyncio

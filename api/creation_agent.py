@@ -2,23 +2,27 @@
 
 from utils.messages import localized_message
 
+import json
+from datetime import datetime, timezone
 from uuid import UUID
 
 from ag_ui.core import Event, RunAgentInput, RunErrorEvent, RunFinishedEvent
 from ag_ui.encoder import EventEncoder
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter
 
-from auth.deps import AuthContext, get_auth_context, require_super_admin
+from auth.deps import AuthContext, auth_disabled, context_for_team, ensure_novel_access, get_auth_context, require_super_admin
+from auth.security import hash_token
 from controllers.creation_agent import creation_agent_controller
 from models.ai_task import AiTask
+from auth.models import UserSession
 from schemas.creation_agent import AgentConfiguration, AgentConversationCreate, AgentConversationOut, AgentMessagePage, AgentRunOut, AgentRunRequest, PromptChangeOut, PromptStatusRequest, PromptTargetStatusOut
 from services.ai_task_executor import ai_task_executor
 from services.creation_agent.event_log import agent_event_log
 from services.creation_agent.sessions import ACTIVE_STATUSES, agent_sessions
 from services.task_signals import task_signals
-from utils.enums import TaskStatusEnum
+from utils.enums import TaskStatusEnum, UserStatusEnum
 from utils.response_format import ResponseSchema
 
 
@@ -108,6 +112,102 @@ async def resume(task_id: UUID, ctx: AuthContext = Depends(get_auth_context)):
 @router.post('/changes/{change_id}/undo', response_model=ResponseSchema[PromptChangeOut])
 async def undo(change_id: int, ctx: AuthContext = Depends(get_auth_context)):
     return ResponseSchema(data=await creation_agent_controller.undo(change_id, ctx))
+
+
+async def _authenticate_websocket(websocket: WebSocket) -> AuthContext:
+    """复用现有 session token 与 team 鉴权逻辑校验 WebSocket 连接。"""
+    if auth_disabled():
+        return AuthContext()
+    header = websocket.headers.get("Authorization", "")
+    token = header[len("Bearer "):].strip() if header.startswith("Bearer ") else (websocket.query_params.get("token") or "").strip()
+    if not token:
+        raise HTTPException(401, localized_message("未登录"))
+    session = await UserSession.get_or_none(token_hash=hash_token(token)).select_related("user")
+    now = datetime.now(timezone.utc)
+    if session is None or session.expires_at <= now:
+        if session is not None:
+            await session.delete()
+        raise HTTPException(401, localized_message("登录已失效，请重新登录"))
+    if session.user.status != UserStatusEnum.active.value:
+        raise HTTPException(403, localized_message("账号已停用"))
+    raw_team = websocket.headers.get("X-Team-Id") or websocket.query_params.get("team_id") or ""
+    try:
+        team_id = int(raw_team.strip()) if raw_team.strip() else None
+        if team_id is not None and team_id <= 0:
+            team_id = None
+    except ValueError:
+        team_id = None
+    return await context_for_team(session.user, team_id)
+
+
+@router.websocket('/voice-stream')
+async def voice_stream(
+    websocket: WebSocket,
+    novel_id: int | None = Query(None),
+    model_id: int | None = Query(None),
+):
+    from services.audio_recognition.voice_stream import VoiceStreamSession, resolve_streaming_asr_target
+
+    await websocket.accept()
+    session: VoiceStreamSession | None = None
+    try:
+        ctx = await _authenticate_websocket(websocket)
+        if novel_id is not None and novel_id > 0:
+            await ensure_novel_access(novel_id, ctx)
+        target = await resolve_streaming_asr_target(ctx)
+        session = VoiceStreamSession(
+            ctx=ctx,
+            target=target,
+            send_json=websocket.send_json,
+            novel_id=novel_id if novel_id and novel_id > 0 else None,
+            model_id=model_id if model_id and model_id > 0 else None,
+        )
+        await session.start()
+        await websocket.send_json({"type": "ready", "request_id": session.request_id})
+
+        while True:
+            message = await websocket.receive()
+            msg_type = message.get("type")
+            if msg_type == "websocket.disconnect":
+                await session.cancel()
+                return
+            if message.get("bytes") is not None:
+                await session.forward_pcm(message["bytes"])
+            elif message.get("text") is not None:
+                try:
+                    payload = json.loads(message["text"])
+                except ValueError:
+                    continue
+                action = payload.get("type") if isinstance(payload, dict) else None
+                if action == "cancel":
+                    await session.cancel()
+                    return
+                if action == "stop":
+                    result = await session.finish()
+                    await websocket.send_json({"type": "final", **result})
+                    return
+    except WebSocketDisconnect:
+        if session is not None:
+            await session.cancel()
+    except HTTPException as exc:
+        if session is not None:
+            await session.cancel()
+        try:
+            await websocket.send_json({"type": "error", "message": str(exc.detail)})
+        except Exception:
+            pass
+    except Exception:
+        if session is not None:
+            await session.cancel()
+        try:
+            await websocket.send_json({"type": "error", "message": localized_message("语音识别连接异常，请稍后重试")})
+        except Exception:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @router.api_route('/runs/{task_id}/events', methods=['GET', 'POST'])

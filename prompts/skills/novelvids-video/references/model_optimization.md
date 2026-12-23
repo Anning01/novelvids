@@ -16,29 +16,15 @@
 
 标准版、Mini 和 Fast 共用火山方舟的 `sd2-pe`。专项稿标记用户选中的具体型号，按本次上传顺序使用 `@图片N`、`@视频N` 和 `@音频N`。镜头时长和可用素材类型取当前型号配置。
 
-```sh
-npx --yes skills@latest add "https://arkdocs.tos-cn-beijing.volces.com/skills/" --skill sd2-pe --agent codex --yes
-```
-
 ## Seedance 2.5
 
-火山方舟官方技能为 `sd25-pe`。
-
-```sh
-npx --yes skills@latest add "https://arkdocs.tos-cn-beijing.volces.com/skills/" --skill sd25-pe --agent codex --yes
-```
-
-首次安装调试的官方版本为 0.1.1。官方技能单独由上述来源安装，交付的是文本；视频提交仍走原有生成流程。
+火山方舟官方技能为 `sd25-pe`。内置技能包交付的是结构化提示词文本；视频提交仍走平台原有生成流程。
 
 ## MiniMax H3
 
 官方 H3 与 AutoDL 的 H3 工作流共用 `h3-prompt-writing`。根据本次渠道支持的模式和实际附带的素材，选官方基础文本／关键帧规范或全参考规范。角色设定图用于外观，故事版用于构图；只有指定为首帧或尾帧的图才约束对应时刻。仅声音出场的人物按声源位置和时间写入声音，媒体编号对应本次实际附件。
 
-专项稿用英文描述画面和声音，台词、歌词和可见文字保留原语言。实际时长、切点、配乐沿用本镜确认稿。
-
-```sh
-npx --yes skills@latest add https://github.com/MiniMax-AI/MiniMax-H3 --skill h3-prompt-writing --agent codex --yes
-```
+专项稿画面和声音描述遵循当前任务语言（中文项目输出简体中文，英文项目输出英文），台词、歌词和可见文字保留原语言。实际时长、切点、配乐沿用本镜确认稿。
 
 ## Wan 3.0
 

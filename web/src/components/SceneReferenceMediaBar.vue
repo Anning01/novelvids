@@ -97,15 +97,19 @@ const uploadedVideos = computed(() => props.media.filter(item => item.type === '
 const totalVideoDuration = computed(() => props.media
   .filter(item => item.type === 'video')
   .reduce((total, item) => total + (item.duration || 0), 0))
-const videoOverLimit = computed(() => uploadedVideos.value > (props.model?.capabilities.max_reference_videos || 0)
+const maxVideoLimit = computed(() => props.model?.capabilities.max_reference_videos)
+const maxImageLimit = computed(() => props.model?.capabilities.max_reference_images)
+const maxAudioLimit = computed(() => props.model?.capabilities.max_reference_audios)
+const maxTotalLimit = computed(() => props.model?.capabilities.max_total_references)
+const videoOverLimit = computed(() => (maxVideoLimit.value != null && uploadedVideos.value > maxVideoLimit.value)
   || (uploadedVideos.value > 0 && totalVideoDuration.value > (props.model?.capabilities.reference_video_total_duration_max || 0) + 0.001))
 const accept = computed(() => {
   const capabilities = props.model?.capabilities
   if (!capabilities) return 'image/*,video/mp4,video/quicktime,audio/mpeg,audio/wav,.mp3,.wav'
   return [
     ...capabilities.reference_image_formats.map(format => `.${format}`),
-    ...(capabilities.max_reference_videos > 0 ? capabilities.reference_video_formats.map(format => `.${format}`) : []),
-    ...(capabilities.max_reference_audios > 0 ? ['.mp3', '.wav'] : []),
+    ...((capabilities.max_reference_videos == null || capabilities.max_reference_videos > 0) ? capabilities.reference_video_formats.map(format => `.${format}`) : []),
+    ...((capabilities.max_reference_audios == null || capabilities.max_reference_audios > 0) ? ['.mp3', '.wav'] : []),
   ].join(',')
 })
 const unavailable = computed(() => props.disabled || props.uploading || !props.model)
@@ -146,8 +150,8 @@ function handleFiles(event: Event) {
       <LoaderCircle v-if="uploading" :size="16" />
       <Plus v-else :size="16" />
     </button>
-    <AppButton size="sm" :disabled="unavailable || (!model?.capabilities.max_reference_videos && !model?.capabilities.max_reference_images)" @click="libraryOpen = true">{{ tr('资源库') }}</AppButton>
-    <ResourceLibraryPicker v-if="libraryOpen" :open="libraryOpen" allow-images :max-image-selection="Math.max(0, (model?.capabilities.max_reference_images || 0) - assetImageCount - uploadedImages)" :max-video-selection="Math.max(0, (model?.capabilities.max_reference_videos || 0) - uploadedVideos)" :model-config-id="model?.config_id" :max-selection="Math.max(0, (model?.capabilities.max_reference_videos || 0) - uploadedVideos)" @close="libraryOpen = false" @choose="(_items, references) => { emit('chooseLibrary', references); libraryOpen = false }" />
+    <AppButton size="sm" :disabled="unavailable || ((maxVideoLimit != null && maxVideoLimit <= 0) && (maxImageLimit != null && maxImageLimit <= 0))" @click="libraryOpen = true">{{ tr('资源库') }}</AppButton>
+    <ResourceLibraryPicker v-if="libraryOpen" :open="libraryOpen" allow-images :max-image-selection="maxImageLimit == null ? 99 : Math.max(0, maxImageLimit - assetImageCount - uploadedImages)" :max-video-selection="maxVideoLimit == null ? 99 : Math.max(0, maxVideoLimit - uploadedVideos)" :model-config-id="model?.config_id" :max-selection="maxVideoLimit == null ? 99 : Math.max(0, maxVideoLimit - uploadedVideos)" @close="libraryOpen = false" @choose="(_items, references) => { emit('chooseLibrary', references); libraryOpen = false }" />
     <ReferenceMediaStrip
       variant="compact"
       interaction="preview"
@@ -158,15 +162,19 @@ function handleFiles(event: Event) {
     />
     <div class="reference-summary" role="status" aria-atomic="true">
       <ImageIcon :size="13" />
-      <span>{{ tr('图片') }} {{ assetImageCount + uploadedImages }}/{{ model?.capabilities.max_reference_images || 0 }}</span>
+      <span>{{ tr('图片') }} {{ assetImageCount + uploadedImages }}/{{ !model ? 0 : (maxImageLimit == null ? '∞' : maxImageLimit) }}</span>
       <i>·</i>
       <Film :size="13" />
-      <span :class="{ 'is-over-limit': videoOverLimit && !disabled }">{{ tr('视频') }} {{ uploadedVideos }}/{{ model?.capabilities.max_reference_videos || 0 }}</span>
+      <span :class="{ 'is-over-limit': videoOverLimit && !disabled }">{{ tr('视频') }} {{ uploadedVideos }}/{{ !model ? 0 : (maxVideoLimit == null ? '∞' : maxVideoLimit) }}</span>
       <small v-if="uploadedVideos" :class="{ 'is-over-limit': videoOverLimit && !disabled }">{{ totalVideoDuration.toFixed(1) }}/{{ model?.capabilities.reference_video_total_duration_max || 0 }}s</small>
       <i>·</i>
       <Volume2 :size="13" aria-hidden="true" />
-      <span :class="{ 'is-over-limit': audioUsage.error }" :title="audioLimitHint">{{ tr('音频') }} {{ audioUsage.count }}/{{ model?.capabilities.max_reference_audios || 0 }}</span>
+      <span :class="{ 'is-over-limit': audioUsage.error }" :title="audioLimitHint">{{ tr('音频') }} {{ audioUsage.count }}/{{ !model ? 0 : (maxAudioLimit == null ? '∞' : maxAudioLimit) }}</span>
       <small v-if="audioUsage.count && audioUsage.durationComplete">{{ audioUsage.totalDuration.toFixed(1) }}/{{ model?.capabilities.reference_audio_total_duration_max || 0 }}s</small>
+      <template v-if="model && maxTotalLimit != null">
+        <i>·</i>
+        <span :class="{ 'is-over-limit': (assetImageCount + uploadedImages + uploadedVideos + audioUsage.count) > maxTotalLimit && !disabled }">{{ tr('合计') }} {{ assetImageCount + uploadedImages + uploadedVideos + audioUsage.count }}/{{ maxTotalLimit }}</span>
+      </template>
       <small v-if="assetsUseDescriptions">{{ tr('超出上限的资产改用文字描述') }}</small>
       <small v-else-if="assetImageCount">{{ tr('资产图已计入') }}</small>
       <small v-else-if="!model">{{ tr('请先启用视频模型') }}</small>

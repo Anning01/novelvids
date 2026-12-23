@@ -297,17 +297,32 @@ class DynamicOSSProxy(OSSProvider):
 
 
 def _build_provider() -> OSSProvider:
-    if settings.DEPLOYMENT_ROLE != "studio" and settings.OSS_PROVIDER == "aliyun":
-        from services.oss.aliyun import AliyunProvider
+    provider_name = (settings.OSS_PROVIDER or "").strip().lower()
+    if settings.DEPLOYMENT_ROLE != "studio":
+        if provider_name == "aliyun":
+            from services.oss.aliyun import AliyunProvider
 
-        return AliyunProvider(
-            bucket=settings.OSS_BUCKET,
-            endpoint=settings.OSS_ENDPOINT,
-            internal_endpoint=settings.OSS_INTERNAL_ENDPOINT or settings.OSS_ENDPOINT,
-            public_base=settings.OSS_PUBLIC_BASE,
-            access_key_id=settings.OSS_ACCESS_KEY_ID,
-            access_key_secret=settings.OSS_ACCESS_KEY_SECRET,
-        )
+            return AliyunProvider(
+                bucket=settings.OSS_BUCKET,
+                endpoint=settings.OSS_ENDPOINT,
+                internal_endpoint=settings.OSS_INTERNAL_ENDPOINT or settings.OSS_ENDPOINT,
+                public_base=settings.OSS_PUBLIC_BASE,
+                access_key_id=settings.OSS_ACCESS_KEY_ID,
+                access_key_secret=settings.OSS_ACCESS_KEY_SECRET,
+            )
+        if provider_name in ("s3", "r2"):
+            from services.oss.s3 import S3Provider
+
+            provider = S3Provider(
+                endpoint=settings.S3_ENDPOINT,
+                bucket=settings.S3_BUCKET,
+                access_key_id=settings.S3_ACCESS_KEY_ID,
+                secret_access_key=settings.S3_SECRET_ACCESS_KEY,
+                region=settings.S3_REGION or "auto",
+                public_base=settings.S3_PUBLIC_BASE,
+                force_path_style=bool(settings.S3_FORCE_PATH_STYLE),
+            )
+            return provider if provider.enabled else LocalProvider()
     return LocalProvider()
 
 

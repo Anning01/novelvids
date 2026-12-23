@@ -5,7 +5,9 @@ import {
   Boxes,
   CheckCircle2,
   Clapperboard,
+  Download,
   Film,
+  Image as ImageIcon,
   Layers,
   LayoutGrid,
   List,
@@ -16,6 +18,7 @@ import {
   Sparkles,
   Star,
   Upload,
+  Video,
 } from 'lucide-vue-next'
 import { tr } from '@/i18n'
 import AppBadge from '@/components/AppBadge.vue'
@@ -32,6 +35,7 @@ import AppViewToggle from '@/components/AppViewToggle.vue'
 import { appConfirm } from '@/shared/confirmDialog'
 import { matchesDateRange, type DateRangeValue } from '@/shared/dateRange'
 import SkillEditorDialog from '@/features/creation-agent/SkillEditorDialog.vue'
+import GithubSkillImportDialog from '@/features/creation-agent/GithubSkillImportDialog.vue'
 import SkillRowActions from '@/features/creation-agent/SkillRowActions.vue'
 import {
   skillsApi,
@@ -47,6 +51,8 @@ const tasks: { value: TextTask; label: string; icon: Component }[] = [
   { value: 'screenplay', label: '剧本改编', icon: Clapperboard },
   { value: 'assets', label: '资产提取', icon: Boxes },
   { value: 'storyboard', label: '分镜生成', icon: Film },
+  { value: 'image', label: '图像生成', icon: ImageIcon },
+  { value: 'video', label: '视频生成', icon: Video },
 ]
 
 const task = ref<TextTask>('story')
@@ -69,6 +75,7 @@ const selected = ref<CreativeSkill>()
 const imported = ref<SkillPackageDraft>()
 const archiveInput = ref<HTMLInputElement>()
 const importing = ref(false)
+const githubImporting = ref(false)
 let loadVersion = 0
 
 const currentTaskMeta = computed(() => tasks.find(item => item.value === task.value) ?? tasks[0]!)
@@ -305,6 +312,21 @@ function saved(skill: CreativeSkill) {
   status.value = tr('Skill 已保存，下一次生成时生效')
 }
 
+function onGithubImported(payload: { skill: CreativeSkill; task: TextTask; setAsDefault: boolean }) {
+  githubImporting.value = false
+  if (payload.task !== task.value) {
+    task.value = payload.task
+  } else {
+    const builtins = skills.value.filter(item => item.builtin)
+    const customs = skills.value.filter(item => !item.builtin && item.id !== payload.skill.id)
+    skills.value = [...builtins, payload.skill, ...customs]
+    if (payload.setAsDefault) defaultId.value = payload.skill.id
+  }
+  status.value = payload.setAsDefault
+    ? tr('已从 GitHub 安装「{p0}」并设为当前默认 Skill', { p0: payload.skill.name })
+    : tr('已从 GitHub 安装 Skill：{p0}', { p0: payload.skill.name })
+}
+
 async function setDefault(skill: CreativeSkill) {
   busy.value = true
   error.value = ''
@@ -378,7 +400,7 @@ function resetFilters() {
   <main class="skills-page">
     <AppPageHeader
       :title="tr('Skill 管理')"
-      :subtitle="tr('统一管理故事分析、剧本改编、资产提取与分镜生成的 Skill 规则包，支持在线试运行、ZIP 导入导出与默认切换。')"
+      :subtitle="tr('统一管理故事、剧本、资产、分镜、图像与视频各步骤的中文 Skill 规则包，支持 GitHub 一键下载、在线试运行与 ZIP 导入导出。')"
     >
       <template #badge>
         <AppBadge tone="accent">{{ tr(currentTaskMeta.label) }}</AppBadge>
@@ -404,6 +426,16 @@ function resetFilters() {
         >
           <RefreshCw :size="14" :class="{ 'is-spinning': loading }" aria-hidden="true" />
           {{ tr('刷新') }}
+        </AppButton>
+        <AppButton
+          type="button"
+          variant="secondary"
+          size="sm"
+          :disabled="busy || importing"
+          @click="githubImporting = true"
+        >
+          <Download :size="14" aria-hidden="true" />
+          {{ tr('从 GitHub 导入') }}
         </AppButton>
         <AppButton
           type="button"
@@ -658,6 +690,13 @@ function resetFilters() {
       :initial-draft="imported"
       @close="closeEditor"
       @saved="saved"
+    />
+
+    <GithubSkillImportDialog
+      v-if="githubImporting"
+      :task="task"
+      @close="githubImporting = false"
+      @imported="onGithubImported"
     />
   </main>
 </template>

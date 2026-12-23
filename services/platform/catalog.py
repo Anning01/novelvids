@@ -52,22 +52,56 @@ def public_tariff(raw):
 
 
 async def model_catalog():
+    from dataclasses import replace
+    from fastapi import HTTPException
+    from services.image_generation.capabilities import capabilities_for_config as image_capabilities_for_config
+    from services.video.capabilities import capabilities_for_config as video_capabilities_for_config
+    from types import SimpleNamespace
+
     rows = await AiModelConfig.filter(scope="official", team_id__isnull=True, is_active=True).exclude(api_protocol="novelvids").order_by("id").values(
-        "id","name","created_at","image_model_type","video_model_type","api_protocol","task_type","task_types","pricing","supports_tool_calls","supports_json_output","supports_strict_output","schema_in_prompt")
+        "id","name","created_at","image_model_type","video_model_type","api_protocol","task_type","task_types","pricing","processing_options","supports_tool_calls","supports_json_output","supports_strict_output","schema_in_prompt")
     models = []
     for row in rows:
         task_types = row["task_types"] or [row["task_type"]]
         kinds = list(dict.fromkeys(PUBLIC_KINDS[task] for task in task_types if task in PUBLIC_KINDS))
         if not kinds:
             continue
-        models.append({
+        item = {
             "id": f"nv-{row['id']}", "name": row["name"], "kinds": kinds,
             "task_types": [task for task in task_types if task in PUBLIC_KINDS],
             "created": int(row["created_at"].timestamp()),
             "image_model_type": row["image_model_type"], "video_model_type": row["video_model_type"],
-            "reference_image_urls": bool(row["image_model_type"] and row["api_protocol"] in {"volcengine_ark", "openrouter_compatible"}),
+            "reference_image_urls": bool(row["image_model_type"] and row["api_protocol"] in {"openai_compatible", "volcengine_ark", "openrouter_compatible"}),
             "pricing": public_tariff(row["pricing"]), "tool_calls": row["supports_tool_calls"],
             "json_output": row["supports_json_output"],
             "strict_output": row["supports_strict_output"], "schema_in_prompt": row["schema_in_prompt"],
-        })
+        }
+        if "image" in kinds and row["image_model_type"]:
+            try:
+                img_caps = image_capabilities_for_config(row)
+                item["reference_image_urls"] = bool(
+                    item["reference_image_urls"] and (img_caps.max_reference_images is None or img_caps.max_reference_images > 0)
+                )
+                item["image_capabilities"] = img_caps.public_dict()
+            except HTTPException:
+                pass
+        if "video" in kinds and row["video_model_type"]:
+            try:
+                vid_caps = video_capabilities_for_config(SimpleNamespace(**row, scope="official"))
+                prices = item["pricing"].get("prices", {})
+                resolutions = [r for r in vid_caps.resolutions if prices.get(r, 0) > 0] or list(vid_caps.resolutions)
+                item["video_capabilities"] = replace(
+                    vid_caps,
+                    resolutions=tuple(resolutions),
+                    default_resolution=vid_caps.default_resolution if vid_caps.default_resolution in resolutions else resolutions[0],
+                    output_formats=("mp4",),
+                    supports_auto_duration=False,
+                    supports_return_last_frame=True,
+                    supports_temporary_file_upload=True,
+                    supports_audio_data_uri=False,
+                    system_audio_asset_scheme=None,
+                ).public_dict()
+            except HTTPException:
+                pass
+        models.append(item)
     return models

@@ -69,6 +69,7 @@ import type { AgentChange, AgentTarget } from '@/features/creation-agent/types'
 import SceneVideoGenerationHistory from '@/components/SceneVideoGenerationHistory.vue'
 import VideoGenerationErrorState from '@/components/VideoGenerationErrorState.vue'
 import VideoGenerationProgress from '@/components/VideoGenerationProgress.vue'
+import { extractVideoErrorText } from '@/shared/videoGenerationError'
 import CreativeCanvas from '@/features/workbench/pages/CreativeCanvas.vue'
 import WorkbenchCanvasIdentity from '@/features/workbench/components/WorkbenchCanvasIdentity.vue'
 import { videoCoverUrl } from '@/features/workbench/graph/videoMedia'
@@ -81,7 +82,7 @@ import { notice } from '@/shared/notice'
 import { episodeDisplayLabel, stripChapterOrdinal } from '@/shared/chapterTitle'
 import { chapterHasCompletedVideo } from '@/shared/chapterVideoTimeline'
 import { resolveSceneGenerationState, type SceneStatusRailItem } from '@/shared/sceneGenerationStatus'
-import { chapterAssetCandidates, replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
+import { replaceSceneAssetSelection, updateSceneAssetSelection, selectedVariantIds, readSceneVariantBindings, type SceneVariantBindings } from '@/shared/sceneAssetSelection'
 import { readVideoReferenceMedia as readReferenceMedia, buildVideoInputImageReferences, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
 import { isSystemReferenceMedia, normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
 import { readShortDramaSettings } from '@/shared/shortDramaProject'
@@ -331,7 +332,7 @@ let programmaticSceneId = 0
 const sceneAutoSaveTimers = new Map<number, ReturnType<typeof setTimeout>>()
 const sceneSaveQueues = new Map<number, Promise<boolean>>()
 
-const isAgent = computed(() => project.value?.creationMode === 'agent')
+const isAgent = computed(() => true)
 const workspaceView = computed<'workflow' | 'storyboard'>(() => route.query.view === 'workflow' ? 'workflow' : 'storyboard')
 const workbenchStore = useWorkbenchStore()
 const assistantTargets = computed<AgentTarget[]>(() => {
@@ -380,8 +381,21 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         sceneAutoSaveTimers.delete(old.id)
         // Retain orphaned drafts for a subsequent restore; never autosave them.
       }
+      const isReverted = changes.every(change => Boolean(change.reverted_at))
+      const createdSceneIds = isReverted
+        ? []
+        : targets.filter(target => target.kind === 'scene' && target.operation === 'create').map(target => target.target_id)
       assets.value = result.assets; scenes.value = result.scenes; videos.value = result.videos
-      if (!scenes.value.some(scene => scene.id === activeSceneId.value)) activeSceneId.value = scenes.value[0]?.id || 0
+      if (createdSceneIds.length) {
+        const firstCreated = scenes.value.find(scene => createdSceneIds.includes(scene.id))
+        if (firstCreated) {
+          activeSceneId.value = firstCreated.id
+          const createdSeqs = scenes.value.filter(scene => createdSceneIds.includes(scene.id)).map(scene => scene.sequence).join('、')
+          notice.success(tr('已新增分镜 {p0}，原有分镜已完整保留并自动顺延', { p0: createdSeqs }))
+        }
+      } else if (!scenes.value.some(scene => scene.id === activeSceneId.value)) {
+        activeSceneId.value = scenes.value[0]?.id || 0
+      }
       if (conflicts.length) notice.info(tr('{p0} 的调整已保存，本地编辑草稿已保留，请检查后再保存。', { p0: conflicts.join('、') }))
       if (workspaceView.value === 'workflow') await workbenchStore.refreshAgentObjects()
       void nextTick(setupSceneTracking)
@@ -396,7 +410,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         const timer = sceneAutoSaveTimers.get(id)
         if (timer) clearTimeout(timer)
         sceneAutoSaveTimers.delete(id)
-        notice.info(tr('镜头 {p0} 的助手修改已保存。你的本地草稿已保留，请检查后再保存。', { p0: current.sequence }))
+        notice.info(tr('分镜 {p0} 的助手修改已保存。你的本地草稿已保留，请检查后再保存。', { p0: current.sequence }))
       } else if (draft) { draft.prompt = updated.prompt || ''; draft.basePrompt = updated.prompt ?? null }
       scenes.value = scenes.value.map(scene => scene.id === id ? updated : scene)
     }
@@ -524,7 +538,7 @@ const assetGroups = computed(() => [
   { type: AssetTypeEnum.PERSON, get label() { return tr('出镜角色') }, icon: UsersRound, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.PERSON) },
   { type: AssetTypeEnum.SCENE, get label() { return tr('分镜场景') }, icon: ImageIcon, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.SCENE) },
   { type: AssetTypeEnum.ITEM, get label() { return tr('场景道具') }, icon: Boxes, items: assets.value.filter(item => item.asset_type === AssetTypeEnum.ITEM) },
-].map(group => ({ ...group, candidates: chapterAssetCandidates(group.items, activeChapter.value?.number) })))
+])
 
 async function persistVideoModelPreference(modelId: number) {
   try {
@@ -668,7 +682,7 @@ function pollVideo(sceneId: number, videoId: number, waitForEnhancement = true):
           if (scene) await refreshVideoHistory(scene)
         }
         return isVideoGenerationActive(updated) ? { ...updated, status: TaskStatusEnum.PROCESSING } : updated
-      }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminalTaskStatuses,
+      }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminalTaskStatuses,
         requestTimeoutMs: 45_000, retryOnError: retryableStatusError,
         onRetry: () => { if (currentScope()) videoSyncErrors.value[sceneId] = { message: tr('连接暂时中断，正在重新同步；后台任务会继续。'), stopped: false } },
       })
@@ -739,12 +753,8 @@ function sceneVideoError(scene: Scene) {
   if (localError) return localError
   const video = selectedVideoFor(scene)
   if (!video || (video.status !== TaskStatusEnum.FAILED && video.status !== TaskStatusEnum.CANCELLED)) return ''
-  const metadata = video.metadata || {}
-  for (const key of ['error_message', 'error', 'message', 'detail']) {
-    const value = metadata[key]
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return video.status === TaskStatusEnum.CANCELLED ? tr('视频生成任务已取消') : tr('视频生成失败，请检查生成参数后重试')
+  const defaultMsg = video.status === TaskStatusEnum.CANCELLED ? tr('视频生成任务已取消') : tr('视频生成失败，请检查生成参数后重试')
+  return extractVideoErrorText(video.metadata, defaultMsg)
 }
 
 function canGenerateSceneVideo(scene: Scene) {
@@ -1257,8 +1267,9 @@ function referencePrompt(draft: SceneDraft) {
   return draft.promptModel ? draft.generic + '\n' + draft.prompt : draft.prompt
 }
 
-function videoInputImageReferences(scene: Scene, maxImages = selectedVideoModelConfig.value?.capabilities.max_reference_images ?? Infinity,
+function videoInputImageReferences(scene: Scene, maxImages: number | null | undefined = selectedVideoModelConfig.value?.capabilities.max_reference_images,
   includeSelected = Boolean(draftFor(scene).promptModel)) {
+  const effectiveMaxImages = maxImages == null ? Infinity : maxImages
   const draft = draftFor(scene)
   const selectedAssets = assetGroups.value.flatMap(group => selectedAssetsFor(scene, group))
   return buildVideoInputImageReferences(
@@ -1273,7 +1284,7 @@ function videoInputImageReferences(scene: Scene, maxImages = selectedVideoModelC
       imageUrls: selectedAssetReferenceImages(scene, asset),
     })),
     withBlockingReference(scene, draft.referenceMedia),
-    maxImages,
+    effectiveMaxImages,
     includeSelected,
     referencePrompt(draft),
   )
@@ -1419,22 +1430,45 @@ function promptMentionOptions(scene: Scene): ScenePromptMentionOption[] {
 
 function referenceLimitError(scene: Scene, model = selectedVideoModelConfig.value) {
   if (!model || draftFor(scene).videoGenerationMode !== 'reference') return ''
+  const caps = model.capabilities
   const draft = draftFor(scene)
   const referencedMedia = referencedVideoMedia(referencePrompt(draft), draft.referenceMedia)
-  const imageCount = videoInputImageReferences(scene, model.capabilities.max_reference_images).length
+  const imageCount = videoInputImageReferences(scene, caps.max_reference_images).length
   const videos = referencedMedia.filter(item => item.type === 'video')
   const duration = videos.reduce((total, item) => total + (item.duration || 0), 0)
-  if (imageCount > model.capabilities.max_reference_images) return tr('参考图片超过 {p0} 张（包含资产图）', { p0: model.capabilities.max_reference_images })
-  if (videos.length > model.capabilities.max_reference_videos) return tr('参考视频超过 {p0} 个', { p0: model.capabilities.max_reference_videos })
-  if (duration > model.capabilities.reference_video_total_duration_max + 0.001) return tr('参考视频总时长超过 {p0} 秒', { p0: model.capabilities.reference_video_total_duration_max })
+  if (caps.max_reference_images != null && imageCount > caps.max_reference_images) {
+    return tr('参考图片超过 {p0} 张（包含资产图）', { p0: caps.max_reference_images })
+  }
+  if (caps.max_reference_videos != null && videos.length > caps.max_reference_videos) {
+    return tr('参考视频超过 {p0} 个', { p0: caps.max_reference_videos })
+  }
+  if (duration > caps.reference_video_total_duration_max + 0.001) {
+    return tr('参考视频总时长超过 {p0} 秒', { p0: caps.reference_video_total_duration_max })
+  }
+  for (const item of referencedMedia) {
+    if (!item.size_bytes) continue
+    if (item.type === 'image' && caps.reference_image_max_size_mb != null && item.size_bytes > caps.reference_image_max_size_mb * 1024 * 1024) {
+      return tr('单张参考图片不能超过 {p0}MB', { p0: caps.reference_image_max_size_mb })
+    }
+    if (item.type === 'video' && caps.reference_video_max_size_mb != null && item.size_bytes > caps.reference_video_max_size_mb * 1024 * 1024) {
+      return tr('单个参考视频不能超过 {p0}MB', { p0: caps.reference_video_max_size_mb })
+    }
+    if (item.type === 'audio' && caps.reference_audio_max_size_mb != null && item.size_bytes > caps.reference_audio_max_size_mb * 1024 * 1024) {
+      return tr('单段参考音频不能超过 {p0}MB', { p0: caps.reference_audio_max_size_mb })
+    }
+  }
   const audioUsage = referenceAudioUsage(
     [
       ...sceneAudioDurations(scene, model),
       ...referencedMedia.filter(item => item.type === 'audio').map(item => item.duration ?? null),
     ],
-    model.capabilities,
+    caps,
   )
   if (audioUsage.error) return audioUsage.error
+  const totalCount = imageCount + videos.length + audioUsage.count
+  if (caps.max_total_references != null && totalCount > caps.max_total_references) {
+    return tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: caps.max_total_references, p1: totalCount })
+  }
   return ''
 }
 
@@ -1494,24 +1528,32 @@ async function validateReferenceFiles(scene: Scene, files: File[], model: VideoG
   if (imageFiles.length + videoFiles.length + audioFiles.length !== files.length) {
     throw new Error(tr('仅支持当前模型配置允许的参考图片、MP4/MOV 视频及 MP3/WAV 音频'))
   }
-  if (existingImages + imageFiles.length > capabilities.max_reference_images) {
+  if (capabilities.max_reference_images != null && existingImages + imageFiles.length > capabilities.max_reference_images) {
     throw new Error(tr('当前模型最多接收 {p0} 张参考图片，已包含分镜所选资产图', { p0: capabilities.max_reference_images }))
   }
-  if (existingVideos.length + videoFiles.length > capabilities.max_reference_videos) {
+  if (capabilities.max_reference_videos != null && existingVideos.length + videoFiles.length > capabilities.max_reference_videos) {
     throw new Error(tr('当前模型最多接收 {p0} 个参考视频', { p0: capabilities.max_reference_videos }))
   }
-  if (audioFiles.length && capabilities.max_reference_audios <= 0) {
+  if (audioFiles.length && capabilities.max_reference_audios != null && capabilities.max_reference_audios <= 0) {
     throw new Error(tr('当前模型不支持参考音频，请切换支持参考音频的模型'))
   }
-  if (existingAudioDurations.length + audioFiles.length > capabilities.max_reference_audios) {
+  if (capabilities.max_reference_audios != null && existingAudioDurations.length + audioFiles.length > capabilities.max_reference_audios) {
     throw new Error(tr('参考音频超过 {p0} 个（包含角色和旁白音色）', { p0: capabilities.max_reference_audios }))
   }
+  const nextTotal = (existingImages + imageFiles.length) + (existingVideos.length + videoFiles.length) + (existingAudioDurations.length + audioFiles.length)
+  if (capabilities.max_total_references != null && nextTotal > capabilities.max_total_references) {
+    throw new Error(tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: capabilities.max_total_references, p1: nextTotal }))
+  }
   for (const file of imageFiles) {
-    if (file.size > capabilities.reference_image_max_size_mb * 1024 * 1024) throw new Error(tr('单张参考图片不能超过 {p0}MB', { p0: capabilities.reference_image_max_size_mb }))
+    if (capabilities.reference_image_max_size_mb != null && file.size > capabilities.reference_image_max_size_mb * 1024 * 1024) {
+      throw new Error(tr('单张参考图片不能超过 {p0}MB', { p0: capabilities.reference_image_max_size_mb }))
+    }
   }
   let totalDuration = existingVideos.reduce((total, item) => total + (item.duration || 0), 0)
   for (const file of videoFiles) {
-    if (file.size > capabilities.reference_video_max_size_mb * 1024 * 1024) throw new Error(tr('单个参考视频不能超过 {p0}MB', { p0: capabilities.reference_video_max_size_mb }))
+    if (capabilities.reference_video_max_size_mb != null && file.size > capabilities.reference_video_max_size_mb * 1024 * 1024) {
+      throw new Error(tr('单个参考视频不能超过 {p0}MB', { p0: capabilities.reference_video_max_size_mb }))
+    }
     const metadata = await inspectVideoFile(file)
     if (metadata.duration < capabilities.reference_media_duration_min || metadata.duration > capabilities.reference_video_duration_max) {
       throw new Error(tr('当前模型要求单个参考视频时长为 {p0}-{p1} 秒', { p0: capabilities.reference_media_duration_min, p1: capabilities.reference_video_duration_max }))
@@ -1532,9 +1574,12 @@ async function validateReferenceFiles(scene: Scene, files: File[], model: VideoG
     throw new Error(tr('当前模型参考视频总时长不能超过 {p0} 秒', { p0: capabilities.reference_video_total_duration_max }))
   }
   const minAudioDuration = capabilities.reference_audio_duration_min ?? 2
+  const maxAudioSizeMb = capabilities.reference_audio_max_size_mb === undefined ? 15 : capabilities.reference_audio_max_size_mb
   let totalAudioDuration = existingAudioDurations.reduce<number>((total, item) => total + (item ?? 0), 0)
   for (const file of audioFiles) {
-    if (file.size > 15 * 1024 * 1024) throw new Error(tr('单段参考音频不能超过 15MB'))
+    if (maxAudioSizeMb != null && file.size > maxAudioSizeMb * 1024 * 1024) {
+      throw new Error(tr('单段参考音频不能超过 {p0}MB', { p0: maxAudioSizeMb }))
+    }
     const metadata = await inspectAudioFile(file)
     if (metadata.duration < minAudioDuration || metadata.duration > capabilities.reference_audio_duration_max) {
       throw new Error(tr('单条参考音频需为 {p0}–{p1} 秒', { p0: minAudioDuration, p1: capabilities.reference_audio_duration_max }))
@@ -1578,8 +1623,9 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
     audioOffset: sceneVoiceReferenceMappings(scene).length,
   })
   const videos = combined.filter(item => item.type === 'video')
-  if (withBlockingReference(scene, combined).filter(item => item.type === 'image').length > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
-  if (videos.length > model.capabilities.max_reference_videos || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
+  const combinedImages = withBlockingReference(scene, combined).filter(item => item.type === 'image').length
+  if (model.capabilities.max_reference_images != null && combinedImages > model.capabilities.max_reference_images) { notice.error(tr('参考图片数量超过当前模型限制')); return }
+  if ((model.capabilities.max_reference_videos != null && videos.length > model.capabilities.max_reference_videos) || videos.reduce((total, item) => total + (item.duration || 0), 0) > model.capabilities.reference_video_total_duration_max + 0.001) {
     notice.error(tr('参考视频数量或总时长超过当前模型限制'))
     return
   }
@@ -1589,6 +1635,10 @@ async function addLibraryReferences(scene: Scene, references: VideoReferenceMedi
   )
   if (combinedAudios.error) {
     notice.error(combinedAudios.error)
+    return
+  }
+  if (model.capabilities.max_total_references != null && (combinedImages + videos.length + combinedAudios.count) > model.capabilities.max_total_references) {
+    notice.error(tr('参考素材总数超过 {p0} 个（当前共 {p1} 个）', { p0: model.capabilities.max_total_references, p1: combinedImages + videos.length + combinedAudios.count }))
     return
   }
   draft.referenceMedia = combined
@@ -1687,8 +1737,9 @@ async function uploadFrame(scene: Scene, kind: 'first' | 'last', event: Event) {
     notice.error(tr('首尾帧仅支持图片文件'))
     return
   }
-  if (file.size > 20 * 1024 * 1024) {
-    notice.error(tr('图片大小不能超过 20MB'))
+  const frameLimitMb = selectedVideoModelConfig.value?.capabilities.reference_image_max_size_mb
+  if (frameLimitMb !== null && file.size > (frameLimitMb ?? 20) * 1024 * 1024) {
+    notice.error(tr('单张参考图片不能超过 {p0}MB', { p0: frameLimitMb ?? 20 }))
     return
   }
   const uploadKey = `${scene.id}:${kind}`
@@ -1854,7 +1905,7 @@ async function createManualScene(chapterId = activeChapterId.value) {
     const created = (await api.createScene({
       chapter_id: chapter.id,
       sequence: nextManualSceneSequence(scenes.value),
-      description: stripChapterOrdinal(chapter.name) || tr('新分镜'),
+      description: '',
       prompt: '',
       duration: 6,
     })).data
@@ -1867,7 +1918,7 @@ async function createManualScene(chapterId = activeChapterId.value) {
     activeSceneId.value = created.id
     regenerateSetupOpen.value = false
     videos.value[created.id] = []
-    initializeSceneDrafts([created])
+    sceneDrafts.value[created.id] = makeSceneDraft(created)
     void nextTick(setupSceneTracking)
     // 人工模式创建分镜后切到故事板视图，直接展示空白分镜操作框
     if (workspaceView.value === 'workflow') selectWorkspaceView('storyboard')
@@ -2063,11 +2114,6 @@ async function loadChapter(chapterId: number) {
     void api.latestVideoBatch(chapterId).then(response => {
       if (alive && loadVersion === chapterLoadVersion && response.data) void monitorVideoBatch(response.data.id)
     }).catch(() => { /* Video polling remains available if batch status is temporarily unavailable. */ })
-    if (!result.scenes.length && !isAgent.value) {
-      // Agent 模式不再自动生成分镜：进入分镜页后由用户点击「生成全部分镜」触发，
-      // 避免一进页面就自动消耗生成额度。人工模式仍自动创建首个空分镜。
-      await createManualScene(chapterId)
-    }
   } catch (error) {
     if (loadVersion !== chapterLoadVersion || activeChapterId.value !== chapterId) return
     const message = (error as Error).message
@@ -2093,7 +2139,7 @@ async function load() {
       resolution: settings.resolution || '720p',
       style: settings.style || tr('写实通用'),
       workflowKind: novelResponse.data.workflow_kind,
-      creationMode: novelResponse.data.author?.includes('Agent') ? 'agent' : 'manual',
+      creationMode: 'agent',
     }
     shotDurationMax.value = novelResponse.data.shot_duration_max ?? 15
     chapters.value = chapterResponse.data.items
@@ -2317,15 +2363,6 @@ function useSavedSheet(scene: Scene) {
 function modelDrafts(scene: Scene) {
   return Array.from(modelPromptTexts(scene), ([model, text]) => ({model, text,
     label: videoModels.value.find(item => item.model_type === model)?.name || model}))
-}
-
-function previewModelDraft(scene: Scene, model: string, prompt: string) {
-  const sheet = sheetReference(scene)
-  const draft = draftFor(scene)
-  if (draft.videoGenerationMode !== 'reference') return prompt
-  let text = boundPrompt(prompt, scene, model, draft.sheetExcluded)
-  if (sheet) text = text.replace(videoReferenceMentionSyntax(sheet), tr('逐镜线稿故事版'))
-  return scene.blocking_reference ? text.replace(videoReferenceMentionSyntax(scene.blocking_reference), tr('空间定位图')) : text
 }
 
 function selectPromptVersion(scene: Scene, prompt: string, model: string) {
@@ -2995,7 +3032,7 @@ async function monitorVideoBatch(taskId: string) {
       }
       resumeVideoPolling()
       return task
-    }, { signal: controller.signal, intervalMs: 4000, terminalStatuses: terminalTaskStatuses,
+    }, { signal: controller.signal, intervalMs: 3000, terminalStatuses: terminalTaskStatuses,
       requestTimeoutMs: 45_000, retryOnError: retryableStatusError })
     if (result.status === TaskStatusEnum.COMPLETED && Number(result.response_data?.failed_count) > 0) {
       notice.error(tr('批量生成完成：成功 {p0} 条，失败 {p1} 条', {
@@ -3164,6 +3201,8 @@ onBeforeUnmount(() => {
       :show-project-meta="workspaceView === 'storyboard'"
       :immersive="workspaceView === 'workflow'"
       :agent-targets="assistantTargets"
+      :assistant-busy="generatingChapterIds.size > 0 || waitingAnalysis || promptOptimizations.size > 0 || submittingBlockingMaps || submittingSheets"
+      :assistant-status="(generatingStoryboard || generatingChapterIds.size > 0) ? tr('正在生成分镜…') : waitingAnalysis ? tr('项目分析尚未完成') : promptOptimizations.size > 0 ? tr('正在优化提示词…') : submittingBlockingMaps ? tr('定位图生成中') : submittingSheets ? tr('正在生成故事版…') : ''"
       @select-chapter="selectChapter"
       @prompts-changed="refreshAgentChanges"
     >
@@ -3189,7 +3228,7 @@ onBeforeUnmount(() => {
         />
         <header v-if="workspaceView === 'storyboard'" class="chapter-toolbar">
           <button type="button" class="chapter-summary" :disabled="!activeChapter" :aria-label="tr('查看并编辑当前章节详情')" @click="openChapterDetails">
-            <span :class="{ 'is-agent': isAgent }">{{ isAgent ? 'AGENT STORYBOARD' : 'MANUAL STORYBOARD' }}</span>
+            <span class="is-agent">AGENT STORYBOARD</span>
             <h1>{{ activeChapter ? episodeDisplayLabel(activeChapter) : tr('分镜制作') }}</h1>
             <p>{{ (activeChapter?.screenplay || activeChapter?.content)?.slice(0, 120) }}</p>
             <small>{{ tr('点击查看详情') }}</small>
@@ -3214,10 +3253,9 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="loading || generatingStoryboard || waitingAnalysis" class="storyboard-state"><LoaderCircle class="storyboard-state__spinner" :size="28" /><strong>{{ generatingStoryboard ? tr('Agent 正在生成第 {p0} 集的全部分镜', { p0: activeChapter?.number || '-' }) : waitingAnalysis ? tr('项目分析尚未完成') : tr('正在读取第 {p0} 集分镜', { p0: activeChapter?.number || '-' }) }}</strong><p>{{ generatingStoryboard ? tr('仅处理当前选中的这一集，不会自动生成其他集。') : waitingAnalysis ? tr('AI 正在理解书稿并生成封面，完成后将自动生成本集分镜，请稍候…') : tr('正在准备本集章节、资产和视频信息。') }}</p></div>
-        <div v-else-if="generationError && !scenes.length && (!isAgent || canReconnectStoryboard)" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ canReconnectStoryboard ? tr('生成进度暂时断开') : tr('暂时无法生成分镜') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><AppButton variant="primary" size="sm" @click="isAgent ? retryStoryboard() : createManualScene()">{{ canReconnectStoryboard ? tr('重新连接') : tr('重试') }}</AppButton></div></div>
-        <div v-else-if="!isAgent && !scenes.length" class="storyboard-state"><Clapperboard :size="28" /><strong>{{ tr('还没有分镜') }}</strong><p>{{ tr('从第一个分镜开始，逐步搭建你的镜头列表。') }}</p><AppButton variant="primary" size="sm" :loading="creatingManualScene" @click="createManualScene()"><Plus v-if="!creatingManualScene" :size="15" />{{ creatingManualScene ? tr('创建中') : tr('创建第一个分镜') }}</AppButton></div>
+        <div v-else-if="generationError && !scenes.length && canReconnectStoryboard" class="storyboard-state is-error"><Clapperboard :size="28" /><strong>{{ tr('生成进度暂时断开') }}</strong><p>{{ generationError }}</p><div class="stage-actions"><AppButton variant="primary" size="sm" @click="retryStoryboard()">{{ tr('重新连接') }}</AppButton></div></div>
         <StoryboardGeneratePanel
-          v-else-if="isAgent && (!scenes.length || regenerateSetupOpen)"
+          v-else-if="!scenes.length || regenerateSetupOpen"
           :project-id="projectId"
           :chapter="activeChapter"
           :video-models="videoModels"
@@ -3264,7 +3302,7 @@ onBeforeUnmount(() => {
                 <h2>{{ tr('分镜信息') }}</h2>
                 <label><span>{{ tr('分镜描述') }}</span><textarea :value="draftFor(scene).description" rows="5" :placeholder="tr('请输入分镜描述')" @input="updateSceneText(scene, 'description', $event)" /></label>
                 <section v-for="group in assetGroups" :key="group.type" class="shot-assets">
-                  <header><span><component :is="group.icon" :size="15" />{{ group.label }}</span><span><small>{{ selectedAssetsFor(scene, group).length }}/{{ group.candidates.reduce((sum, asset) => sum + 1 + (asset.variants?.length || 0), 0) }}</small><AppButton :id="`asset-picker-trigger-${assetPickerKey(scene, group.type)}`" variant="ghost" size="sm" icon-only :aria-label="tr('选择{p0}及衍生状态', { p0: group.label })" @click="toggleAssetPicker(scene, group.type)"><Plus :size="15" /></AppButton></span></header>
+                  <header><span><component :is="group.icon" :size="15" />{{ group.label }}</span><span><small>{{ selectedAssetsFor(scene, group).length }}/{{ group.items.reduce((sum, asset) => sum + 1 + (asset.variants?.length || 0), 0) }}</small><AppButton :id="`asset-picker-trigger-${assetPickerKey(scene, group.type)}`" variant="ghost" size="sm" icon-only :aria-label="tr('选择{p0}及衍生状态', { p0: group.label })" @click="toggleAssetPicker(scene, group.type)"><Plus :size="15" /></AppButton></span></header>
                   <div v-if="selectedAssetsFor(scene, group).length" class="selected-assets">
                     <StoryboardAssetCard v-for="asset in selectedAssetsFor(scene, group)" :key="assetActionKey(scene, asset)"
                       :asset-id="asset.id" :label="selectedAssetLabel(scene, asset)" :icon="group.icon"
@@ -3286,7 +3324,8 @@ onBeforeUnmount(() => {
                     :open="openAssetPickerKey === assetPickerKey(scene, group.type)"
                     :anchor-id="assetPickerAnchorId(scene, group.type)"
                     :label="group.label"
-                    :assets="group.candidates"
+                    :assets="group.items"
+                    :chapter-number="activeChapter?.number"
                     :selected-asset-ids="draftFor(scene).selectedAssetIds"
                     :selected-variant-ids="resolvedSelectedVariantIdsFor(scene)"
                     :initial-asset-id="assetPickerFocusIds[assetPickerKey(scene, group.type)] || 0"
@@ -3347,9 +3386,6 @@ onBeforeUnmount(() => {
                   @choose-library="addLibraryReferences(scene, $event)"
                   @remove="removeReferenceMedia(scene, $event)"
                 />
-                <div v-for="version in modelDrafts(scene).filter(item => !videoModels.some(model => model.model_type === item.model))" :key="version.model" class="model-optimized-prompt">
-                  <details><summary>{{ tr('模型专项稿') }} · {{ version.label }}</summary><p>{{ previewModelDraft(scene, version.model, version.text) }}</p></details>
-                </div>
                 <ScenePromptEditor
                   :model-value="draftFor(scene).prompt"
                   :options="promptMentionOptions(scene)"

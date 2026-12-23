@@ -28,6 +28,72 @@ _EXTERNAL_DESCRIPTION = re.compile(
 )
 _ENTITY_REFERENCE = re.compile(r"@\{([^{}]+)\}")
 _LOCAL_HEADING = re.compile(r"(?m)^\s*(?:【|\[|#{1,6}\s*)?(?:镜头|Shot)\s*(\d+)\s*(?:[·：:】\]]|$)")
+_TIMELINE_COLON_RE = re.compile(
+    r"(?m)(?:^|[;；]|(?:动作时间轴|人声时间轴|Action timeline|Voice timeline)\s*[:：])\s*"
+    r"(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*[:：])",
+    re.IGNORECASE,
+)
+_TIMELINE_RANGE_RE = re.compile(
+    r"(?:(?:时间范围|Time range)\s*[:：]\s*(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?![a-zA-Z0-9_])"
+    r"|(?:[\[【(（]|·)\s*(\d+(?:\.\d+)?)\s*s\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*(?:[\]】)）·]|$)))",
+    re.IGNORECASE,
+)
+_SPECIAL_REFERENCE_PREFIXES = ("镜头时长:", "视频时长:", "参考图片:", "参考视频:", "参考音频:")
+
+
+def extract_timeline_intervals(text: str) -> list[tuple[float, float]]:
+    intervals = [(float(start), float(end)) for start, end in _TIMELINE_COLON_RE.findall(text)]
+    for match in _TIMELINE_RANGE_RE.finditer(text):
+        start = match.group(1) if match.group(1) is not None else match.group(3)
+        end = match.group(2) if match.group(2) is not None else match.group(4)
+        intervals.append((float(start), float(end)))
+    return intervals
+
+
+def _prune_stale_legacy_params(
+    visual_prompt: str,
+    params: dict,
+    *,
+    duration: float,
+    entities: Sequence[SceneEntity],
+) -> dict:
+    known_names = {name for entity in entities for name in (entity.name, *entity.aliases)}
+    is_skill_rendered = params.get("rendering_version") == "agent-skills-v1"
+
+    def _is_track_valid(track: str) -> bool:
+        stripped = track.strip()
+        if not stripped:
+            return False
+        if is_skill_rendered and stripped not in visual_prompt:
+            return False
+        refs = {
+            name for name in _ENTITY_REFERENCE.findall(stripped)
+            if not name.startswith(_SPECIAL_REFERENCE_PREFIXES)
+        }
+        if refs - known_names:
+            return False
+        intervals = extract_timeline_intervals(stripped)
+        if any(start < 0 or end <= start or end > duration + 0.001 for start, end in intervals):
+            return False
+        return True
+
+    cleaned = {
+        key: value for key, value in params.items()
+        if (key not in StoryboardVisualChanges.model_fields or key == "reference_only_types")
+        and key not in {"rendering_version", "prompt_contract_version", "visible_asset_names"}
+    }
+    for key in ("dialogue", "narration"):
+        raw_tracks = cleaned.get(key)
+        if isinstance(raw_tracks, list):
+            kept = [line for line in raw_tracks if isinstance(line, str) and _is_track_valid(line)]
+            if kept:
+                cleaned[key] = kept
+            else:
+                cleaned.pop(key, None)
+    raw_sound = cleaned.get("sound_design")
+    if isinstance(raw_sound, str) and not _is_track_valid(raw_sound):
+        cleaned.pop("sound_design", None)
+    return cleaned
 
 
 def _validate_reference_syntax(text: str) -> None:
@@ -95,17 +161,22 @@ def prepare_storyboard_edit(
         numbers = [int(number) for number in _LOCAL_HEADING.findall(visual_prompt)]
         if numbers != list(range(1, len(numbers) + 1)):
             raise ValueError(localized_message('每个独立请求的小镜头编号必须从1开始连续排列'))
-        complete_prompt = normalize_storyboard_reference_text(render_preserved_tracks(visual_prompt, params), entities)
+        cleaned_params = _prune_stale_legacy_params(
+            visual_prompt,
+            params,
+            duration=duration,
+            entities=entities,
+        )
+        complete_prompt = normalize_storyboard_reference_text(
+            render_preserved_tracks(visual_prompt, cleaned_params),
+            entities,
+        )
         referenced = [entity for entity in entity_reference_names(complete_prompt, entities)
                       if entity.asset_type not in reference_only_types]
         return {
             "prompt": append_prompt_definitions(complete_prompt, referenced, params.get("prompt_language", "zh")),
-            # Preserve audio tracks/other metadata, but never revive stale visual fields.
-            "prompt_params": {
-                key: value for key, value in params.items()
-                if key not in StoryboardVisualChanges.model_fields
-                or key == 'reference_only_types'
-            },
+            # Preserve valid audio tracks/metadata, dropping stale visual or superseded tracks.
+            "prompt_params": cleaned_params,
         }
 
     current = {

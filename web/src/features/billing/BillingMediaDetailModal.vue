@@ -32,7 +32,7 @@ const emit = defineEmits<{
 
 const activeImageIdx = ref(0)
 const videoCompareSource = ref<'result' | 'source'>('result')
-const copiedField = ref<'task' | 'prompt' | ''>('')
+const copiedField = ref<'task' | 'prompt' | 'error' | ''>('')
 
 watch(
   () => props.record?.id,
@@ -162,7 +162,7 @@ function formatDuration(seconds: number | null | undefined): string {
   return tr('{p0} 分 {p1} 秒', { p0: Math.floor(rounded / 60), p1: rounded % 60 })
 }
 
-async function copyText(value: string, kind: 'task' | 'prompt') {
+async function copyText(value: string, kind: 'task' | 'prompt' | 'error') {
   if (!value) return
   try {
     await navigator.clipboard.writeText(value)
@@ -427,9 +427,27 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
               </div>
 
               <!-- Error Alert -->
-              <div v-if="record.error_message" class="detail-error-card" role="alert">
-                <AlertCircle :size="15" />
-                <span>{{ record.error_message }}</span>
+              <div v-if="record.error_message" class="detail-error-card" data-test="detail-error-card" role="alert">
+                <div class="detail-error-card__head">
+                  <div class="detail-error-card__title">
+                    <AlertCircle :size="15" />
+                    <div>
+                      <strong>{{ tr('失败原因详情') }}</strong>
+                      <small>{{ tr('错误消息') }}</small>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="detail-inline-copy is-error"
+                    data-test="copy-error-btn"
+                    :aria-label="tr('复制错误信息')"
+                    @click="copyText(record.error_message, 'error')"
+                  >
+                    <component :is="copiedField === 'error' ? Check : Copy" :size="12" />
+                    {{ copiedField === 'error' ? tr('已复制') : tr('复制错误信息') }}
+                  </button>
+                </div>
+                <p class="detail-error-card__body">{{ record.error_message }}</p>
               </div>
             </section>
           </div>
@@ -884,16 +902,54 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 
 .detail-error-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgb(239 68 68 / 32%);
+  background: rgb(239 68 68 / 8%);
+  color: #dc2626;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.detail-error-card__head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 11px 13px;
-  border-radius: 11px;
-  border: 1px solid rgb(239 68 68 / 32%);
-  background: rgb(239 68 68 / 9%);
+  justify-content: space-between;
+  gap: 10px;
+}
+.detail-error-card__title {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.detail-error-card__title strong {
+  display: block;
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--app-text, #1f2330);
+}
+.detail-error-card__title small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--app-text-muted, #848a9a);
+}
+.detail-error-card__body {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid rgb(239 68 68 / 22%);
+  background: color-mix(in srgb, var(--app-surface, #fff) 75%, rgb(239 68 68 / 6%));
   color: #dc2626;
-  font-size: 12px;
-  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.detail-inline-copy.is-error {
+  border-color: rgb(239 68 68 / 28%);
 }
 
 .billing-modal-fade-enter-active,
@@ -924,7 +980,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 :root[data-app-theme='dark'] .detail-status-pill.is-ok { color: #6ee7b7; background: rgb(16 185 129 / 18%); }
 :root[data-app-theme='dark'] .detail-status-pill.is-run { color: #a5b4fc; background: rgb(99 102 241 / 20%); }
 :root[data-app-theme='dark'] .detail-status-pill.is-err { color: #fca5a5; background: rgb(239 68 68 / 20%); }
-:root[data-app-theme='dark'] .detail-error-card { color: #fca5a5; background: rgb(239 68 68 / 14%); }
+:root[data-app-theme='dark'] .detail-error-card { color: #fca5a5; background: rgb(239 68 68 / 12%); }
+:root[data-app-theme='dark'] .detail-error-card__body { color: #fca5a5; background: rgb(239 68 68 / 14%); border-color: rgb(239 68 68 / 28%); }
 
 @media (max-width: 760px) {
   .detail-dialog-body.has-media {

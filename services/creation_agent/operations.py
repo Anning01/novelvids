@@ -14,7 +14,14 @@ from schemas.creation_agent import AgentTarget, StoryboardPromptEdit
 from schemas.creation_objects import CreateScene, CreateSetting, CreateAssetSetting, CreateVariantSetting, DeleteObject, UpdateScene, UpdateSetting
 from schemas.scene import SoraScenePromptConfig
 from services.creation_agent.object_state import creation_version, object_label, object_state, object_version, write_fields
-from services.creation_agent.prompt_edits import replace_prompt_fragments, current_storyboard_structure, prepare_storyboard_edit, validate_image_prompt_edit, validate_prompt_dependencies
+from services.creation_agent.prompt_edits import (
+    current_storyboard_structure,
+    extract_timeline_intervals,
+    prepare_storyboard_edit,
+    replace_prompt_fragments,
+    validate_image_prompt_edit,
+    validate_prompt_dependencies,
+)
 from services.creation_agent.tools import PromptEditService
 from services.storyboard.strategies import storyboard_strategy_factory
 
@@ -143,6 +150,56 @@ class CreationOperations:
         self.created.add((operation.kind, target.id))
         return await self.record(operation.kind, target, 'create', {})
 
+    async def _reconcile_prompt_bindings(
+        self,
+        asset_ids: list[int],
+        bindings: dict,
+        prompt_text: str | None,
+        *,
+        lock_unspecified_base: bool,
+        prune_unmentioned: bool = True,
+    ) -> dict:
+        if not asset_ids or not prompt_text or '@' not in prompt_text:
+            return {'asset_ids': asset_ids, 'variant_bindings': bindings}
+        from services.video.asset_resolver import _extract_asset_mentions, add_variant_binding
+
+        loaded = {
+            asset.id: asset
+            for asset in await Asset.filter(id__in=asset_ids).prefetch_related('variants')
+        }
+        ordered_assets = [loaded[aid] for aid in asset_ids if aid in loaded]
+        mentions = _extract_asset_mentions(prompt_text, ordered_assets)
+        if not mentions:
+            return {'asset_ids': asset_ids, 'variant_bindings': bindings}
+
+        if prune_unmentioned:
+            kept_ids: list[int] = []
+            for asset, _ in mentions:
+                if asset.id not in kept_ids:
+                    kept_ids.append(asset.id)
+        else:
+            kept_ids = list(asset_ids)
+
+        kept_set = set(kept_ids)
+        next_bindings = {str(k): v for k, v in bindings.items() if int(k) in kept_set}
+
+        if lock_unspecified_base:
+            auto_bindings: dict[str, object] = {}
+            for asset, variant_name in mentions:
+                if asset.id not in kept_set:
+                    continue
+                key = str(asset.id)
+                if key in next_bindings:
+                    continue
+                if variant_name:
+                    matched = next((v for v in asset.variants if v.name == variant_name), None)
+                    add_variant_binding(auto_bindings, asset.id, matched.id if matched else None)
+                else:
+                    add_variant_binding(auto_bindings, asset.id, None)
+            next_bindings.update(auto_bindings)
+
+        return {'asset_ids': kept_ids, 'variant_bindings': next_bindings}
+
     async def bindings(self, scene: Scene, assets, variant_refs):
         asset_ids = [await self.link_ref(value, 'asset') for value in assets] if assets is not None else (
             await scene.assets.all().values_list('id', flat=True))
@@ -180,6 +237,20 @@ class CreationOperations:
         missing = [marker for marker in dict.fromkeys(bound) if marker not in rendered]
         return with_references(rendered, missing)
 
+    @staticmethod
+    def _is_diverged_skill_prompt(previous_prompt: str | None, candidate: SoraScenePromptConfig) -> bool:
+        text = (previous_prompt or '').strip()
+        if not text:
+            return False
+        anchors = [
+            seg.visual_prose.strip()
+            for seg in (candidate.segments or [])
+            if seg.visual_prose and seg.visual_prose.strip()
+        ]
+        if not anchors and candidate.visual_prose and candidate.visual_prose.strip():
+            anchors = [candidate.visual_prose.strip()]
+        return bool(anchors) and not all(anchor in text for anchor in anchors)
+
     async def scene_prompt(self, scene: Scene, *, prompt=None, structure=None, visual=None, previous=None):
         from services.creation_agent.skill_execution import current_execution
         execution = current_execution.get()
@@ -210,6 +281,15 @@ class CreationOperations:
                 else:
                     raise ValueError(localized_message('当前为手工文本或引用已变化，请提交完整 prompt 保留当前画面'))
         else:
+            candidate = None
+        if (
+            previous is not None
+            and candidate is not None
+            and legacy_params.get('rendering_version') == 'agent-skills-v1'
+            and self._is_diverged_skill_prompt(previous.prompt, candidate)
+        ):
+            if visual is not None and prompt is None and visual.model_fields_set != {'reference_only_types'}:
+                raise ValueError(localized_message('当前是历史手工提示词；请提交完整 prompt 或精确片段替换，保留已有画面和声音'))
             candidate = None
         use_skill_contract = previous is None or legacy_params.get('rendering_version') == 'agent-skills-v1'
         if use_skill_contract and execution and candidate and prompt is None and "storyboard_contract" in execution.snapshot.contents:
@@ -265,25 +345,10 @@ class CreationOperations:
             values['prompt'] = self._preserve_media_markers(values['prompt'], scene, previous)
         await write_fields(self.objects, scene, values)
 
-    _TIMELINE_COLON_RE = re.compile(
-        r'(?m)(?:^|[;；]|(?:动作时间轴|人声时间轴|Action timeline|Voice timeline)\s*[:：])\s*'
-        r'(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*[:：])',
-        re.IGNORECASE,
-    )
-    _TIMELINE_RANGE_RE = re.compile(
-        r'(?:(?:时间范围|Time range)\s*[:：]\s*(\d+(?:\.\d+)?)\s*s?\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?![a-zA-Z0-9_])'
-        r'|(?:[\[【(（]|·)\s*(\d+(?:\.\d+)?)\s*s\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*s(?=\s*(?:[\]】)）·]|$)))',
-        re.IGNORECASE,
-    )
-
     @classmethod
     def validate_timing(cls, prompt: str, duration: float):
-        intervals = list(cls._TIMELINE_COLON_RE.findall(prompt))
-        for m in cls._TIMELINE_RANGE_RE.finditer(prompt):
-            start = m.group(1) if m.group(1) is not None else m.group(3)
-            end = m.group(2) if m.group(2) is not None else m.group(4)
-            intervals.append((start, end))
-        if any(float(start) < 0 or float(end) <= float(start) or float(end) > duration + .001 for start, end in intervals):
+        intervals = extract_timeline_intervals(prompt)
+        if any(start < 0 or end <= start or end > duration + .001 for start, end in intervals):
             raise ValueError(localized_message('提示词中的动作时间轴超出分镜时长，请同步调整时间轴'))
 
     async def create_scene(self, operation: CreateScene):
@@ -300,7 +365,18 @@ class CreationOperations:
         target = await self.objects.create_scene(chapter.id, after_id=after, values={
             'description': operation.description, 'duration': operation.duration, 'prompt': ''})
         await self._refresh_observed_scenes(chapter.id, fresh_siblings)
-        await write_fields(self.objects, target, await self.bindings(target, operation.assets, operation.variant_refs))
+        raw_bindings = await self.bindings(target, operation.assets, operation.variant_refs)
+        prompt_source = operation.prompt
+        if not prompt_source and operation.structure is not None:
+            import json
+            prompt_source = json.dumps(operation.structure.model_dump(), ensure_ascii=False)
+        resolved_bindings = await self._reconcile_prompt_bindings(
+            raw_bindings['asset_ids'],
+            raw_bindings['variant_bindings'],
+            prompt_source,
+            lock_unspecified_base=True,
+        )
+        await write_fields(self.objects, target, resolved_bindings)
         await self.scene_prompt(target, prompt=operation.prompt, structure=operation.structure)
         self.refs[operation.client_ref] = ('scene', target.id)
         self.created.add(('scene', target.id))
@@ -324,13 +400,38 @@ class CreationOperations:
             fields = fields.model_copy(update={'prompt': replace_prompt_fragments(target.prompt or '', fields.prompt_replacements)})
         updates = fields.model_dump(exclude_unset=True, include={'description', 'duration'})
         if fields.assets is not None or fields.variant_refs is not None:
+            from prompts.creation_agent import without_prompt_definitions
             await self.service._check_creation_context(target.chapter_id)
-            updates.update(await self.bindings(target, fields.assets, fields.variant_refs))
-            if old_structure is None and fields.prompt is None:
-                raise ValueError(localized_message('当前是历史手工提示词；改变出镜关系时请同时提交完整 prompt，移除旧引用并保留当前画面和声音'))
+            raw_bindings = await self.bindings(target, fields.assets, fields.variant_refs)
+            updates.update(await self._reconcile_prompt_bindings(
+                raw_bindings['asset_ids'],
+                raw_bindings['variant_bindings'],
+                fields.prompt if fields.prompt is not None else without_prompt_definitions(target.prompt or ''),
+                lock_unspecified_base=fields.assets is not None,
+                prune_unmentioned=fields.prompt is not None,
+            ))
+        elif fields.prompt is not None and 'prompt_replacements' not in operation.fields.model_fields_set:
+            current_bindings = await self.bindings(target, None, None)
+            reconciled = await self._reconcile_prompt_bindings(
+                current_bindings['asset_ids'],
+                current_bindings['variant_bindings'],
+                fields.prompt,
+                lock_unspecified_base=False,
+            )
+            if reconciled['asset_ids'] != current_bindings['asset_ids']:
+                updates.update(reconciled)
         await write_fields(self.objects, target, updates)
         if fields.model_fields_set - {'after'}:
-            await self.scene_prompt(target, prompt=fields.prompt, structure=old_structure, visual=fields.visual, previous=previous)
+            try:
+                await self.scene_prompt(target, prompt=fields.prompt, structure=old_structure, visual=fields.visual, previous=previous)
+            except ValueError as exc:
+                if (
+                    (fields.assets is not None or fields.variant_refs is not None)
+                    and fields.prompt is None
+                    and localized_message('Prompt 引用了未提供的资产，请使用当前目标已有的资产引用') in str(exc)
+                ):
+                    raise ValueError(localized_message('当前是历史手工提示词；改变出镜关系时请同时提交完整 prompt，移除旧引用并保留当前画面和声音')) from None
+                raise
         recovery = {}
         if 'after' in fields.model_fields_set:
             after = await self.link_ref(fields.after, 'scene') if fields.after else fields.after

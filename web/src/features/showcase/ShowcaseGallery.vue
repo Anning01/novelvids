@@ -97,7 +97,7 @@ onBeforeUnmount(close)
 
 <template>
   <section class="showcase-gallery" :aria-label="tr('优秀作品')">
-    <header class="gallery-heading"><h2>{{ tr('优秀作品') }}</h2><RouterLink to="/finished-library">{{ tr('查看作品库') }}<ArrowUpRight :size="14" aria-hidden="true" /></RouterLink></header>
+    <header class="gallery-heading"><h2>{{ tr('优秀作品') }}</h2><RouterLink to="/projects?state=ready">{{ tr('查看我的创作') }}<ArrowUpRight :size="14" aria-hidden="true" /></RouterLink></header>
     <div v-if="categories.length > 1" class="showcase-filters" role="group" :aria-label="tr('作品分类')"><button type="button" :aria-pressed="!category" @click="category = ''">{{ tr('全部作品') }}</button><button v-for="value in categories" :key="value" type="button" :aria-pressed="category === value" @click="category = value">{{ tr(value) }}</button></div>
     <div v-if="error" class="gallery-state" role="alert"><p>{{ error }}</p><button type="button" @click="emit('retry')">{{ tr('重新加载') }}</button></div>
     <div v-else-if="loading" class="gallery-loading" role="status"><span class="sr-only">{{ tr('正在加载作品…') }}</span><div v-for="index in 4" :key="index" class="gallery-skeleton" aria-hidden="true" /></div>

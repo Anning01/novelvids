@@ -417,5 +417,189 @@ async def test_undo_rename_reports_occupied_name_without_overwriting_either_sett
     with pytest.raises(ValueError, match='原名称或位置'):
         await service.undo(saved.id)
     assert (await Asset.get(id=asset.id)).canonical_name == '林夏'
-    assert await Asset.filter(id=later.id, canonical_name='女主').exists()
+    assert (await Asset.get(id=later.id, canonical_name='女主')).exists() if False else await Asset.filter(id=later.id, canonical_name='女主').exists()
     assert (await PromptChange.get(id=saved.id)).reverted_at is None
+
+
+@pytest.mark.asyncio
+async def test_create_and_revise_scene_prune_unreferenced_assets_lock_base_look_and_sync_description():
+    service, scene, hero, _, _ = await crud()
+    hall = await Asset.create(
+        novel_id=service.novel_id,
+        canonical_name='无招牌当铺大堂',
+        asset_type=2,
+        description='深夜暖黄烛火基础照明当铺室内',
+        base_traits='深夜暖黄烛火基础照明当铺室内',
+        source_chapters=[1],
+        is_global=False,
+    )
+    await AssetVariant.create(
+        asset=hall,
+        name='诡异绿焰契约异象态',
+        description='森冷幽绿鬼火',
+        base_traits='森冷幽绿鬼火',
+        chapter_numbers=[1],
+    )
+    clock = await Asset.create(
+        novel_id=service.novel_id,
+        canonical_name='墙上老钟',
+        asset_type=3,
+        description='圆钟面长短针可辨',
+        base_traits='圆钟面长短针可辨',
+        source_chapters=[1],
+        is_global=False,
+    )
+    await service.read_creation_context(scene.chapter_id)
+
+    # 1) create_scene 即使误传了未出镜的 hero，也会自动剔除未引用资产，且基础 @{无招牌当铺大堂} 锁定主形象而非误绑绿焰形态
+    saved = await service.apply(CreationChangeSet.model_validate({'operations': [{
+        'operation': 'create_scene',
+        'client_ref': 'eagle_open',
+        'after': 0,
+        'duration': 5,
+        'description': '雨夜鹰影推入当铺老钟',
+        'assets': [hero.id, hall.id, clock.id],
+        'prompt': full_scene_prompt('0s-5s: 镜头推入@{无招牌当铺大堂}，定格在@{墙上老钟}指针上。'),
+    }]}), tool_call_id='eagle-open-clean')
+
+    created = await Scene.get(id=saved.changes[0]['target_id'])
+    linked_ids = sorted(await created.assets.all().values_list('id', flat=True))
+    assert linked_ids == sorted([hall.id, clock.id])
+    assert hero.id not in linked_ids
+    assert created.metadata['asset_variant_ids'] == {str(hall.id): None, str(clock.id): None}
+    assert '森冷幽绿鬼火' not in created.prompt
+    assert '深夜暖黄烛火基础照明当铺室内' in created.prompt
+
+    # 2) 单镜改写同步更新 description 并剔除不再出镜的资产，且支持完整撤销恢复
+    await scene.assets.add(hero, hall, clock)
+    await Scene.filter(id=scene.id).update(description='旧分镜描述', duration=5)
+    await service.read([AgentTarget(kind='scene', id=scene.id)])
+    revised = await service.save_scene_prompts(
+        {scene.id: '0s-5s: 空镜缓推@{墙上老钟}。'},
+        'revise-sync-desc-and-assets',
+        descriptions={scene.id: '老钟特写空镜'},
+        prune_unused_assets=True,
+    )
+    await scene.refresh_from_db()
+    assert scene.description == '老钟特写空镜'
+    assert await scene.assets.all().values_list('id', flat=True) == [clock.id]
+
+    await service.undo(revised.id)
+    await scene.refresh_from_db()
+    assert scene.description == '旧分镜描述'
+    assert sorted(await scene.assets.all().values_list('id', flat=True)) == sorted([hero.id, hall.id, clock.id])
+
+
+@pytest.mark.asyncio
+async def test_manual_prompt_with_stale_skill_params_allows_removing_unused_assets_without_resurrecting_old_tracks():
+    service, scene, hero, _, _ = await crud()
+    hall = await Asset.create(
+        novel_id=service.novel_id,
+        canonical_name='无招牌当铺大堂',
+        asset_type=2,
+        description='深夜暖黄烛火基础照明当铺室内',
+        base_traits='深夜暖黄烛火基础照明当铺室内',
+        source_chapters=[1],
+        is_global=False,
+    )
+    green_variant = await AssetVariant.create(
+        asset=hall,
+        name='诡异绿焰契约异象态',
+        description='森冷幽绿鬼火',
+        base_traits='森冷幽绿鬼火',
+        chapter_numbers=[1],
+    )
+    clock = await Asset.create(
+        novel_id=service.novel_id,
+        canonical_name='墙上老钟',
+        asset_type=3,
+        description='圆钟面长短针可辨',
+        base_traits='圆钟面长短针可辨',
+        source_chapters=[1],
+        is_global=False,
+    )
+    extra_role = await Asset.create(
+        novel_id=service.novel_id,
+        canonical_name='陆衍',
+        asset_type=1,
+        description='黑风衣高大青年',
+        base_traits='黑风衣高大青年',
+        source_chapters=[1],
+        is_global=False,
+    )
+    await service.read_creation_context(scene.chapter_id)
+
+    eagle_prompt = (
+        '【生成目标】\n10秒写实电影开场，跟随一只老鹰从雨夜高空转向当铺，缓慢推入店内，落在老钟指针上。\n'
+        '【参考素材职责】\n@{无招牌当铺大堂}仅参考大堂空间、建筑与光线。@{墙上老钟}仅参考圆钟结构、材质与颜色。\n'
+        '【镜头序列】\n镜头1：仰视远景转俯视，再平视前推至特写。\n'
+        '0—2.5秒：一只老鹰自画左掠过云层较亮处。\n'
+        '2.5—6秒：顺着鹰翼倾斜的方向缓缓下摇，落在@{无招牌当铺大堂}门楣。\n'
+        '6—8秒：镜头推入室内，@{墙上老钟}渐入画面中央。\n'
+        '8—10秒：焦点移到指针，延续微弱前推势头接下一镜。\n'
+        '【声音与衔接】\n高空风雨声转为密雨敲瓦声，老钟走针声逐渐清晰。无对白、无旁白、无配乐。'
+    )
+    stale_params = {
+        'rendering_version': 'agent-skills-v1',
+        'prompt_contract_version': 2,
+        'prompt_language': 'zh',
+        'visual_prose': '@{陆衍}冒雨撞开当铺木门，拍下染血婚戒。',
+        'dialogue': [
+            '17.5s-19s: @{陆衍}（沙哑）：沈玥瑶。',
+            '25.5s-28s: @{陆衍}（低哑）：我找了她三年。',
+        ],
+        'narration': ['15.5s-17.5s: @{女主}（内心OS）：是我的字。'],
+        'sound_design': '瓷盏在青砖上摔得粉碎，碎片弹跳声',
+    }
+    await scene.assets.clear()
+    await scene.assets.add(hero, extra_role, hall, clock)
+    await Scene.filter(id=scene.id).update(
+        duration=15.0,
+        prompt=eagle_prompt,
+        prompt_params=stale_params,
+        metadata={'asset_variant_ids': {str(hall.id): green_variant.id}},
+    )
+
+    # 1) 仍被正文引用的资产（墙上老钟）若在不改 prompt 的情况下被移除，必须拦截提示同步改 prompt
+    await service.read([AgentTarget(kind='scene', id=scene.id)])
+    with pytest.raises(ValueError, match='历史手工提示词'):
+        await service.apply(CreationChangeSet.model_validate({'operations': [{
+            'operation': 'update_scene',
+            'scene_id': scene.id,
+            'fields': {'assets': [hall.id], 'variant_refs': []},
+        }]}), tool_call_id='reject-removing-referenced-clock')
+
+    # 2) 仅删除未使用的出镜资产（无需重传 prompt）：直接成功、清理过期 28s 台词轨道并锁定基础主形象
+    await service.read([AgentTarget(kind='scene', id=scene.id)])
+    await service.apply(CreationChangeSet.model_validate({'operations': [{
+        'operation': 'update_scene',
+        'scene_id': scene.id,
+        'fields': {'assets': [hall.id, clock.id], 'variant_refs': []},
+    }]}), tool_call_id='prune-unused-without-prompt')
+
+    await scene.refresh_from_db()
+    assert sorted(await scene.assets.all().values_list('id', flat=True)) == sorted([hall.id, clock.id])
+    assert scene.metadata['asset_variant_ids'] == {str(hall.id): None, str(clock.id): None}
+    assert '25.5s-28s' not in scene.prompt
+    assert '我找了她三年' not in scene.prompt
+    assert '森冷幽绿鬼火' not in scene.prompt
+    assert '深夜暖黄烛火基础照明当铺室内' in scene.prompt
+    assert 'dialogue' not in scene.prompt_params
+    assert 'narration' not in scene.prompt_params
+    assert 'rendering_version' not in scene.prompt_params
+
+    # 3) 同时携带完整 prompt 调用（对应 link_scene_references 传 prompt）也同样不会复活旧 28s 台词导致时间轴越界
+    await Scene.filter(id=scene.id).update(prompt_params=stale_params)
+    await scene.assets.clear()
+    await scene.assets.add(hero, extra_role, hall, clock)
+    await service.read([AgentTarget(kind='scene', id=scene.id)])
+    await service.apply(CreationChangeSet.model_validate({'operations': [{
+        'operation': 'update_scene',
+        'scene_id': scene.id,
+        'fields': {'assets': [hall.id, clock.id], 'variant_refs': [], 'prompt': eagle_prompt},
+    }]}), tool_call_id='prune-unused-with-prompt')
+
+    await scene.refresh_from_db()
+    assert sorted(await scene.assets.all().values_list('id', flat=True)) == sorted([hall.id, clock.id])
+    assert '25.5s-28s' not in scene.prompt
+    assert 'dialogue' not in scene.prompt_params

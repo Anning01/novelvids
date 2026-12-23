@@ -154,6 +154,8 @@ class ImageGenerationCapabilitiesOut(BaseModel):
     default_frame_duration_ms: int = 200
     sizes: dict[str, list[str]] = Field(default_factory=dict)
     clarities_by_format: dict[str, list[str]] = Field(default_factory=dict)
+    max_reference_images: Optional[int] = Field(10, description="最多参考图片数量，null 表示不限制")
+    reference_image_max_size_mb: Optional[int] = Field(30, description="单张参考图片大小上限（MB），null 表示不限制")
 
 
 class ImageGenerationModelOut(BaseModel):
@@ -184,14 +186,15 @@ class VideoGenerationCapabilitiesOut(BaseModel):
     duration_max_by_resolution: dict[str, int] = Field(default_factory=dict, description="按分辨率区分的最长生成时长（秒）")
     supports_auto_duration: bool = Field(..., description="是否支持自动时长 -1")
     supports_audio: bool = Field(..., description="是否支持生成同步音频")
-    max_reference_images: int = Field(..., description="最多参考图片数量")
-    max_reference_videos: int = Field(..., description="最多参考视频数量")
+    max_reference_images: Optional[int] = Field(..., description="最多参考图片数量，null 表示不限制")
+    max_reference_videos: Optional[int] = Field(..., description="最多参考视频数量，null 表示不限制")
     reference_audio_without_output_toggle: bool = False
-    max_reference_audios: int = Field(..., description="最多参考音频数量")
-    reference_video_duration_max: int = Field(..., description="单个参考视频最长时长（秒）")
-    reference_video_total_duration_max: int = Field(..., description="参考视频总时长上限（秒）")
-    reference_audio_duration_max: int = Field(..., description="单个参考音频最长时长（秒）")
-    reference_audio_total_duration_max: int = Field(..., description="参考音频总时长上限（秒）")
+    max_reference_audios: Optional[int] = Field(..., description="最多参考音频数量，null 表示不限制")
+    max_total_references: Optional[int] = Field(None, description="多模态参考素材合计数量上限，null 表示不限制")
+    reference_video_duration_max: Optional[int] = Field(..., description="单个参考视频最长时长（秒），null 表示不限制")
+    reference_video_total_duration_max: Optional[int] = Field(..., description="参考视频总时长上限（秒），null 表示不限制")
+    reference_audio_duration_max: Optional[int] = Field(..., description="单个参考音频最长时长（秒），null 表示不限制")
+    reference_audio_total_duration_max: Optional[int] = Field(..., description="参考音频总时长上限（秒），null 表示不限制")
     reference_audio_duration_min: int = Field(..., description="单个参考音频最短时长（秒）")
     max_request_size_mb: Optional[int] = Field(None, description="供应商请求体大小上限（MB）")
     system_audio_asset_scheme: Optional[str] = Field(..., description="系统音色资产引用协议")
@@ -206,8 +209,9 @@ class VideoGenerationCapabilitiesOut(BaseModel):
     reference_video_codecs: list[str] = Field(..., description="参考视频编码")
     reference_video_audio_codecs: list[str] = Field(..., description="参考视频音轨编码")
     reference_video_resolutions: list[str] = Field(..., description="参考视频分辨率档位")
-    reference_image_max_size_mb: int = Field(..., description="单张参考图片大小上限")
-    reference_video_max_size_mb: int = Field(..., description="单个参考视频大小上限")
+    reference_image_max_size_mb: Optional[int] = Field(30, description="单张参考图片大小上限（MB），null 表示不限制")
+    reference_video_max_size_mb: Optional[int] = Field(200, description="单个参考视频大小上限（MB），null 表示不限制")
+    reference_audio_max_size_mb: Optional[int] = Field(15, description="单个参考音频大小上限（MB），null 表示不限制")
     reference_media_duration_min: int = Field(..., description="参考音视频最短时长")
     reference_media_ratio_min: float = Field(..., description="参考媒体最小宽高比")
     reference_media_ratio_max: float = Field(..., description="参考媒体最大宽高比")

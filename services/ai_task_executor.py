@@ -507,6 +507,22 @@ class AiTaskExecutor:
             **{field: getattr(task, field) for field in update_fields if field != "updated_at"},
             updated_at=datetime.now(timezone.utc),
         )
+        reserved_video_id = (task.request_params or {}).get("video_id")
+        if reserved_video_id:
+            from models.video import Video
+            reserved_video = await Video.get_or_none(id=reserved_video_id)
+            if reserved_video and reserved_video.status in {
+                TaskStatusEnum.pending.value,
+                TaskStatusEnum.running.value,
+                TaskStatusEnum.queued.value,
+            } and not reserved_video.external_task_id:
+                reserved_meta = dict(reserved_video.metadata or {})
+                reserved_meta.pop("submission_pending", None)
+                reserved_meta["error"] = task.error_message or error_message
+                reserved_meta["provider_terminal"] = True
+                reserved_video.status = TaskStatusEnum.failed.value
+                reserved_video.metadata = reserved_meta
+                await reserved_video.save(update_fields=["status", "metadata", "updated_at"])
         if error is not None:
             from services.diagnostics import exception_site
             try:

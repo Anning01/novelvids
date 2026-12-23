@@ -137,7 +137,7 @@ def _media_kind(extension: str, capabilities: VideoModelCapabilities) -> MediaKi
     if normalized in capabilities.reference_video_formats:
         return "video"
     if normalized in REFERENCE_AUDIO_FORMATS:
-        if capabilities.max_reference_audios <= 0:
+        if capabilities.max_reference_audios is not None and capabilities.max_reference_audios <= 0:
             raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
         return "audio"
     raise HTTPException(400, detail=localized_message('仅支持当前视频模型允许的参考图片、MP4/MOV 视频或 MP3/WAV 音频'))
@@ -225,7 +225,14 @@ def _validate_geometry(
         )
     ratio = width / height
     if not capabilities.reference_media_ratio_min <= ratio <= capabilities.reference_media_ratio_max:
-        raise HTTPException(400, detail=localized_message('参考媒体宽高比必须在 0.4-2.5 之间'))
+        raise HTTPException(
+            400,
+            detail=localized_message(
+                '参考媒体宽高比必须在 {p1}-{p3} 之间',
+                p1=f'{capabilities.reference_media_ratio_min:g}',
+                p3=f'{capabilities.reference_media_ratio_max:g}',
+            ),
+        )
 
 
 def _validate_probe(
@@ -235,21 +242,23 @@ def _validate_probe(
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any]:
     if kind == "audio":
-        if capabilities.max_reference_audios <= 0:
+        if capabilities.max_reference_audios is not None and capabilities.max_reference_audios <= 0:
             raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
-        if size_bytes > REFERENCE_AUDIO_MAX_SIZE_MB * 1024 * 1024:
-            raise HTTPException(400, detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{REFERENCE_AUDIO_MAX_SIZE_MB}'))
+        audio_limit_mb = capabilities.reference_audio_max_size_mb
+        if audio_limit_mb is not None and size_bytes > audio_limit_mb * 1024 * 1024:
+            raise HTTPException(400, detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{audio_limit_mb}'))
         audio_stream = _audio_stream(probe)
         if not audio_stream:
             raise HTTPException(400, detail=localized_message('无法读取音频流，请确认文件是有效的 MP3 或 WAV 音频'))
         duration = _positive_float(probe.get("format", {}).get("duration")) or _positive_float(audio_stream.get("duration"))
-        if not capabilities.reference_audio_duration_min <= duration <= capabilities.reference_audio_duration_max:
+        aud_max = capabilities.reference_audio_duration_max
+        if duration < capabilities.reference_audio_duration_min or (aud_max is not None and duration > aud_max):
             raise HTTPException(
                 400,
                 detail=localized_message(
                     '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
                     p1=f'{capabilities.reference_audio_duration_min}',
-                    p3=f'{capabilities.reference_audio_duration_max}',
+                    p3=f'{aud_max if aud_max is not None else "∞"}',
                 ),
             )
         codec = str(audio_stream.get("codec_name") or "").lower()
@@ -262,11 +271,11 @@ def _validate_probe(
     height = int(stream.get("height") or 0)
     _validate_geometry(kind, width, height, capabilities)
     if kind == "image":
-        if size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
+        if capabilities.reference_image_max_size_mb is not None and size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
             raise HTTPException(400, detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{capabilities.reference_image_max_size_mb}'))
         return {"width": width, "height": height}
 
-    if size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024:
+    if capabilities.reference_video_max_size_mb is not None and size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024:
         raise HTTPException(400, detail=localized_message('单个参考视频不能超过 {p1}MB', p1=f'{capabilities.reference_video_max_size_mb}'))
     container_names = {
         value.strip().lower()
@@ -298,11 +307,12 @@ def _validate_probe(
     if unsupported_audio:
         raise HTTPException(400, detail=localized_message('参考视频音轨仅支持 AAC 或 MP3 编码'))
     duration = _positive_float(probe.get("format", {}).get("duration")) or _positive_float(stream.get("duration"))
-    if not capabilities.reference_media_duration_min <= duration <= capabilities.reference_video_duration_max:
+    vid_max = capabilities.reference_video_duration_max
+    if duration < capabilities.reference_media_duration_min or (vid_max is not None and duration > vid_max):
         raise HTTPException(
             400,
             detail=(
-                localized_message('当前模型要求单个参考视频时长为 {p1}-{p3} 秒', p1=f'{capabilities.reference_media_duration_min}', p3=f'{capabilities.reference_video_duration_max}')
+                localized_message('当前模型要求单个参考视频时长为 {p1}-{p3} 秒', p1=f'{capabilities.reference_media_duration_min}', p3=f'{vid_max if vid_max is not None else "∞"}')
             ),
         )
     fps = _fps(stream)
@@ -332,33 +342,35 @@ def validate_reference_metadata(
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any]:
     if kind == "audio":
-        if capabilities.max_reference_audios <= 0:
+        if capabilities.max_reference_audios is not None and capabilities.max_reference_audios <= 0:
             raise HTTPException(400, detail=localized_message('当前模型不支持参考音频'))
-        if size_bytes is not None and size_bytes > REFERENCE_AUDIO_MAX_SIZE_MB * 1024 * 1024:
+        audio_limit_mb = capabilities.reference_audio_max_size_mb
+        if audio_limit_mb is not None and size_bytes is not None and size_bytes > audio_limit_mb * 1024 * 1024:
             raise HTTPException(
                 400,
-                detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{REFERENCE_AUDIO_MAX_SIZE_MB}'),
+                detail=localized_message('单段参考音频不能超过 {p1}MB', p1=f'{audio_limit_mb}'),
             )
-        if duration is None or not capabilities.reference_audio_duration_min <= duration <= capabilities.reference_audio_duration_max:
+        aud_max = capabilities.reference_audio_duration_max
+        if duration is None or duration < capabilities.reference_audio_duration_min or (aud_max is not None and duration > aud_max):
             raise HTTPException(
                 400,
                 detail=localized_message(
                     '当前模型要求单段参考音频时长为 {p1}-{p3} 秒',
                     p1=f'{capabilities.reference_audio_duration_min}',
-                    p3=f'{capabilities.reference_audio_duration_max}',
+                    p3=f'{aud_max if aud_max is not None else "∞"}',
                 ),
             )
         return {"duration": round(float(duration), 3)}
     _validate_geometry(kind, width or 0, height or 0, capabilities)
     assert width is not None and height is not None
     if kind == "image":
-        if size_bytes is not None and size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
+        if capabilities.reference_image_max_size_mb is not None and size_bytes is not None and size_bytes > capabilities.reference_image_max_size_mb * 1024 * 1024:
             raise HTTPException(
                 400,
                 detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{capabilities.reference_image_max_size_mb}'),
             )
         return {"width": width, "height": height}
-    if size_bytes is not None and size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024:
+    if capabilities.reference_video_max_size_mb is not None and size_bytes is not None and size_bytes > capabilities.reference_video_max_size_mb * 1024 * 1024:
         raise HTTPException(
             400,
             detail=localized_message('单个参考视频不能超过 {p1}MB', p1=f'{capabilities.reference_video_max_size_mb}'),
@@ -373,13 +385,14 @@ def validate_reference_metadata(
                 p3=f'{capabilities.reference_video_pixels_max}',
             ),
         )
-    if duration is None or not capabilities.reference_media_duration_min <= duration <= capabilities.reference_video_duration_max:
+    vid_max = capabilities.reference_video_duration_max
+    if duration is None or duration < capabilities.reference_media_duration_min or (vid_max is not None and duration > vid_max):
         raise HTTPException(
             400,
             detail=localized_message(
                 '当前模型要求单个参考视频时长为 {p1}-{p3} 秒',
                 p1=f'{capabilities.reference_media_duration_min}',
-                p3=f'{capabilities.reference_video_duration_max}',
+                p3=f'{vid_max if vid_max is not None else "∞"}',
             ),
         )
     return {
@@ -410,19 +423,20 @@ async def save_reference_upload(
     filename = f"{uuid4().hex}{extension}"
     destination = directory / filename
     temporary = directory / f".{filename}.uploading"
-    max_bytes = (
+    limit_mb = (
         capabilities.reference_image_max_size_mb
         if kind == "image"
-        else REFERENCE_AUDIO_MAX_SIZE_MB
+        else capabilities.reference_audio_max_size_mb
         if kind == "audio"
         else capabilities.reference_video_max_size_mb
-    ) * 1024 * 1024
+    )
+    max_bytes = None if limit_mb is None else limit_mb * 1024 * 1024
     size_bytes = 0
     try:
         with temporary.open("wb") as target:
             while chunk := await file.read(1024 * 1024):
                 size_bytes += len(chunk)
-                if size_bytes > max_bytes:
+                if max_bytes is not None and size_bytes > max_bytes:
                     label = "图片" if kind == "image" else "音频" if kind == "audio" else "视频"
                     raise HTTPException(400, detail=localized_message('单个参考{p1}不能超过 {p3}MB', p1=f'{label}', p3=f'{max_bytes // 1024 // 1024}'))
                 target.write(chunk)
@@ -462,12 +476,14 @@ async def verify_local_reference(
     capabilities: VideoModelCapabilities,
 ) -> dict[str, Any] | None:
     path = local_reference_path(url)
-    if path is None and kind == "audio" and url.startswith("/media/"):
+    if path is None and url.startswith("/media/"):
         relative = Path(url.removeprefix("/media/")).as_posix()
         media_root = Path(settings.MEDIA_PATH).resolve()
         candidate = (media_root / relative).resolve()
         if media_root not in candidate.parents or not candidate.is_file():
-            raise HTTPException(400, detail=localized_message('本地参考音频不存在'))
+            if kind == "audio":
+                raise HTTPException(400, detail=localized_message('本地参考音频不存在'))
+            return None
         path = candidate
     if path is None:
         return None
@@ -476,3 +492,50 @@ async def verify_local_reference(
         raise HTTPException(400, detail=localized_message('参考素材类型与文件格式不一致'))
     probe = await asyncio.to_thread(_probe, path)
     return _validate_probe(kind, probe, path.stat().st_size, capabilities)
+
+
+_RESERVED_TEST_HOSTS = (".example", ".example.com", ".example.org", ".example.net", ".test", ".invalid", ".localhost")
+
+
+def _is_reserved_test_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").strip().lower()
+    return not host or host in {"localhost", "example"} or host.endswith(_RESERVED_TEST_HOSTS)
+
+
+async def verify_remote_or_inline_reference(
+    kind: MediaKind,
+    url: str,
+    capabilities: VideoModelCapabilities,
+    *,
+    probe_remote: bool,
+) -> dict[str, Any] | None:
+    """发送前探测 data: 内联素材及缺少尺寸/时长元数据的远程参考素材，避免非法素材进入上游长耗时队列。"""
+    import httpx
+    from services.oss.studio_client import retain_original, retain_remote
+    from services.video.base import VideoProviderError
+
+    cache_dir = Path(settings.STUDIO_MEDIA_CACHE_PATH) / "preflight"
+    if url.startswith("data:"):
+        try:
+            original = await asyncio.to_thread(retain_original, url, cache_dir)
+        except VideoProviderError as exc:
+            raise HTTPException(400, detail=str(exc)) from None
+        probe = await asyncio.to_thread(_probe, original.path)
+        return _validate_probe(kind, probe, original.byte_length, capabilities)
+
+    if not probe_remote or not url.startswith(("http://", "https://")) or _is_reserved_test_url(url):
+        return None
+    try:
+        original = await retain_remote(url, cache_dir)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            400,
+            detail=f"远程参考素材读取失败（HTTP {exc.response.status_code}）",
+        ) from None
+    except (httpx.HTTPError, VideoProviderError, Exception) as exc:
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(400, detail=f"远程参考素材无法访问或格式无效：{exc}") from None
+    probe = await asyncio.to_thread(_probe, original.path)
+    return _validate_probe(kind, probe, original.byte_length, capabilities)

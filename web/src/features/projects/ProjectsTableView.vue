@@ -2,7 +2,6 @@
 import { ref } from 'vue'
 import {
   ArrowUpDown,
-  ArrowUpRight,
   Captions,
   Clapperboard,
   Download,
@@ -57,14 +56,17 @@ const props = withDefaults(defineProps<{
   exportingIds: Map<number, AbortController>
   sort?: string
   allowSort?: boolean
+  activeProjectId?: number | null
 }>(), {
   exportOnly: false,
   showBilling: false,
   sort: 'updated',
   allowSort: true,
+  activeProjectId: null,
 })
 
 const emit = defineEmits<{
+  selectProject: [project: ProjectOverviewItem, tab: 'shots' | 'finished']
   download: [project: ProjectOverviewItem]
   cancelDownload: [projectId: number]
   remove: [project: ProjectOverviewItem]
@@ -148,6 +150,13 @@ function formatProjectCost(projectId: number): { text: string; pending: boolean 
   if (props.costState === 'error') return { text: tr('读取失败'), pending: true }
   if (hasPending && val <= 0) return { text: tr('待结算'), pending: true }
   return { text: money(val), pending: false }
+}
+
+function onTableProjectClick(event: MouseEvent, project: ProjectOverviewItem) {
+  if (props.exportOnly || projectSource(project) === 'clip') return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  emit('selectProject', project, 'shots')
 }
 
 function openErasurePreview(task: ErasureTaskItem) {
@@ -288,14 +297,19 @@ async function deleteErasure(task: ErasureTaskItem) {
             <tr
               v-if="entry.kind === 'project'"
               class="projects-table__row"
-              :class="{ 'is-deleting': deletingIds.has(entry.project.id) }"
+              :class="{
+                'is-deleting': deletingIds.has(entry.project.id),
+                'is-active': activeProjectId === entry.project.id,
+              }"
               data-test="projects-table-row"
             >
               <td class="col-work">
                 <component
-                  :is="exportOnly ? 'div' : 'RouterLink'"
-                  :to="exportOnly ? undefined : projectEntryRoute(entry.project)"
+                  :is="exportOnly ? 'div' : projectSource(entry.project) === 'clip' ? 'RouterLink' : 'a'"
+                  :to="!exportOnly && projectSource(entry.project) === 'clip' ? projectEntryRoute(entry.project) : undefined"
+                  :href="!exportOnly && projectSource(entry.project) !== 'clip' ? `#/projects?project=${entry.project.id}` : undefined"
                   class="work-cell"
+                  @click="onTableProjectClick($event, entry.project)"
                 >
                   <div class="work-cell__thumb" :class="{ 'is-portrait': isProjectPortraitThumb(entry.key, entry.project) }">
                     <img
@@ -393,21 +407,30 @@ async function deleteErasure(task: ErasureTaskItem) {
               <td class="col-actions">
                 <div class="row-actions">
                   <RouterLink
-                    v-if="!exportOnly"
+                    v-if="!exportOnly && projectSource(entry.project) === 'clip'"
                     :to="projectEntryRoute(entry.project)"
                     class="row-action-link is-primary"
                   >
-                    {{ tr('打开') }}
+                    {{ tr('详情') }}
                   </RouterLink>
-                  <RouterLink
+                  <a
+                    v-else-if="!exportOnly"
+                    :href="`#/projects?project=${entry.project.id}`"
+                    class="row-action-link is-primary"
+                    @click="onTableProjectClick($event, entry.project)"
+                  >
+                    {{ tr('详情') }}
+                  </a>
+                  <button
                     v-if="!exportOnly && entry.project.production.completed_episode_count"
-                    :to="`/finished-library/${entry.project.id}`"
+                    type="button"
                     class="row-action-link is-success"
-                    :title="tr('查看作品')"
+                    :title="tr('查看成片')"
+                    @click="emit('selectProject', entry.project, 'finished')"
                   >
                     <span>{{ tr('成片') }}</span>
-                    <ArrowUpRight :size="12" aria-hidden="true" />
-                  </RouterLink>
+                    <Play :size="11" aria-hidden="true" />
+                  </button>
                   <AppButton
                     v-if="editable"
                     variant="ghost"

@@ -545,6 +545,8 @@ def test_deep_agent_prompt_includes_focus_skill_and_delete_declaration_rules(lan
     assert "capabilities=['delete']" in rendered
     assert 'skill_id' in LIST_AVAILABLE_SKILLS_DESCRIPTION
     assert 'revise_creation_object' in rendered
+    assert '严格区分工作台「分镜卡片（scene' in rendered
+    assert '100% 完整保留该分镜原有的全部子镜头' in rendered
 
 
 @pytest.mark.asyncio

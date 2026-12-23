@@ -32,6 +32,33 @@ withDefaults(defineProps<{
       <strong>{{ failed ? failureLabel : running ? runningLabel : emptyLabel }}</strong>
       <span v-if="failed && error" class="workbench-media-placeholder__error">{{ error }}</span>
       <span v-if="running">{{ Math.round(progress) }}%</span>
+      <div
+        v-if="running && progress > 0"
+        class="workbench-media-placeholder__bar"
+        role="progressbar"
+        aria-valuemin="0"
+        aria-valuemax="100"
+        :aria-valuenow="Math.min(100, Math.max(0, Math.round(progress)))"
+      >
+        <i :style="{ width: `${Math.min(100, Math.max(0, progress))}%` }" />
+      </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.workbench-media-placeholder__bar {
+  width: min(168px, 68%);
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-border-strong) 55%, var(--app-surface));
+}
+.workbench-media-placeholder__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #8b5cf6, #6366f1);
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+</style>

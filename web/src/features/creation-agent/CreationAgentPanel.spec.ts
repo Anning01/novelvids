@@ -12,8 +12,8 @@ import { useCreationAgentStore } from './store'
 const { push, scrollToBottom } = vi.hoisted(() => ({ push: vi.fn(), scrollToBottom: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('./api', () => ({ agentApi: { promptStatus: vi.fn(), capabilities: vi.fn(), conversations: vi.fn(), history: vi.fn(), snapshot: vi.fn() }, runSubscription: vi.fn() }))
-vi.mock('./skillsApi', () => ({ skillsApi: { list: vi.fn(), detail: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), setDefault: vi.fn() } }))
-vi.mock('@/api', () => ({ api: { assets: vi.fn(), scenes: vi.fn() }, getAuthToken: () => null, getActiveTeamId: () => null }))
+vi.mock('./skillsApi', () => ({ skillsApi: { list: vi.fn(), detail: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), setDefault: vi.fn(), importGithub: vi.fn() } }))
+vi.mock('@/api', () => ({ api: { assets: vi.fn(), scenes: vi.fn(), scene: vi.fn() }, getAuthToken: () => null, getActiveTeamId: () => null }))
 vi.mock('element-plus', () => ({ ElPopover: defineComponent({ props: ['visible'], emits: ['update:visible'], template: `<div><div @click="$emit('update:visible', !visible)"><slot name="reference" /></div><slot v-if="visible" /></div>` }) }))
 vi.mock('vue-element-plus-x', () => ({
   BubbleList: defineComponent({ props: ['list'], setup(_, { expose }) { expose({ scrollToBottom }) }, template: '<div><div v-for="item in list" :key="item.id"><slot name="content" :item="item"/><slot name="footer" :item="item"/></div></div>' }),
@@ -798,13 +798,22 @@ it('gives proposal parameters priority over videoDefaults on same model and neve
   wrapper.unmount()
 })
 
-it.each(['light', 'dark'])('renders compact default skill capsule across loading, success, error, disabled and bilingual states (%s)', async theme => {
+it.each(['light', 'dark'])('opens the skill library modal from the toolbar trigger, selects and unpins skills across themes (%s)', async theme => {
   document.documentElement.dataset.appTheme = theme
   const host = document.createElement('div')
   host.dataset.appTheme = theme
   document.body.append(host)
-  let resolveList!: (val: Awaited<ReturnType<typeof skillsApi.list>>) => void
-  vi.mocked(skillsApi.list).mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve }))
+  vi.mocked(skillsApi.list).mockImplementation(async (task) => ({
+    code: 0,
+    message: '',
+    data: {
+      default_skill_id: -1,
+      items: [
+        { id: -1, task, name: '分镜解析 1.5', description: '导演级镜头拆解', instructions: '', references: [], builtin: true, is_active: true },
+        { id: 0, task, name: '分镜解析 1.0', description: '基础分镜拆解', instructions: '', references: [], builtin: true, is_active: true },
+      ],
+    },
+  }))
   const pinia = createPinia()
   const wrapper = mount(CreationAgentPanel, {
     attachTo: host,
@@ -813,65 +822,110 @@ it.each(['light', 'dark'])('renders compact default skill capsule across loading
   })
   try {
     await flushPromises()
-    const capsule = wrapper.get('.creation-agent-panel__skill-capsule .task-skill-picker.is-capsule')
-    expect(capsule.text()).toContain('默认分镜技能')
-    expect(capsule.text()).not.toContain('复制并编辑')
-    // 1. Loading state: trigger disabled & shows loading placeholder
-    const trigger = capsule.get('button[aria-label="默认分镜技能"]')
-    expect(trigger.attributes('disabled')).toBeDefined()
-    expect(trigger.text()).toContain('正在读取技能…')
+    // No GitHub download button in the composer
+    expect(wrapper.find('.capsule-github-btn').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('从 GitHub 下载技能')
 
-    resolveList({
-      code: 0,
-      message: '',
-      data: {
-        default_skill_id: -1,
-        items: [
-          { id: -1, task: 'storyboard', name: '分镜解析 1.5', description: '', instructions: '', references: [], builtin: true, is_active: true },
-          { id: 0, task: 'storyboard', name: '分镜解析 1.0', description: '', instructions: '', references: [], builtin: true, is_active: true },
-        ],
-      },
-    })
+    const skillBtn = wrapper.get('button[aria-label="打开技能库"]')
+    expect(skillBtn.text()).toContain('技能')
+    await skillBtn.trigger('click')
     await flushPromises()
-    expect(trigger.attributes('disabled')).toBeUndefined()
-    expect(trigger.text()).toContain('分镜解析 1.5')
 
-    // 2. Success switch: shows light hint "已设为默认，分镜页生成也将使用该技能"
-    await trigger.trigger('keydown', { key: 'ArrowDown' })
-    const menu = document.querySelector('[role="listbox"][aria-label="默认分镜技能"]')!
-    const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-    expect(options).toHaveLength(2)
-    options[1]!.click()
+    const dialog = document.querySelector('[role="dialog"][aria-label="技能库"]')!
+    expect(dialog).not.toBeNull()
+    expect(dialog.textContent).toContain('分镜解析 1.5')
+    expect(dialog.textContent).toContain('分镜解析 1.0')
+
+    const useButtons = [...dialog.querySelectorAll<HTMLButtonElement>('.agent-skill-card__action')]
+    const pickSecond = useButtons.find(btn => btn.textContent?.includes('选用'))!
+    pickSecond.click()
     await flushPromises()
+
     expect(skillsApi.setDefault).toHaveBeenCalledWith('storyboard', 0)
-    expect(capsule.get('[role="status"]').text()).toBe('已设为默认，分镜页生成也将使用该技能')
+    // Modal closes and pinned skill appears as a clean removable context chip
+    expect(wrapper.get('.agent-context-chip.is-skill').text()).toContain('分镜解析 1.0')
+    expect(wrapper.get('button[aria-label="打开技能库"]').text()).toContain('1')
 
-    // 3. Failure switch: displays alert error and rolls back selection
-    vi.mocked(skillsApi.setDefault).mockRejectedValueOnce(new Error('服务繁忙，请稍后重试'))
-    await trigger.trigger('keydown', { key: 'ArrowDown' })
-    const retryMenu = document.querySelector('[role="listbox"][aria-label="默认分镜技能"]')!
-    const retryOptions = [...retryMenu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
-    retryOptions[0]!.click()
-    await flushPromises()
-    expect(capsule.get('[role="alert"]').text()).toContain('服务繁忙，请稍后重试')
-    expect(trigger.text()).toContain('分镜解析 1.0')
+    await wrapper.get('button[aria-label="取消固定技能"]').trigger('click')
+    expect(wrapper.find('.agent-context-chip.is-skill').exists()).toBe(false)
 
-    // 4. Disabled state (suspended) & phase labels + English locale
     await wrapper.setProps({ suspended: true })
-    expect(trigger.attributes('disabled')).toBeDefined()
-    await wrapper.setProps({ suspended: false, phase: 'script' })
-    await flushPromises()
-    expect(capsule.text()).toContain('默认剧本技能')
-    await wrapper.setProps({ phase: 'settings' })
-    await flushPromises()
-    expect(capsule.text()).toContain('默认资产技能')
-    applySavedLocale('en')
-    await wrapper.setProps({ phase: 'storyboard' })
-    await flushPromises()
-    expect(capsule.text()).toContain('Default Storyboard Skill')
+    expect(wrapper.get('button[aria-label="打开技能库"]').attributes('disabled')).toBeDefined()
   } finally {
     applySavedLocale('zh')
     wrapper.unmount()
     host.remove()
+  }
+})
+
+it.each(['light', 'dark'])('renders inline input-to-output image comparison cards in chat and locates target (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const pinia = createPinia()
+  const wrapper = mount(CreationAgentPanel, {
+    props: { projectId: 7, chapterId: 3, phase: 'video' },
+    global: { plugins: [pinia] },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find('button[aria-label="打开技能库"]').exists()).toBe(true)
+    const store = useCreationAgentStore(pinia)
+    store.messages = [
+      {
+        id: 1,
+        role: 'user',
+        content: '把岑鹤生的衣服改成玄色劲装',
+        task_id: 'img-edit-1',
+        status: 3,
+        changes: [],
+        usage: {},
+        created_at: '2026-12-22T04:00:00Z',
+      },
+      {
+        id: 2,
+        role: 'assistant',
+        content: '已按原图参考生成新版设定图。',
+        task_id: 'img-edit-1',
+        status: 3,
+        changes: [],
+        usage: {},
+        created_at: '2026-12-22T04:00:15Z',
+        production: [
+          {
+            task_id: 'child-img-1',
+            operation: 'image',
+            status: 3,
+            target_kind: 'asset',
+            target_id: 88,
+            asset_id: 88,
+            target_label: '岑鹤生',
+            input_images: ['/media/assets/cen_in.png'],
+            output_images: ['/media/assets/cen_out.png'],
+          },
+        ],
+      },
+    ]
+    await flushPromises()
+
+    // User bubble is expanded by default
+    expect(wrapper.findAll('.creation-agent-panel__message-group.is-open')).toHaveLength(2)
+
+    // Media comparison card renders both input reference image and output generated image
+    const card = wrapper.get('.agent-media-card.has-comparison')
+    expect(card.text()).toContain('岑鹤生')
+    expect(card.text()).toContain('原图参考改图')
+    expect(card.text()).toContain('输入图片')
+    expect(card.text()).toContain('输出图片')
+    const imgs = card.findAll('img').map(img => img.attributes('src'))
+    expect(imgs).toEqual(['/media/assets/cen_in.png', '/media/assets/cen_out.png'])
+
+    await card.get('button.agent-media-card__locate').trigger('click')
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith({
+      path: '/create/short-drama/manual/7',
+      query: { chapter: 3, asset: 88, variant: undefined },
+    })
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
   }
 })

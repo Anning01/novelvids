@@ -636,3 +636,52 @@ it('resolves hand-typed @图片N / @{视频N} aliases on focusout without partia
     wrapper.unmount()
   }
 })
+
+it('supports Ctrl+Z / Cmd+Z undo and redo across paste, typing, and mention pills on the same scene', async () => {
+  const original = '镜头1：@{林舟}站在雨夜当铺柜台前。'
+  const wrapper = mount(ScenePromptEditor, {
+    props: {
+      modelValue: original,
+      scene: { id: 717 } as never,
+      options: [{ id: 'person-1', kind: 'person', label: '林舟', syntax: '@{林舟}', group: '角色' }],
+    },
+    attachTo: document.body,
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  try {
+    const input = wrapper.get('.scene-prompt-editor__input')
+    expect(wrapper.find('[data-mention-id="person-1"]').exists()).toBe(true)
+
+    // 模拟全选后粘贴新内容覆盖原提示词
+    const selection = window.getSelection()!
+    const range = document.createRange()
+    range.selectNodeContents(input.element)
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    const pasted = '【生成目标】10秒老鹰俯冲开场。'
+    await input.trigger('paste', {
+      clipboardData: { getData: (type: string) => (type === 'text/plain' ? pasted : '') },
+    })
+    await wrapper.setProps({ modelValue: pasted })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(pasted)
+    expect(wrapper.find('[data-mention-id="person-1"]').exists()).toBe(false)
+
+    // 按下 Ctrl+Z 立即撤销恢复原提示词及资产引用标签
+    await input.trigger('keydown', { key: 'z', ctrlKey: true })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(original)
+    await wrapper.setProps({ modelValue: original })
+    expect(wrapper.find('[data-mention-id="person-1"]').exists()).toBe(true)
+
+    // 按下 Ctrl+Shift+Z 重做恢复粘贴内容
+    await input.trigger('keydown', { key: 'z', ctrlKey: true, shiftKey: true })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(pasted)
+    await wrapper.setProps({ modelValue: pasted })
+
+    // Cmd+Z（macOS）同样可以撤销
+    await input.trigger('keydown', { key: 'z', metaKey: true })
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(original)
+  } finally {
+    wrapper.unmount()
+  }
+})

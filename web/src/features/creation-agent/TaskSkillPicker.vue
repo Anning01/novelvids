@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { Download } from 'lucide-vue-next'
 import SkillEditorDialog from './SkillEditorDialog.vue'
+import GithubSkillImportDialog from './GithubSkillImportDialog.vue'
 import { tr } from '@/i18n'
 import { notice } from '@/shared/notice'
 import AppButton from '@/components/AppButton.vue'
@@ -18,15 +20,32 @@ const status = ref('')
 const defaultId = ref(0)
 const editor = ref(false)
 const copyEditor = ref(false)
+const githubModal = ref(false)
 const selected = computed(() => skills.value.find(skill => skill.id === props.modelValue))
 const title = computed(() => tr(props.capsule
-  ? { story: '默认故事技能', screenplay: '默认剧本技能', assets: '默认资产技能', storyboard: '默认分镜技能' }[props.task]
-  : { story: '故事分析技能', screenplay: '剧本改编技能', assets: '资产提取技能', storyboard: '分镜生成技能' }[props.task]))
+  ? {
+      story: '默认故事技能',
+      screenplay: '默认剧本技能',
+      assets: '默认资产技能',
+      storyboard: '默认分镜技能',
+      image: '默认图像技能',
+      video: '默认视频技能',
+    }[props.task]
+  : {
+      story: '故事分析技能',
+      screenplay: '剧本改编技能',
+      assets: '资产提取技能',
+      storyboard: '分镜生成技能',
+      image: '图像生成技能',
+      video: '视频生成技能',
+    }[props.task]))
 const capsuleSavedHint = computed(() => tr({
   storyboard: '已设为默认，分镜页生成也将使用该技能',
   screenplay: '已设为默认，剧本页生成也将使用该技能',
   assets: '已设为默认，资产页提取也将使用该技能',
   story: '已设为默认，故事分析也将使用该技能',
+  image: '已设为默认，图像生成与改图也将使用该技能',
+  video: '已设为默认，视频生成与提示词优化也将使用该技能',
 }[props.task]))
 let statusTimer: ReturnType<typeof setTimeout> | undefined
 const builtinCount = computed(() => skills.value.filter(skill => skill.builtin).length)
@@ -101,6 +120,18 @@ function saved(data: CreativeSkill) {
   status.value = tr('技能已保存，下一次生成时生效')
 }
 
+function onGithubImported(payload: { skill: CreativeSkill; task: TextTask; setAsDefault: boolean }) {
+  githubModal.value = false
+  if (payload.task === props.task) {
+    skills.value = [...skills.value.filter(skill => skill.id !== payload.skill.id), payload.skill]
+    if (payload.setAsDefault) defaultId.value = payload.skill.id
+    emit('update:modelValue', payload.skill.id)
+  }
+  const hint = tr('已从 GitHub 安装技能：{p0}', { p0: payload.skill.name })
+  status.value = hint
+  notice.success(hint)
+}
+
 async function setDefault() {
   if (!selected.value || saving.value) return
   saving.value = true
@@ -118,7 +149,8 @@ async function setDefault() {
   <div class="task-skill-picker" :class="{ 'is-capsule': capsule, 'is-busy': loading || saving, 'is-disabled': disabled, 'is-error': Boolean(error && !editor) }">
     <div class="skill-controls">
       <span :id="`${id}-label`" class="skill-label">{{ title }}</span>
-      <AppSelect :model-value="modelValue === undefined ? '' : String(modelValue)" :options="options" :ariaLabel="title" density="compact"
+      <span v-if="capsule" class="capsule-divider" aria-hidden="true" />
+      <AppSelect :model-value="modelValue === undefined ? '' : String(modelValue)" :options="options" :ariaLabel="title" density="compact" :variant="capsule ? 'ghost' : 'default'"
         :disabled="disabled || loading || saving || !!editor || !skills.length"
         @update:model-value="onSelect($event)" />
       <template v-if="!capsule">
@@ -129,11 +161,17 @@ async function setDefault() {
         </AppButton>
         <AppButton v-if="selected && !selected.builtin" type="button" variant="ghost" size="sm" aria-haspopup="dialog"
           :disabled="disabled || saving" @click="edit(true)">{{ tr('另存为新技能') }}</AppButton>
+        <AppButton type="button" variant="ghost" size="sm" aria-haspopup="dialog"
+          :disabled="disabled || loading || saving" @click="githubModal = true">
+          <Download :size="13" aria-hidden="true" />
+          {{ tr('GitHub 导入') }}
+        </AppButton>
         <AppButton v-if="selected && selected.id !== defaultId" type="button" variant="ghost" size="sm"
           :disabled="disabled || saving || !!editor" @click="setDefault">{{ tr('设为默认') }}</AppButton>
       </template>
     </div>
     <SkillEditorDialog v-if="editor && !capsule" :task="task" :source="selected" :copy="copyEditor" :disabled="disabled" @close="finishClose" @saved="saved" />
+    <GithubSkillImportDialog v-if="githubModal" :task="task" :default-set-as-default="true" @close="githubModal = false" @imported="onGithubImported" />
     <p v-if="error && !editor" class="skill-error" role="alert"><span>{{ error }}</span> <AppButton type="button" variant="ghost" size="xs" :disabled="loading" @click="load">{{ tr('重试') }}</AppButton></p>
     <p v-if="status" class="skill-status" role="status">{{ status }}</p>
   </div>
@@ -144,12 +182,17 @@ async function setDefault() {
 .skill-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .skill-label { font-size: 11px; color: var(--app-text-secondary); white-space: nowrap; }
 .skill-controls > .app-select { min-inline-size: 0; max-inline-size: min(22rem, 100%); }
-.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 6px; padding: 2px 6px; border-radius: 8px; background: var(--app-surface-muted); border: 1px solid var(--app-border); width: fit-content; max-width: 100%; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
-.task-skill-picker.is-capsule:not(.is-disabled):not(.is-busy) .skill-controls:hover { border-color: var(--app-border-strong); background: var(--app-surface-hover); }
+.task-skill-picker.is-capsule .skill-controls { flex-wrap: nowrap; gap: 4px; min-height: 26px; padding: 1px 4px 1px 10px; border-radius: 999px; background: color-mix(in srgb, var(--app-accent-soft) 36%, var(--app-surface-muted)); border: 1px solid color-mix(in srgb, var(--app-accent) 18%, var(--app-border)); width: fit-content; max-width: 100%; transition: border-color .15s ease, background-color .15s ease, opacity .15s ease; }
+.task-skill-picker.is-capsule .skill-label { font-size: 11px; font-weight: 520; color: var(--app-text-muted); }
+.capsule-divider { width: 1px; height: 11px; flex: none; background: color-mix(in srgb, var(--app-border-strong) 75%, transparent); margin-inline: 2px 0; }
+.task-skill-picker.is-capsule:not(.is-disabled):not(.is-busy) .skill-controls:hover { border-color: color-mix(in srgb, var(--app-accent) 36%, var(--app-border-strong)); background: color-mix(in srgb, var(--app-accent-soft) 52%, var(--app-surface-hover)); }
 .task-skill-picker.is-capsule .skill-controls:focus-within { border-color: var(--app-accent); }
 .task-skill-picker.is-capsule.is-error .skill-controls { border-color: color-mix(in srgb, var(--creation-danger, #b33645) 55%, var(--app-border)); }
 .task-skill-picker.is-capsule.is-disabled .skill-controls { opacity: .72; }
 .task-skill-picker.is-capsule .skill-controls > .app-select { max-inline-size: 13.5rem; }
+.capsule-github-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 999px; color: var(--app-text-muted); background: transparent; cursor: pointer; transition: color .15s ease, background-color .15s ease; }
+.capsule-github-btn:hover:not(:disabled) { color: var(--app-accent); background: var(--app-accent-soft); }
+.capsule-github-btn:disabled { opacity: .5; cursor: not-allowed; }
 .task-skill-picker.is-capsule .skill-error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 2px 0; font-size: 11px; line-height: 1.4; }
 .task-skill-picker.is-capsule .skill-status { margin: 3px 2px 0; font-size: 11px; line-height: 1.4; color: var(--app-accent); }
 .skill-error { color: var(--creation-danger, #b33645); }

@@ -19,7 +19,7 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/v1': { target: process.env.NOVELVIDS_DEV_BACKEND || 'http://127.0.0.1:9000', changeOrigin: true },
-      '/api': { target: process.env.NOVELVIDS_DEV_BACKEND || 'http://127.0.0.1:9000', changeOrigin: true },
+      '/api': { target: process.env.NOVELVIDS_DEV_BACKEND || 'http://127.0.0.1:9000', changeOrigin: true, ws: true },
       '/media': { target: process.env.NOVELVIDS_DEV_BACKEND || 'http://127.0.0.1:9000', changeOrigin: true },
     },
   },

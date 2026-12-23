@@ -11,6 +11,28 @@ export interface VideoGenerationErrorInfo {
   referenceImageNumber?: number
 }
 
+export function extractVideoErrorText(
+  metadata: Record<string, unknown> | null | undefined,
+  fallback = '',
+): string {
+  if (!metadata) return fallback
+  for (const key of ['error_message', 'error', 'message', 'detail']) {
+    const value = metadata[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const record = value as Record<string, unknown>
+      const nested = extractVideoErrorText(record, '')
+      if (nested) {
+        const code = record.code ?? record.type
+        return typeof code === 'string' && code.trim() && !nested.includes(code.trim())
+          ? `${nested}（${code.trim()}）`
+          : nested
+      }
+    }
+  }
+  return fallback
+}
+
 export function formatVideoGenerationError(rawError: string): VideoGenerationErrorInfo {
   const raw = rawError.trim()
   let message = raw

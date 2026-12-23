@@ -34,6 +34,8 @@ class ImageModelCapabilities:
     default_aspect_ratio: str = "16:9"
     default_output_format: str = "png"
     default_generation_count: int = 1
+    max_reference_images: int | None = 10
+    reference_image_max_size_mb: int | None = 30
 
     def public_dict(self) -> dict:
         return {
@@ -53,6 +55,8 @@ class ImageModelCapabilities:
             "frame_duration_ms_step": self.frame_duration_ms_step,
             "default_frame_duration_ms": self.default_frame_duration_ms,
             "clarities_by_format": {key: list(values) for key, values in (self.clarities_by_format or {}).items()},
+            "max_reference_images": self.max_reference_images,
+            "reference_image_max_size_mb": self.reference_image_max_size_mb,
         }
 
 
@@ -86,7 +90,7 @@ GPT_IMAGE_K_MODELS = (
     ImageModelTypeEnum.gpt_image_2_6_sunburst,
     ImageModelTypeEnum.gpt_image_2_6_flare,
 )
-GPT_IMAGE_MODELS = (ImageModelTypeEnum.gpt_image_2, *GPT_IMAGE_K_MODELS)
+GPT_IMAGE_MODELS = (ImageModelTypeEnum.gpt_image_1_5, ImageModelTypeEnum.gpt_image_2, *GPT_IMAGE_K_MODELS)
 GIF_IMAGE_MODELS = (
     ImageModelTypeEnum.gpt_image_2_6,
     ImageModelTypeEnum.gpt_image_2_6_sunburst,
@@ -213,6 +217,25 @@ def platform_image_capabilities(raw: object) -> ImageModelCapabilities:
         if isinstance(vals, (list, tuple))
     } or None
 
+    max_reference_images: int | None = 10
+    if "max_reference_images" in raw:
+        raw_max_refs = raw["max_reference_images"]
+        if raw_max_refs is None:
+            max_reference_images = None
+        elif not isinstance(raw_max_refs, bool) and isinstance(raw_max_refs, int) and raw_max_refs >= 0:
+            max_reference_images = raw_max_refs
+        else:
+            raise ValueError("无效的平台生图参考图数量限制")
+    reference_image_max_size_mb: int | None = 30
+    if "reference_image_max_size_mb" in raw:
+        raw_max_mb = raw["reference_image_max_size_mb"]
+        if raw_max_mb is None:
+            reference_image_max_size_mb = None
+        elif not isinstance(raw_max_mb, bool) and isinstance(raw_max_mb, int) and raw_max_mb >= 0:
+            reference_image_max_size_mb = raw_max_mb
+        else:
+            raise ValueError("无效的平台生图参考图大小限制")
+
     return ImageModelCapabilities(
         clarities=clarities,
         aspect_ratios=ratios,
@@ -226,20 +249,59 @@ def platform_image_capabilities(raw: object) -> ImageModelCapabilities:
         frame_counts=frame_counts,
         clarities_by_format=clarities_by_format,
         legacy_clarities=("low", "medium", "high"),
+        max_reference_images=max_reference_images,
+        reference_image_max_size_mb=reference_image_max_size_mb,
     )
+
+
+def apply_image_capability_overrides(base: ImageModelCapabilities, raw_overrides: object) -> ImageModelCapabilities:
+    if not isinstance(raw_overrides, dict) or not raw_overrides:
+        return base
+    updates: dict[str, object] = {}
+    for key in ("max_reference_images", "reference_image_max_size_mb"):
+        if key in raw_overrides:
+            val = raw_overrides[key]
+            if val is None:
+                updates[key] = None
+            elif not isinstance(val, bool) and isinstance(val, int) and val >= 0:
+                updates[key] = val
+    for key in ("clarities", "aspect_ratios", "output_formats"):
+        val = raw_overrides.get(key)
+        if isinstance(val, (list, tuple)) and val and all(isinstance(item, str) and item.strip() for item in val):
+            updates[key] = tuple(item.strip() for item in val)
+    return replace(base, **updates) if updates else base
 
 
 def capabilities_for_config(config_or_type) -> ImageModelCapabilities:
     if isinstance(config_or_type, ImageModelCapabilities):
         return config_or_type
-    if hasattr(config_or_type, "image_model_type"):
-        raw = (getattr(config_or_type, "processing_options", None) or {}).get("image_capabilities")
-        if raw is not None and getattr(config_or_type, "scope", None) == "studio_platform":
+    if hasattr(config_or_type, "image_model_type") or isinstance(config_or_type, dict):
+        if isinstance(config_or_type, dict):
+            options = config_or_type.get("processing_options") or {}
+            scope = config_or_type.get("scope")
+            model_type = config_or_type.get("image_model_type")
+            api_protocol = str(config_or_type.get("api_protocol") or "")
+        else:
+            options = getattr(config_or_type, "processing_options", None) or {}
+            scope = getattr(config_or_type, "scope", None)
+            model_type = getattr(config_or_type, "image_model_type", None)
+            api_protocol = str(getattr(config_or_type, "api_protocol", "") or "")
+        raw = options.get("image_capabilities") if isinstance(options, dict) else None
+        if raw is not None and scope == "studio_platform":
             try:
-                return platform_image_capabilities(raw)
+                base = platform_image_capabilities(raw)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail="平台生图能力无效，请重新同步目录") from exc
-        return capabilities_for(getattr(config_or_type, "image_model_type", None))
+            if isinstance(options, dict):
+                base = apply_image_capability_overrides(base, options.get("capability_overrides"))
+            return base
+        base = capabilities_for(model_type)
+        if api_protocol and api_protocol not in {"openai_compatible", "volcengine_ark", "openrouter_compatible", "novelvids"}:
+            base = replace(base, max_reference_images=0)
+        if isinstance(options, dict):
+            base = apply_image_capability_overrides(base, options.get("image_capabilities"))
+            base = apply_image_capability_overrides(base, options.get("capability_overrides"))
+        return base
     return capabilities_for(config_or_type)
 
 

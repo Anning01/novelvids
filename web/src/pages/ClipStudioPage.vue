@@ -137,7 +137,7 @@ async function load() {
     loading.value = false
     await Promise.all([refresh(), route.query.start === '1' ? start() : Promise.resolve()])
     if (current !== epoch) return
-    timer = setInterval(() => { if (!document.hidden) void refresh() }, 4000)
+    timer = setInterval(() => { if (!document.hidden) void refresh() }, 3000)
   } catch (caught) { if (current === epoch) error.value = caught instanceof DOMException && caught.name === 'TimeoutError' ? tr('片段读取超时，请重试') : caught instanceof Error ? caught.message : tr('无法打开片段') }
   finally { if (current === epoch) loading.value = false }
 }

@@ -161,6 +161,7 @@ const VIDEO_MODEL_PRESETS: Record<VideoGenerationModelType, { baseUrl: string; m
   minimax_h3_autodl: { baseUrl: 'https://autodl.art/api/v1/comfyui', model: 'minimax_h3_zm_u24', protocol: 'autodl' },
   minimax_h3: { baseUrl: 'https://api.minimaxi.com', model: 'MiniMax-H3', protocol: 'minimax' },
   wan_3: { baseUrl: 'https://YOUR_WORKSPACE_ID.cn-beijing.maas.aliyuncs.com', model: 'wan3.0-video', protocol: 'dashscope' },
+  happywan: { baseUrl: 'https://shortdramas.xiazq.com/v1', model: 'happywan', protocol: 'novelvids' },
 }
 
 const configs = ref<AiModelConfig[]>([])
@@ -2170,7 +2171,7 @@ onUnmounted(() => {
 
 .model-settings-page { min-height: 100%; padding: 28px 24px 72px; color: var(--app-text, #303442); background: var(--app-surface, #fff); }
 .model-settings-header { display: flex; width: 100%; align-items: flex-start; justify-content: space-between; gap: 24px; margin: 0 0 22px; padding-bottom: 22px; border-bottom: 1px solid var(--app-border, #eceef3); }
-.model-settings-header > div, .model-config-section > header > div { display: grid; gap: 5px; }
+.model-settings-header > div:first-child, .model-config-section > header > div:first-child { display: grid; gap: 5px; }
 .model-settings-header > .model-header-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
 .platform-connect-dialog-body { display: grid; gap: 16px; padding: 20px 22px 22px; color: var(--app-text); }
 .platform-connection { display: grid; gap: 11px; padding: 0; color: var(--app-text); }
@@ -2217,7 +2218,7 @@ onUnmounted(() => {
 .category-status i.is-ready { background: #43a77d; box-shadow: 0 0 0 3px rgb(67 167 125 / 16%); }
 
 .model-config-section { width: 100%; margin: 26px 0 0; }
-.model-config-section > header { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 14px; }
+.model-config-section > header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 20px; margin-bottom: 14px; }
 .model-config-section > header h2 { margin: 0; font-size: 18px; }
 
 .grouped-config-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -2336,6 +2337,7 @@ onUnmounted(() => {
   .model-settings-page { padding: 24px 16px 56px; }
   .model-category-grid { grid-template-columns: 1fr; }
   .model-settings-header, .model-config-section > header, .group-detail-banner { align-items: stretch; flex-direction: column; }
+  .model-config-section > header > .model-section-actions, .group-detail-banner__actions { justify-content: flex-start; }
   .model-config-card { grid-template-columns: 42px minmax(0, 1fr); }
   .config-actions { grid-column: 1 / -1; justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--app-border); }
   .model-form-grid { grid-template-columns: 1fr; }
@@ -2381,7 +2383,7 @@ onUnmounted(() => {
 .pricing-enable-sub-btn:hover { background: var(--app-accent-soft); }
 .pricing-sub-toggle-btn { padding: 2px 8px; border: 1px solid var(--app-border); border-radius: 6px; background: var(--app-surface); color: var(--app-text-muted); font-size: 10.5px; cursor: pointer; }
 .pricing-sub-toggle-btn:hover { color: var(--app-text); border-color: var(--app-border-strong, #cfd3df); }
-.model-section-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.model-config-section > header > .model-section-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .batch-discount-form { display: grid; gap: 14px; padding: 18px 22px 22px; color: var(--app-text); }
 .batch-discount-field { display: grid; gap: 8px; font-size: 12px; font-weight: 600; color: var(--app-text); }
 .batch-discount-field input { width: 100%; min-width: 0; height: 40px; padding: 0 12px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface); color: var(--app-text); font: inherit; font-weight: 500; transition: border-color .15s ease, box-shadow .15s ease; }

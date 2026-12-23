@@ -17,6 +17,9 @@ vi.mock('@/api', async (importOriginal) => {
     api: {
       ...original.api,
       projectOverview: vi.fn(),
+      projectEpisodes: vi.fn(),
+      workbenchBootstrap: vi.fn(),
+      createChapter: vi.fn(),
       billingProjects: vi.fn(),
       deleteNovel: vi.fn(),
       erasureTasks: vi.fn(),
@@ -975,6 +978,279 @@ it.each(['light', 'dark'] as const)('integrates 短剧出海 tasks into 我的�
     wrapper.unmount()
   } finally {
     vi.useRealTimers()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each(['light', 'dark'] as const)('pushes in the right episode split drawer without navigation or loading block, toggles closed on second click/collapse/Esc, plays finished episodes, and merges 作品库 filters & redirects (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const auth = useAuthStore()
+  auth.enabled = true
+  auth.memberships = [{ team_id: 1, role: 'admin' } as typeof auth.memberships[number]]
+  auth.activeTeamId = 1
+
+  const p1 = {
+    ...project(1, '我的功法能自动修炼', 'ready'),
+    portfolio_status: 'public' as const,
+    portfolio_featured: true,
+  }
+  const p2 = {
+    ...project(2, '待审核新剧', 'ready'),
+    portfolio_status: 'pending' as const,
+    portfolio_featured: false,
+  }
+  vi.mocked(api.projectOverview).mockResolvedValue(response([p1, p2]))
+
+  let resolveEpisodes!: (val: Awaited<ReturnType<typeof api.projectEpisodes>>) => void
+  vi.mocked(api.projectEpisodes).mockImplementationOnce(() => new Promise(resolve => { resolveEpisodes = resolve }))
+  vi.mocked(api.workbenchBootstrap).mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      chapter: {
+        id: 101,
+        novel_id: 1,
+        number: 1,
+        name: '第一章 零悟性',
+        content: '测试原文',
+        screenplay: '【第一场】青云宗测试大殿',
+        created_at: '2026-12-20T10:00:00Z',
+        updated_at: '2026-12-20T10:00:00Z',
+      },
+      assets: [{
+        id: 11,
+        novel_id: 1,
+        asset_type: 1,
+        canonical_name: '林逸',
+        aliases: [],
+        description: '',
+        main_image: '/media/linyi.webp',
+        created_at: '2026-12-20T10:00:00Z',
+        updated_at: '2026-12-20T10:00:00Z',
+      }],
+      scenes: [{
+        id: 501,
+        chapter_id: 101,
+        sequence: 1,
+        description: '尖嘴猴腮弟子：醒了醒了，这废物没死。',
+        prompt: '',
+        duration: 8,
+        asset_ids: [11],
+        metadata: {},
+        created_at: '2026-12-20T10:00:00Z',
+        updated_at: '2026-12-20T10:00:00Z',
+      }],
+      videos: {
+        501: [{
+          id: 901,
+          scene_id: 501,
+          model_type: 1,
+          status: TaskStatusEnum.COMPLETED,
+          url: '/media/shot-501.mp4',
+          metadata: { poster_thumbnail_url: '/media/shot-501.webp' },
+          created_at: '2026-12-20T10:00:00Z',
+          updated_at: '2026-12-20T10:00:00Z',
+        }],
+      },
+    },
+  })
+
+  const { finishedApi } = await import('@/features/finished-episodes/api')
+  const { workApi } = await import('@/features/portfolio/api')
+  const versionsSpy = vi.spyOn(finishedApi, 'versions').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: [{ id: 701, revision: 2, completed_at: '2026-12-20T10:00:00Z', duration: 150, width: 1080, height: 1920, fps: 24 }],
+  })
+  const workDetailSpy = vi.spyOn(workApi, 'detail').mockResolvedValue({
+    code: 0,
+    message: 'ok',
+    data: {
+      project_id: 1,
+      title: '我的功法能自动修炼',
+      description: '',
+      category: '玄幻',
+      tags: ['玄幻'],
+      status: 'public',
+      featured: true,
+      featured_order: 1,
+      revision: 3,
+      episode_count: 1,
+      duration: 150,
+      resolution: '1080×1920',
+      cover_export_id: 701,
+      cover_chapter_id: 101,
+      producer: '测试团队',
+      archived_at: '2026-12-20T10:00:00Z',
+      updated_at: '2026-12-20T10:00:00Z',
+      last_action: 'publish',
+      can_edit: true,
+      can_manage: true,
+      episodes: [{
+        chapter_id: 101,
+        number: 1,
+        title: '第一章 零悟性',
+        published_id: 701,
+        version: { id: 701, revision: 2, completed_at: '2026-12-20T10:00:00Z', duration: 150, width: 1080, height: 1920, fps: 24 },
+      }],
+    },
+  })
+
+  const wrapper = render()
+  try {
+    await flushPromises()
+
+    // 1. Portfolio filters absorbed into 我的创作 (已公开 / 待审核 / 首页推荐)
+    await wrapper.get('select[aria-label="创作状态"]').setValue('public')
+    expect(wrapper.findAll('.project-overview-card').map(c => c.get('h2').text())).toEqual(['我的功法能自动修炼'])
+    await wrapper.get('select[aria-label="创作状态"]').setValue('pending_review')
+    expect(wrapper.findAll('.project-overview-card').map(c => c.get('h2').text())).toEqual(['待审核新剧'])
+    await wrapper.get('select[aria-label="创作状态"]').setValue('featured')
+    expect(wrapper.findAll('.project-overview-card').map(c => c.get('h2').text())).toEqual(['我的功法能自动修炼'])
+    await wrapper.get('select[aria-label="创作状态"]').setValue('all')
+
+    // 2. Click project card -> immediately opens left-sliding drawer WITHOUT blocking loading spinner
+    const targetCard = wrapper.findAll('.project-overview-card').find(c => c.get('h2').text() === '我的功法能自动修炼')!
+    expect(wrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).not.toContain('is-open')
+
+    await targetCard.get('.project-overview-card__link').trigger('click')
+    expect(wrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).toContain('is-open')
+    expect(targetCard.classes()).toContain('is-active')
+    // Frame 0 optimistic shell already shows title & episode list before projectEpisodes resolves
+    expect(wrapper.get('[data-test="project-episodes-drawer"]').text()).toContain('我的功法能自动修炼')
+    expect(wrapper.findAll('[data-test="drawer-episode-item"]')).toHaveLength(5)
+
+    // Hydrate real per-episode progress data
+    resolveEpisodes({
+      code: 0,
+      message: 'ok',
+      data: {
+        novel_id: 1,
+        asset_count: 8,
+        completed_episode_count: 1,
+        total_chapter_count: 2,
+        failed_shot_total: 1,
+        active_shot_total: 0,
+        portfolio_status: 'public',
+        portfolio_featured: true,
+        portfolio_featured_order: 1,
+        portfolio_revision: 3,
+        episodes: [
+          {
+            chapter_id: 101,
+            number: 1,
+            title: '第一章 零悟性',
+            has_content: true,
+            has_script: true,
+            shot_count: 1,
+            ready_shot_count: 1,
+            active_shot_count: 0,
+            failed_shot_count: 0,
+            duration_seconds: 150,
+            segments: ['ready'],
+            state: 'finished',
+            latest_export: { id: 701, revision: 2, completed_at: '2026-12-20T10:00:00Z', duration: 150, width: 1080, height: 1920, fps: 24, published: true },
+          },
+          {
+            chapter_id: 102,
+            number: 2,
+            title: '第二章 杂役房',
+            has_content: true,
+            has_script: true,
+            shot_count: 4,
+            ready_shot_count: 1,
+            active_shot_count: 0,
+            failed_shot_count: 1,
+            duration_seconds: 24,
+            segments: ['ready', 'failed', 'pending', 'pending'],
+            state: 'failed',
+            latest_export: null,
+          },
+        ],
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.findAll('[data-test="drawer-episode-item"]')).toHaveLength(2)
+    expect(wrapper.get('[data-test="project-episodes-drawer"]').text()).toContain('第一章 零悟性')
+    expect(wrapper.get('[data-test="project-episodes-drawer"]').text()).toContain('1 镜失败')
+    expect(wrapper.findAll('[data-test="drawer-shot-card"]')).toHaveLength(1)
+    expect(wrapper.get('[data-test="drawer-shot-card"]').text()).toContain('✓ 视频已生成')
+
+    // Switch to Screenplay tab
+    await wrapper.get('[data-test="drawer-tab-script"]').trigger('click')
+    expect(wrapper.get('[data-test="project-episodes-drawer"]').text()).toContain('【第一场】青云宗测试大殿')
+
+    // 3. Click active project card again -> smoothly retracts/closes drawer
+    await targetCard.get('.project-overview-card__link').trigger('click')
+    expect(wrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).not.toContain('is-open')
+    expect(targetCard.classes()).not.toContain('is-active')
+
+    // 4. Click "查看成片" button -> opens drawer directly on [成片] tab with inline player & portfolio bar
+    await targetCard.get('[data-test="project-finished-trigger"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).toContain('is-open')
+    expect(wrapper.find('[data-test="drawer-finished-player"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="drawer-publish-toggle"]').trigger('click')
+    expect(wrapper.get('[data-test="drawer-publish-bar"]').text()).toContain('取消首页推荐')
+
+    // Close via Escape key
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).not.toContain('is-open')
+
+    // 5. Legacy /finished-library routes redirect cleanly to /projects while /works/:projectId stays public,
+    // and real Vue Router card clicks stay on /projects without navigating away.
+    const { createMemoryHistory, createRouter } = await import('vue-router')
+    const { default: router } = await import('@/router')
+    const libResolved = router.resolve('/finished-library?filter=featured')
+    expect(libResolved.matched[0]?.redirect).toBeTruthy()
+    const publicResolved = router.resolve('/works/1')
+    expect(publicResolved.name).toBe('public-work')
+
+    const realRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/projects', name: 'projects', component: DashboardPage },
+        { path: '/create/short-drama', component: { template: '<div />' } },
+        { path: '/create/short-drama/agent/:projectId', name: 'short-drama-agent', component: { template: '<div>Agent</div>' } },
+        { path: '/create/short-drama/manual/:projectId', name: 'short-drama-manual', component: { template: '<div />' } },
+        { path: '/create/short-drama/storyboard/:projectId', name: 'short-drama-storyboard', component: { template: '<div />' } },
+        { path: '/create/short-drama/video/:projectId', name: 'short-drama-video', component: { template: '<div />' } },
+        { path: '/works/:projectId', name: 'public-work', component: { template: '<div />' } },
+      ],
+    })
+    await realRouter.push('/projects')
+    await realRouter.isReady()
+    vi.mocked(api.projectEpisodes).mockResolvedValueOnce({
+      code: 0,
+      message: 'ok',
+      data: {
+        novel_id: 1,
+        asset_count: 2,
+        completed_episode_count: 1,
+        total_chapter_count: 1,
+        failed_shot_total: 0,
+        active_shot_total: 0,
+        portfolio_status: 'public',
+        portfolio_featured: true,
+        portfolio_featured_order: 1,
+        portfolio_revision: 3,
+        episodes: [],
+      },
+    })
+    const routedWrapper = mount(DashboardPage, { global: { plugins: [realRouter] } })
+    await flushPromises()
+    await routedWrapper.get('.project-overview-card__link').trigger('click')
+    await flushPromises()
+    expect(realRouter.currentRoute.value.path).toBe('/projects')
+    expect(routedWrapper.get('[data-test="project-episodes-drawer-layer"]').classes()).toContain('is-open')
+    routedWrapper.unmount()
+  } finally {
+    wrapper.unmount()
+    versionsSpy.mockRestore()
+    workDetailSpy.mockRestore()
     delete document.documentElement.dataset.appTheme
   }
 })

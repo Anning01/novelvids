@@ -132,6 +132,7 @@ class AgentRunRequest(BaseModel):
     message: str = Field(min_length=1, max_length=8000)
     chapter_id: int | None = Field(None, gt=0)
     model_config_id: int | None = Field(None, gt=0)
+    skill_id: int | None = Field(None, ge=-10)
     targets: list[AgentTarget] = Field(default_factory=list, max_length=100)
     focus_targets: list[AgentTarget] = Field(default_factory=list, max_length=20)
     workspace_context: WorkspaceContext | None = None

@@ -31,9 +31,9 @@ export interface WorkbenchPromptEditor {
   allowedAssetTypes: string[] | null
   excludedAssetTypes: string[] | null
   referenceLimits: {
-    image: number
-    video: number
-    audio: number
+    image: number | null
+    video: number | null
+    audio: number | null
   }
   allowPromptInjection: boolean
 }

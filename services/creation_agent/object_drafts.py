@@ -59,7 +59,14 @@ async def _revise_object(service, execution, target, instructions, tool_call_id,
         editor = replace(execution, params={**execution.params,
             'output_contract': contract, 'creative_method': method})
         output = await editor.generate_strict({'target': current, 'instructions': instructions, 'user_request': service.request.message})
-        return await service.save_scene_prompts({target.id: output['prompt']}, tool_call_id)
+        new_desc = output.get('description')
+        descriptions = {target.id: new_desc.strip()} if isinstance(new_desc, str) and new_desc.strip() else None
+        return await service.save_scene_prompts(
+            {target.id: output['prompt']},
+            tool_call_id,
+            descriptions=descriptions,
+            prune_unused_assets=True,
+        )
     current = (await service.read([target], use_cache=True))[0]
     kind, layout = await service.prompt_standards.asset_kind(obj)
     contract = await service.prompt_standards.contract(kind, layout)

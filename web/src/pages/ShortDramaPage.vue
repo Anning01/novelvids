@@ -162,7 +162,7 @@ async function createProject() {
     const sourceName = blank ? undefined : uploaded?.filename || `${projectName}.txt`
     const createPayload: Parameters<typeof api.createNovel>[0] = {
       name: projectName,
-      author: blank ? '人工创建' : 'Agent 创建',
+      author: 'Agent 创建',
       content: '',
       aspect_ratio: aspectRatio.value,
       resolution: resolution.value,

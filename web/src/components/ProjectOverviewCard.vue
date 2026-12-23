@@ -23,6 +23,7 @@ import type { ProjectOverviewItem } from '@/types'
 const props = defineProps<{
   project: ProjectOverviewItem
   editable: boolean
+  active?: boolean
   exportOnly?: boolean
   deleting?: boolean
   exporting?: boolean
@@ -32,6 +33,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  select: [project: ProjectOverviewItem, tab: 'shots' | 'finished']
   download: [project: ProjectOverviewItem]
   cancelDownload: [projectId: number]
   remove: [project: ProjectOverviewItem]
@@ -196,6 +198,13 @@ function remove() {
   emit('remove', props.project)
 }
 
+function onPrimaryCardClick(event: MouseEvent) {
+  if (props.exportOnly || source.value === 'clip') return
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+  event.preventDefault()
+  emit('select', props.project, 'shots')
+}
+
 onMounted(() => document.addEventListener('pointerdown', outside))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
 </script>
@@ -204,6 +213,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
   <article
     class="project-overview-card"
     :class="{
+      'is-active': active,
       'is-deleting': deleting,
       'is-clip': source === 'clip',
       'is-remake': source === 'remake',
@@ -213,11 +223,14 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
     :aria-labelledby="`project-title-${project.id}`"
   >
     <component
-      :is="exportOnly ? 'div' : 'RouterLink'"
-      :to="exportOnly ? undefined : projectEntryRoute(project)"
+      :is="exportOnly ? 'div' : source === 'clip' ? 'RouterLink' : 'a'"
+      :to="!exportOnly && source === 'clip' ? projectEntryRoute(project) : undefined"
+      :href="!exportOnly && source !== 'clip' ? `#/projects?project=${project.id}` : undefined"
       class="project-overview-card__link"
+      :aria-expanded="!exportOnly && source !== 'clip' ? Boolean(active) : undefined"
       :aria-label="exportOnly ? undefined : tr('打开项目：{p0}', { p0: project.name })"
       :aria-describedby="`project-progress-${project.id} project-stats-${project.id}`"
+      @click="onPrimaryCardClick"
     >
       <!-- Balanced 3:2 Multi-Aspect Gallery Stage (9:16, 3:4, 4:3, 16:9, 21:9) -->
       <div
@@ -284,13 +297,25 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
           </div>
         </div>
 
-        <!-- Single Clean Source Pill on Stage Top-Left -->
+        <!-- Single Clean Source Pill + Portfolio Publication Badge on Stage Top-Left -->
         <div class="project-overview-card__stage-top">
           <span class="project-overview-card__source" :class="`is-${source}`">
             <Clapperboard v-if="source === 'series'" :size="12" aria-hidden="true" />
             <Film v-else-if="source === 'remake'" :size="12" aria-hidden="true" />
             <Sparkles v-else :size="12" aria-hidden="true" />
             {{ projectSourceLabel(source) }}
+          </span>
+          <span
+            v-if="project.portfolio_status === 'public'"
+            class="project-overview-card__pub is-public"
+          >
+            {{ project.portfolio_featured ? tr('★ 首页推荐') : tr('已公开') }}
+          </span>
+          <span
+            v-else-if="project.portfolio_status === 'pending'"
+            class="project-overview-card__pub is-pending"
+          >
+            {{ tr('待审核') }}
           </span>
         </div>
       </div>
@@ -417,14 +442,16 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
       </div>
     </component>
 
-    <RouterLink
+    <button
       v-if="!exportOnly && project.production.completed_episode_count"
-      :to="`/finished-library/${project.id}`"
+      type="button"
       class="project-finished-link"
+      data-test="project-finished-trigger"
+      @click.stop="emit('select', project, 'finished')"
     >
-      <span>{{ tr('查看作品') }}<template v-if="source === 'series'"> · {{ project.production.completed_episode_count }} {{ tr('集') }}</template></span>
+      <span>{{ tr('查看成片') }}<template v-if="source === 'series'"> · {{ project.production.completed_episode_count }} {{ tr('集') }}</template></span>
       <ArrowUpRight :size="12" aria-hidden="true" />
-    </RouterLink>
+    </button>
 
     <div v-if="editable && exportOnly" class="project-overview-card__export">
       <span v-if="exporting" role="status">{{ tr('正在导出') }}</span>
@@ -492,6 +519,32 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outside))
     transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 180ms ease,
     box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.project-overview-card.is-active {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 22%, transparent), 0 12px 28px rgb(15 23 42 / 10%);
+}
+
+.project-overview-card__pub {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 650;
+  backdrop-filter: blur(8px);
+}
+
+.project-overview-card__pub.is-public {
+  background: rgb(6 95 70 / 82%);
+  color: #ecfdf5;
+}
+
+.project-overview-card__pub.is-pending {
+  background: rgb(146 64 14 / 84%);
+  color: #fffbeb;
 }
 
 .project-overview-card:hover,

@@ -121,24 +121,25 @@ describe('分镜页面视频模型偏好', () => {
     } as never)
   })
 
-  it('按镜展示 MCP 已导入的各模型稿，即使本地没有相应的视频模型', async () => {
+  it('保留 MCP 已导入的各模型稿于内存映射中且不在分镜卡片底部渲染冗余专项稿折叠块', async () => {
+    const { modelPromptTexts } = await import('@/shared/sceneModelPrompt')
+    const importedScenes = [
+      {id: 4, sequence: 4, duration: 15, prompt: '门内听到喊声', created_at: '', updated_at: '',
+        metadata: {work_package: {drafts: {general: '门内听到喊声', minimax_h3: 'H3 喂水'}}}},
+      {id: 5, sequence: 5, duration: 15, prompt: '递窝头', created_at: '', updated_at: '',
+        metadata: {work_package: {drafts: {general: '递窝头', seedance_2_5: 'Seedance 接窝头'}}}},
+    ]
+    expect(modelPromptTexts(importedScenes[0]!).get('minimax_h3')).toBe('H3 喂水')
+    expect(modelPromptTexts(importedScenes[1]!).get('seedance_2_5')).toBe('Seedance 接窝头')
     vi.mocked(api.videoGenerationModels).mockResolvedValue({code: 0, message: 'ok', data: []})
     vi.mocked(api.workbenchBootstrap).mockResolvedValue({
-      code: 0, message: 'ok', data: { chapter, assets: [], videos: {}, scenes: [
-        {id: 4, sequence: 4, duration: 15, prompt: '门内听到喊声',
-          metadata: {work_package: {drafts: {general: '门内听到喊声', minimax_h3: 'H3 喂水'}}}},
-        {id: 5, sequence: 5, duration: 15, prompt: '递窝头',
-          metadata: {work_package: {drafts: {general: '递窝头', seedance_2_5: 'Seedance 接窝头'}}}},
-      ]},
+      code: 0, message: 'ok', data: { chapter, assets: [], videos: {}, scenes: importedScenes },
     } as never)
     const wrapper = await mountPage()
     try {
       await flushPromises()
-      const fourth = wrapper.get('[data-scene-id="4"] .model-optimized-prompt')
-      const fifth = wrapper.get('[data-scene-id="5"] .model-optimized-prompt')
-      expect(fourth.get('p').text()).toBe('H3 喂水')
-      expect(fifth.get('p').text()).toBe('Seedance 接窝头')
-      expect(fourth.find('button').exists()).toBe(false)
+      expect(wrapper.find('[data-scene-id="4"] .model-optimized-prompt').exists()).toBe(false)
+      expect(wrapper.find('[data-scene-id="5"] .model-optimized-prompt').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 

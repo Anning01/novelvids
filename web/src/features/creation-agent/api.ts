@@ -1,7 +1,7 @@
 
 import { tr } from '@/i18n'
 import type { HttpAgent } from '@ag-ui/client'
-import { API_BASE, authHeaders, clearAuthToken, redirectToLogin, request } from '@/api'
+import { API_BASE, authHeaders, clearAuthToken, getActiveTeamId, getAuthToken, redirectToLogin, request } from '@/api'
 import type { SingleResponse } from '@/types'
 import type { AgentCapabilities, AgentChange, AgentConversation, AgentMessage, AgentRun, AgentRunInput, AgentConfiguration, AgentTarget, PromptTargetStatus } from './types'
 
@@ -34,6 +34,20 @@ export const agentApi = {
   stop: (taskId: string) => request<SingleResponse<AgentRun>>(`${base}/runs/${taskId}/stop`, { method: 'POST' }),
   resume: (taskId: string) => request<SingleResponse<AgentRun>>(`${base}/runs/${taskId}/resume`, { method: 'POST' }),
   undo: (changeId: number) => request<SingleResponse<AgentChange>>(`${base}/changes/${changeId}/undo`, { method: 'POST' }),
+  voiceStreamUrl: (novelId?: number, modelId?: string) => {
+    const baseUrl = API_BASE.startsWith('http://') || API_BASE.startsWith('https://')
+      ? API_BASE.replace(/^http/, 'ws')
+      : `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}${API_BASE}`
+    const params = new URLSearchParams()
+    const token = getAuthToken()
+    const teamId = getActiveTeamId()
+    if (token) params.set('token', token)
+    if (teamId) params.set('team_id', String(teamId))
+    if (novelId && novelId > 0) params.set('novel_id', String(novelId))
+    if (modelId && /^\d+$/.test(modelId)) params.set('model_id', modelId)
+    const query = params.toString()
+    return `${baseUrl}${base}/voice-stream${query ? `?${query}` : ''}`
+  },
 }
 
 export async function runSubscription(conversationId: number, taskId: string, after = 0): Promise<HttpAgent> {

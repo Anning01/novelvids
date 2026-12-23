@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, ChevronRight, Circle, CircleAlert, Clock3, LoaderCircle } from 'lucide-vue-next'
+import { Check, CheckCircle2, ChevronRight, Circle, CircleAlert, Clock3, LoaderCircle } from 'lucide-vue-next'
 import { tr } from '@/i18n'
 import AgentActivity from './AgentActivity.vue'
 import { creationAgentToolOperationLabel, creationAgentToolProgressLabel } from './toolPresentation'
@@ -66,11 +66,13 @@ function stepState(step: AgentActivityStep): string {
 </script>
 
 <template>
-  <section class="agent-run-activity" :aria-label="tr('执行过程')">
+  <section class="agent-run-activity" :class="{ 'is-active': active, 'is-done': !active && status === 3, 'is-error': !active && (status === 4 || status === 5) }" :aria-label="tr('执行过程')">
     <component :is="steps?.length ? 'button' : 'div'" class="agent-run-activity__header" :type="steps?.length ? 'button' : undefined" :aria-expanded="steps?.length ? expanded : undefined" :aria-label="steps?.length ? tr('执行过程') : undefined" @click="expanded = !expanded">
-      <ChevronRight v-if="steps?.length" :size="12" class="agent-run-activity__chevron" :class="{ 'is-expanded': expanded }" aria-hidden="true" />
+      <CheckCircle2 v-if="!active && status === 3" :size="13" class="agent-run-activity__state-icon is-ok" aria-hidden="true" />
+      <CircleAlert v-else-if="!active && (status === 4 || status === 5)" :size="13" class="agent-run-activity__state-icon is-warn" aria-hidden="true" />
       <AgentActivity :text="summaryText" :active="active" />
-      <span v-if="elapsed" class="agent-run-activity__elapsed"><Clock3 :size="12" aria-hidden="true" />{{ tr('用时 {p0}', { p0: elapsed }) }}</span>
+      <span v-if="elapsed" class="agent-run-activity__elapsed"><Clock3 :size="11" aria-hidden="true" />{{ tr('用时 {p0}', { p0: elapsed }) }}</span>
+      <ChevronRight v-if="steps?.length" :size="12" class="agent-run-activity__chevron" :class="{ 'is-expanded': expanded }" aria-hidden="true" />
     </component>
     <ol v-if="steps?.length && expanded" class="agent-run-activity__steps">
       <li v-for="step in steps" :key="step.id" class="agent-run-activity__step" :class="{ 'is-running': step.status === 'running' && active, 'is-failed': step.status === 'failed' }">
@@ -92,15 +94,35 @@ function stepState(step: AgentActivityStep): string {
 </template>
 
 <style scoped>
-.agent-run-activity { margin: 2px 0 8px; min-width: 0; color: var(--app-text-secondary); font-size: 12px; }
-.agent-run-activity__header { display: flex; align-items: center; gap: 7px; padding: 4px 0; width: fit-content; max-width: 100%; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
-button.agent-run-activity__header { cursor: pointer; border-radius: 4px; }
-button.agent-run-activity__header:hover { color: var(--app-text); }
-button.agent-run-activity__header:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 3px; }
-.agent-run-activity__chevron { flex-shrink: 0; transition: transform .15s; }
+.agent-run-activity { margin: 0 0 4px; min-width: 0; color: color-mix(in srgb, var(--app-text) 56%, var(--app-surface)); font-size: 12px; }
+.agent-run-activity__header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px 3px 2px;
+  margin-left: -2px;
+  width: fit-content;
+  max-width: 100%;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  transition: background-color .14s ease, color .14s ease;
+}
+.agent-run-activity__state-icon { flex-shrink: 0; }
+.agent-run-activity__state-icon.is-ok { color: #10b981; }
+.agent-run-activity__state-icon.is-warn { color: #f59e0b; }
+button.agent-run-activity__header { cursor: pointer; }
+button.agent-run-activity__header:hover { color: var(--app-text); background: color-mix(in srgb, var(--app-text) 5%, transparent); }
+button.agent-run-activity__header:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.agent-run-activity__chevron { flex-shrink: 0; color: color-mix(in srgb, var(--app-text) 45%, var(--app-surface)); transition: transform .15s; }
 .agent-run-activity__chevron.is-expanded { transform: rotate(90deg); }
-.agent-run-activity__elapsed { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-left: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
-.agent-run-activity__steps { list-style: none; padding: 0; margin: 0 0 0 6px; }
+.agent-run-activity__elapsed { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; margin-left: 2px; opacity: 0.78; font-size: 11px; font-variant-numeric: tabular-nums; }
+.agent-run-activity__steps { list-style: none; padding: 0; margin: 4px 0 4px 8px; }
 .agent-run-activity__step { position: relative; display: flex; gap: 10px; padding: 4px 0 8px 13px; border-left: 1px solid var(--app-border); }
 .agent-run-activity__step:last-child { padding-bottom: 2px; border-left-color: transparent; }
 .agent-run-activity__icon { position: absolute; left: -7px; top: 6px; flex-shrink: 0; background: var(--app-surface); }

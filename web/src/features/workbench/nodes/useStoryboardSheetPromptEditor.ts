@@ -42,6 +42,7 @@ export function useStoryboardSheetPromptEditor(
   const submitting = ref(false)
   const busy = ref(false)
   const failed = ref(false)
+  const sheetError = ref('')
   const failedEditTaskId = ref('')
   const historyOpen = ref(false)
   let loadedSceneId = 0
@@ -267,6 +268,7 @@ export function useStoryboardSheetPromptEditor(
     controller = current
     busy.value = true
     failed.value = false
+    sheetError.value = ''
     failedEditTaskId.value = ''
     try {
       for (;;) {
@@ -280,8 +282,10 @@ export function useStoryboardSheetPromptEditor(
             failed.value = true
             if (task.request_params?.operation === 'storyboard_sheet_edit')
               failedEditTaskId.value = task.id
-            const detail = task.error_message || ''
-            throw new Error(detail && !/核对|(?:manual|pending|needs) review/i.test(detail) ? detail : tr('故事版未完成，可重新生成。'))
+            const detail = (task.error_message || '').trim()
+            const msg = detail || tr('故事版未完成，可重新生成。')
+            sheetError.value = msg
+            throw new Error(msg)
           }
           const updated = (await api.scene(sceneId)).data
           if (!task.response_data?.saved) {
@@ -289,6 +293,7 @@ export function useStoryboardSheetPromptEditor(
             break
           }
           failed.value = false
+          sheetError.value = ''
           applyUpdatedScene(updated)
           break
         }
@@ -325,6 +330,7 @@ export function useStoryboardSheetPromptEditor(
     const retryEdit = failedEditTaskId.value
     submitting.value = true
     failed.value = false
+    sheetError.value = ''
     try {
       let taskId: string
       if (restart && retryEdit) {
@@ -351,7 +357,11 @@ export function useStoryboardSheetPromptEditor(
       await follow(scene.id, taskId)
     } catch (error) {
       failed.value = true
-      if (!isAbortError(error)) notice.error((error as Error).message)
+      if (!isAbortError(error)) {
+        const msg = (error as Error).message || tr('故事版未完成，可重新生成。')
+        sheetError.value = msg
+        notice.error(msg)
+      }
       // Refresh revision silently so immediate retries after a 409 conflict use the latest revision.
       void refreshHistory(false)
     } finally {
@@ -398,6 +408,7 @@ export function useStoryboardSheetPromptEditor(
       controller?.abort()
       busy.value = false
       failed.value = false
+      sheetError.value = ''
       failedEditTaskId.value = ''
       return
     }
@@ -410,6 +421,7 @@ export function useStoryboardSheetPromptEditor(
 
   return {
     prompt,
+    sheetError,
     historyOpen,
     sheetScene,
     promptEditorConfig,

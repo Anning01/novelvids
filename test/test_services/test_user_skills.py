@@ -61,7 +61,7 @@ async def test_skill_api_never_accepts_output_schemas_or_another_owner(monkeypat
     app.dependency_overrides[get_auth_context] = lambda: ctx
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         body = method().model_dump()
-        for injected in ({'schema': {}}, {'owner_id': 12}, {'task': 'video'}):
+        for injected in ({'schema': {}}, {'owner_id': 12}, {'task': 'unsupported_task'}):
             assert (await client.post('/skills', json={**body, **injected})).status_code == 422
         saved = (await client.post('/skills', json=body)).json()['data']
         assert (await client.put('/skills/default/story', json={'skill_id': saved['id']})).status_code == 200

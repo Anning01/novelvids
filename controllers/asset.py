@@ -975,9 +975,29 @@ class AssetController(CRUDBase[Asset, AssetCreate, AssetUpdate]):
         except ValidationError as error:
             raise HTTPException(422, localized_message('参考图片不存在或已失效')) from error
         normalized_reference_images = list(dict.fromkeys(_normalize_image_list([*saved_references, *(reference_images or [])])))
-        if len(normalized_reference_images) > 10:
-            raise HTTPException(status_code=400, detail=localized_message('资产设定图最多支持 10 张参考图片'))
+        from services.image_generation.capabilities import capabilities_for_config as image_capabilities_for_config
+        img_caps = image_capabilities_for_config(config)
         if normalized_reference_images:
+            if img_caps.max_reference_images == 0:
+                raise HTTPException(status_code=400, detail=localized_message('当前生图模型不支持参考图片'))
+            if img_caps.max_reference_images is not None and len(normalized_reference_images) > img_caps.max_reference_images:
+                raise HTTPException(
+                    status_code=400,
+                    detail=localized_message('资产设定图最多支持 {p0} 张参考图片', p0=f'{img_caps.max_reference_images}'),
+                )
+            if img_caps.reference_image_max_size_mb is not None:
+                from pathlib import Path
+                from config import settings
+                media_root = Path(settings.MEDIA_PATH).resolve()
+                max_img_bytes = img_caps.reference_image_max_size_mb * 1024 * 1024
+                for ref_url in normalized_reference_images:
+                    if isinstance(ref_url, str) and ref_url.startswith("/media/"):
+                        candidate = (media_root / Path(ref_url.removeprefix("/media/")).as_posix()).resolve()
+                        if media_root in candidate.parents and candidate.is_file() and candidate.stat().st_size > max_img_bytes:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=localized_message('单张参考图片不能超过 {p1}MB', p1=f'{img_caps.reference_image_max_size_mb}'),
+                            )
             request_params["reference_images"] = normalized_reference_images
         if team_id is not None:
             request_params["team_id"] = team_id

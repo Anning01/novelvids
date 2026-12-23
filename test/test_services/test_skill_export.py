@@ -9,12 +9,12 @@ from prompts.skill_pack import FILES, ROOT, SkillSnapshot, instructions, snapsho
 from scripts.export_skill import LINK, entrypoints, export_skill
 
 
-STAGES = ("story", "screenplay", "assets", "storyboard")
+STAGES = ("story", "screenplay", "assets", "storyboard", "image", "video")
 
 
 def test_only_professional_stages_are_publishable(tmp_path):
     assert set(entrypoints()) == {f"novelvids-{stage}" for stage in STAGES}
-    for retired in ("novelvids-image", "novelvids-video", "novelvids-remake", "novelvids-planning", "novelvids-editing"):
+    for retired in ("novelvids-remake", "novelvids-planning", "novelvids-editing"):
         with pytest.raises(ValueError, match="Unknown skill"):
             export_skill(retired, tmp_path)
     assert not list(tmp_path.iterdir())
@@ -54,7 +54,13 @@ def test_stage_exports_without_application_files(tmp_path, name):
                             (exported.parent / exported_url.path).resolve()))
     assert visited | {metadata, package / 'LICENSE'} == {p for p in package.rglob('*') if p.is_file()}
     scripts = {p.name for p in package.rglob("*.py")}
-    expected_scripts = {"draw_blocking.py", "blocking_geometry.py", "storyboard_sheets.py", "select_video_optimizer.py", "attach_shot_draft.py"} if name == "storyboard" else set()
+    expected_scripts = (
+        {"draw_blocking.py", "blocking_geometry.py", "storyboard_sheets.py", "select_video_optimizer.py", "attach_shot_draft.py"}
+        if name == "storyboard"
+        else {"select_video_optimizer.py", "attach_shot_draft.py"}
+        if name == "video"
+        else set()
+    )
     assert scripts == expected_scripts
     assert list(tmp_path.iterdir()) == [package]
 

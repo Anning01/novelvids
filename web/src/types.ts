@@ -85,8 +85,50 @@ export interface ProjectOverviewItem extends Novel {
     source_resolution?: string | null
     source_filename?: string | null
   } | null
+  portfolio_status?: 'private' | 'pending' | 'public' | 'withdrawn' | null
+  portfolio_featured?: boolean
   production: ProjectProduction
   clip?: { kind?: 'image' | 'gif' | 'video' | null; resolution?: string | null; preview?: string | null; thumbnail?: string | null } | null
+}
+export type EpisodeSegmentState = 'ready' | 'active' | 'failed' | 'pending'
+export type EpisodeProgressState = 'finished' | 'ready_to_compose' | 'generating' | 'failed' | 'in_progress' | 'not_started'
+export interface EpisodeExportSummary {
+  id: number
+  revision: number | null
+  completed_at: string
+  duration: number | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  published: boolean
+}
+export interface ProjectEpisodeSummary {
+  chapter_id: number
+  number: number
+  title: string
+  has_content: boolean
+  has_script: boolean
+  shot_count: number
+  ready_shot_count: number
+  active_shot_count: number
+  failed_shot_count: number
+  duration_seconds: number
+  segments: EpisodeSegmentState[]
+  state: EpisodeProgressState
+  latest_export: EpisodeExportSummary | null
+}
+export interface ProjectEpisodesOverview {
+  novel_id: number
+  asset_count: number
+  completed_episode_count: number
+  total_chapter_count: number
+  failed_shot_total: number
+  active_shot_total: number
+  portfolio_status?: 'private' | 'pending' | 'public' | 'withdrawn' | null
+  portfolio_featured?: boolean
+  portfolio_featured_order?: number
+  portfolio_revision?: number
+  episodes: ProjectEpisodeSummary[]
 }
 export interface ProjectOverviewSummary {
   finished_seconds?: number
@@ -171,9 +213,9 @@ export interface AiTask {
 }
 export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure' | 'volcengine_seed_audio'
 export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare' | 'nano_banana_pro' | 'grok_imagine_image' | (string & {})
-export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]> }
+export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]>; max_reference_images?: number | null; reference_image_max_size_mb?: number | null }
 export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; capabilities: ImageGenerationCapabilities }
-export type VideoGenerationModelType = 'seedance_2' | 'seedance_2_fast' | 'seedance_2_mini' | 'seedance_2_5' | 'seedance_2_5_flash' | 'minimax_h3' | 'minimax_h3_autodl' | 'guangying_100' | 'wan_3'
+export type VideoGenerationModelType = 'seedance_2' | 'seedance_2_fast' | 'seedance_2_mini' | 'seedance_2_5' | 'seedance_2_5_flash' | 'minimax_h3' | 'minimax_h3_autodl' | 'guangying_100' | 'wan_3' | 'happywan'
 export interface VideoGenerationOptions {
   auto_enhancement?: AutoEnhancement | null
   auto_audio_enhancement?: AutoAudioEnhancement | null
@@ -211,9 +253,10 @@ export interface VideoGenerationCapabilities {
   supports_auto_duration: boolean
   supports_audio: boolean
   supports_return_last_frame: boolean
-  max_reference_images: number
-  max_reference_videos: number
-  max_reference_audios: number
+  max_reference_images: number | null
+  max_reference_videos: number | null
+  max_reference_audios: number | null
+  max_total_references?: number | null
   reference_audio_without_output_toggle?: boolean
   reference_video_duration_max: number
   reference_video_total_duration_max: number
@@ -231,8 +274,9 @@ export interface VideoGenerationCapabilities {
   reference_video_codecs: string[]
   reference_video_audio_codecs: string[]
   reference_video_resolutions: string[]
-  reference_image_max_size_mb: number
-  reference_video_max_size_mb: number
+  reference_image_max_size_mb: number | null
+  reference_video_max_size_mb: number | null
+  reference_audio_max_size_mb?: number | null
   reference_media_duration_min: number
   reference_media_ratio_min: number
   reference_media_ratio_max: number
@@ -332,7 +376,7 @@ export interface RemakeCapabilities {
 }
 export interface RemakeUpload {
   upload_token: string
-  storage_provider: 'local' | 'aliyun'
+  storage_provider: 'local' | 'aliyun' | 's3' | 'hybrid' | 'oss'
   object_key: string
   original_filename: string
   mime_type?: string | null

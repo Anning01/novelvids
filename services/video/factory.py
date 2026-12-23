@@ -109,6 +109,9 @@ video_generator_factory = VideoGeneratorFactory({
     VideoGenerationModelTypeEnum.wan_3: VideoGeneratorAdapterSpec(
         Wan3Generator, VideoModelTypeEnum.wan
     ),
+    VideoGenerationModelTypeEnum.happywan: VideoGeneratorAdapterSpec(
+        UnifiedVideoGenerator, VideoModelTypeEnum.wan
+    ),
 }, protocol_registry={
     ImageApiProtocol.video_tasks: VideoTasksGenerator,
     ImageApiProtocol.guangying: GuangyingGenerator,

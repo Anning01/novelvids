@@ -68,7 +68,7 @@ async def test_optimizer_requires_named_asset_bindings_with_or_without_images(im
     from prompts.video_optimizer import validate_asset_markers
     generic = '@{苏玄#十六岁}看着@{墓牌}，@{镜头时长:24s}'
     async def generate(skill, facts, output_type, **kwargs):
-        assert 'without an actual submitted image' in kwargs['additional_instructions']
+        assert '尚未生成实图的资产保留其 @{...} 标记' in kwargs['additional_instructions']
         with pytest.raises(ValueError, match='资产引用'):
             await kwargs['output_validator'](CompletePrompt(prompt='苏玄看着墓牌。'))
         result = CompletePrompt(prompt='[核心任务] @{苏玄#十六岁}看着@{墓牌}。')

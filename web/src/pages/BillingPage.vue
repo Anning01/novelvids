@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   Activity,
+  AlertCircle,
   BarChart3,
   Check,
   ChevronRight,
@@ -1319,6 +1320,16 @@ onUnmounted(() => {
                           :style="{ width: `${itemProgress(item)}%` }"
                         />
                       </div>
+                      <button
+                        v-if="item.error_message"
+                        type="button"
+                        class="row-error-reason"
+                        data-test="row-error-reason"
+                        :title="item.error_message"
+                        @click="openRecordModal(item)"
+                      >
+                        {{ item.error_message }}
+                      </button>
                     </td>
 
                     <!-- 6. Usage -->
@@ -1390,6 +1401,16 @@ onUnmounted(() => {
                       >
                         <Sparkles :size="12" />
                         {{ expandedRecordId === item.id ? tr('收起会话') : tr('会话明细') }}
+                      </button>
+
+                      <button
+                        v-else-if="[4, 5].includes(item.status)"
+                        type="button"
+                        class="preview-action-btn is-error"
+                        data-test="preview-error-btn"
+                        @click="openRecordModal(item)"
+                      >
+                        <AlertCircle :size="12" />{{ tr('失败原因') }}
                       </button>
 
                       <button
@@ -2563,6 +2584,42 @@ onUnmounted(() => {
 .row-progress-fill[data-tone='ok'] { background: #10b981; }
 .row-progress-fill[data-tone='warn'] { background: #f59e0b; }
 .row-progress-fill[data-tone='err'] { background: #ef4444; }
+.row-error-reason {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 240px;
+  margin-top: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--app-danger, #dc2626);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.row-error-reason:hover {
+  text-decoration: underline;
+}
+.row-error-reason:focus-visible {
+  outline: 2px solid var(--app-accent, #5b5cf6);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.preview-action-btn.is-error {
+  color: var(--app-danger, #dc2626);
+  border-color: color-mix(in srgb, var(--app-danger, #ef4444) 28%, var(--app-border, #e5e7ef));
+  background: color-mix(in srgb, var(--app-danger, #ef4444) 9%, var(--app-surface, #fff));
+}
+.preview-action-btn.is-error:hover {
+  border-color: color-mix(in srgb, var(--app-danger, #ef4444) 48%, var(--app-border, #e5e7ef));
+  background: color-mix(in srgb, var(--app-danger, #ef4444) 15%, var(--app-surface, #fff));
+}
 
 /* Col 7: Source Badge */
 .source-badge {
@@ -2731,6 +2788,9 @@ onUnmounted(() => {
 :root[data-app-theme='dark'] .status-dot-badge[data-tone='run'] { color: #a5b4fc; }
 :root[data-app-theme='dark'] .status-dot-badge[data-tone='warn'] { color: #fcd34d; }
 :root[data-app-theme='dark'] .status-dot-badge[data-tone='err'] { color: #fca5a5; }
+:root[data-app-theme='dark'] .row-error-reason { color: #fca5a5; }
+:root[data-app-theme='dark'] .preview-action-btn.is-error { color: #fca5a5; background: rgb(239 68 68 / 16%); border-color: rgb(248 113 113 / 30%); }
+:root[data-app-theme='dark'] .preview-action-btn.is-error:hover { color: #fff; background: #dc2626; border-color: #ef4444; }
 :root[data-app-theme='dark'] .source-badge.is-key { color: #6ee7b7; background: rgb(16 185 129 / 18%); }
 :root[data-app-theme='dark'] .preview-action-btn.is-video { color: #c4b5fd; background: rgb(139 92 246 / 18%); border-color: rgb(167 139 250 / 30%); }
 :root[data-app-theme='dark'] .preview-action-btn.is-video:hover { color: #fff; background: #7c3aed; }

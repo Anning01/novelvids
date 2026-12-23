@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
 
-import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, BookOpenText, Clapperboard, Film, Settings2, Video, Bot } from 'lucide-vue-next'
+import { ArrowLeft, BookOpenText, Clapperboard, Film, Settings2, Video } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import AppThemeToggle from '@/components/AppThemeToggle.vue'
+import FloatingCreationOrb from '@/features/creation-agent/FloatingCreationOrb.vue'
+import { isAgentRunning, useCreationAgentStore } from '@/features/creation-agent/store'
 import { useCreationAgentWorkspace, type AgentTargetOption } from '@/features/creation-agent/workspace'
 import ShortDramaEpisodeRail from '@/components/ShortDramaEpisodeRail.vue'
 import { api } from '@/api'
@@ -14,8 +16,9 @@ import type { AgentChange, AgentTarget } from '@/features/creation-agent/types'
 
 const CreationAgentPanel = defineAsyncComponent(() => import('@/features/creation-agent/CreationAgentPanel.vue'))
 const assistant = useCreationAgentWorkspace()
+const agentStore = useCreationAgentStore()
 const assistantOpen = computed({ get: () => assistant.isOpen, set: value => { assistant.isOpen = value } })
-const assistantButton = ref<InstanceType<typeof AppButton> | null>(null)
+const assistantOrb = ref<InstanceType<typeof FloatingCreationOrb> | null>(null)
 const reviewTarget = ref<HTMLElement | null>(null)
 
 export type ShortDramaPhase = 'script' | 'settings' | 'storyboard' | 'video'
@@ -35,6 +38,8 @@ const props = withDefaults(defineProps<{
   videoEnabled?: boolean
   immersive?: boolean
   agentTargets?: AgentTarget[]
+  assistantBusy?: boolean
+  assistantStatus?: string
 }>(), {
   showScriptPhase: true,
   chapters: () => [],
@@ -43,6 +48,8 @@ const props = withDefaults(defineProps<{
   showProjectMeta: true,
   videoEnabled: false,
   immersive: false,
+  assistantBusy: false,
+  assistantStatus: '',
 })
 
 const emit = defineEmits<{
@@ -84,10 +91,63 @@ function selectPhase(phase: ShortDramaPhase, disabled = false) {
   })
 }
 
+const agentRunWorking = computed(() => {
+  if (agentStore.projectId !== props.projectId) return false
+  if (agentStore.busy || agentStore.submitting) return true
+  const run = agentStore.currentRun
+  return Boolean(run && (isAgentRunning(run.status) || run.production?.some(receipt => isAgentRunning(receipt.status))))
+})
+
+const hasPendingConfirmation = computed(() => Boolean(
+  !props.assistantBusy
+  && !agentRunWorking.value
+  && agentStore.projectId === props.projectId
+  && agentStore.currentRun?.status === 3
+  && agentStore.currentRun.pending_production,
+))
+
+function activeOperationStatus(): string {
+  const activeReceipt = agentStore.currentRun?.production?.find(receipt => isAgentRunning(receipt.status))
+  const op = activeReceipt?.operation
+  if (op === 'screenplay') return tr('正在生成剧本…')
+  if (op === 'assets') return tr('正在提取资产…')
+  if (op === 'storyboard') return tr('正在生成分镜…')
+  if (op === 'story') return tr('正在理解故事')
+  if (op === 'image') return tr('正在生成设定图…')
+  if (op === 'storyboard_sheet' || op === 'storyboard_sheet_edit') return tr('正在生成故事版…')
+  if (op === 'video') return tr('正在生成视频…')
+  return agentStore.statusText || tr('创作助手正在工作…')
+}
+
+const isAssistantWorking = computed(() => Boolean(props.assistantBusy || agentRunWorking.value))
+const liveAssistantStatus = computed(() => {
+  if (props.assistantBusy) return props.assistantStatus || tr('创作助手正在工作…')
+  if (agentRunWorking.value) return activeOperationStatus()
+  if (hasPendingConfirmation.value) return tr('有待确认的生成方案')
+  return ''
+})
+
+let backgroundPollTimer: ReturnType<typeof setInterval> | null = null
+function syncBackgroundPoll() {
+  const shouldPoll = !assistantOpen.value && agentRunWorking.value && props.projectId > 0
+  if (shouldPoll && !backgroundPollTimer) {
+    backgroundPollTimer = setInterval(() => {
+      if (!document.hidden) void agentStore.refreshProduction()
+    }, 3000)
+  } else if (!shouldPoll && backgroundPollTimer) {
+    clearInterval(backgroundPollTimer)
+    backgroundPollTimer = null
+  }
+}
+watch([assistantOpen, agentRunWorking, () => props.projectId], syncBackgroundPoll, { immediate: true })
+onBeforeUnmount(() => {
+  if (backgroundPollTimer) clearInterval(backgroundPollTimer)
+})
+
 async function closeAssistant() {
   assistantOpen.value = false
   await nextTick()
-  assistantButton.value?.$el?.focus()
+  assistantOrb.value?.focusTrigger()
 }
 
 function editWithAssistant(targets: AgentTargetOption[]) {
@@ -139,7 +199,6 @@ defineExpose({ editWithAssistant })
       </nav>
 
       <div class="short-drama-header-end"><slot name="header-end" />
-        <AppButton v-if="projectId > 0" ref="assistantButton" size="sm" :active="assistantOpen" :aria-expanded="assistantOpen" @click="assistantOpen = !assistantOpen"><Bot :size="16" />{{ tr('创作助手') }}</AppButton>
         <AppThemeToggle placement="inline" />
       </div>
     </header>
@@ -153,8 +212,30 @@ defineExpose({ editWithAssistant })
 
     <div class="short-drama-workspace-content">
       <div class="short-drama-workspace-body"><slot :review-target="assistantOpen ? reviewTarget : null" /></div>
-      <CreationAgentPanel v-if="assistantOpen" :project-id="projectId" :chapter-id="activeChapterId || Number(route.query.chapter) || 0" :chapter-label="activeChapter ? tr('第 {p0} 章 · {p1}', { p0: activeChapter.number, p1: activeChapter.name }) : tr('当前项目')" :phase="activePhase" :selected-targets="agentTargets" :workflow="immersive" @close="closeAssistant" @changed="emit('promptsChanged', $event)" @review-target="reviewTarget = $event" />
     </div>
+
+    <FloatingCreationOrb
+      v-if="projectId > 0"
+      ref="assistantOrb"
+      v-model:open="assistantOpen"
+      :working="isAssistantWorking"
+      :status-text="liveAssistantStatus"
+      :badge-count="hasPendingConfirmation ? 1 : 0"
+    >
+      <CreationAgentPanel
+        v-if="assistantOpen"
+        floating
+        :project-id="projectId"
+        :chapter-id="activeChapterId || Number(route.query.chapter) || 0"
+        :chapter-label="activeChapter ? tr('第 {p0} 章 · {p1}', { p0: activeChapter.number, p1: activeChapter.name }) : tr('当前项目')"
+        :phase="activePhase"
+        :selected-targets="agentTargets"
+        :workflow="immersive"
+        @close="closeAssistant"
+        @changed="emit('promptsChanged', $event)"
+        @review-target="reviewTarget = $event"
+      />
+    </FloatingCreationOrb>
   </div>
 </template>
 
@@ -232,8 +313,6 @@ defineExpose({ editWithAssistant })
 
 .is-immersive .short-drama-workspace-content { height: 100vh; padding-top: 0; }
 .is-immersive .short-drama-workspace-body { height: 100vh; min-height: 0; }
-.is-immersive.has-assistant .short-drama-workspace-header { right: var(--short-drama-assistant-width); }
-.is-immersive :deep(.creation-agent-panel) { top: 0; height: 100dvh; }
 
 
 @media (max-width: 900px) {
@@ -255,14 +334,5 @@ defineExpose({ editWithAssistant })
   .short-drama-workspace-shell:not(.is-immersive) .short-drama-phase-nav { grid-row: 3; }
   .short-drama-phase-nav :deep(.app-button) { width: 52px; }
   .short-drama-phase-line { width: 7px; }
-}
-
-@media (max-width: 760px) {
-  .has-assistant .short-drama-workspace-body { display: none; }
-  .has-assistant .short-drama-workspace-content { margin-left: 0; }
-  .has-assistant :deep(.episode-rail) { display: none; }
-  .is-immersive.has-assistant .short-drama-workspace-header { right: 0; }
-  .is-immersive.has-assistant .short-drama-workspace-content { padding-top: 72px; }
-  .is-immersive :deep(.creation-agent-panel) { height: calc(100dvh - 72px); }
 }
 </style>

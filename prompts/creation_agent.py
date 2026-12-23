@@ -70,9 +70,13 @@ def render_preserved_tracks(prompt: str, parameters: dict) -> str:
     section_patterns = {
         "narration": re.compile(
             r"(?m)^\s*(?:【旁白(?:\s*/\s*内心\s*OS)?】|\[Narration / Inner monologue\]|(?:旁白|Narrator)\s*[：:])"
+            r"|(?:无旁白|没有旁白|不含旁白|\bno\s+narration\b)",
+            re.IGNORECASE,
         ),
         "dialogue": re.compile(
             r"(?m)^\s*(?:【人物台词】|\[Character dialogue\]|(?:人物)?(?:台词|对白)\s*[：:])"
+            r"|(?:无对白|无台词|没有对白|没有台词|不含对白|不含台词|\bno\s+dialogue\b)",
+            re.IGNORECASE,
         ),
     }
     for key, label in (("narration", "旁白 / 内心 OS"), ("dialogue", "人物台词")):
@@ -90,8 +94,12 @@ def render_preserved_tracks(prompt: str, parameters: dict) -> str:
             parts.extend((prompt_label(f"【{label}】", language), *missing))
     sound = parameters.get("sound_design")
     has_sound_section = re.search(
-        r"(?m)^\s*(?:【声音设计】|(?:环境音|同步声音|声音设计)\s*[：:])",
+        r"(?m)^\s*(?:【(?:声音设计|声音与衔接|音效(?:设计)?|声音|音频(?:与音效)?)】"
+        r"|\[(?:Sound design|Audio(?:\s*&\s*SFX)?)\]"
+        r"|(?:环境音|同步声音|声音设计|声音与衔接|音效)\s*[：:])"
+        r"|(?:无音效|无环境音|\bno\s+sound\b)",
         prompt,
+        re.IGNORECASE,
     )
     if (
         isinstance(sound, str)

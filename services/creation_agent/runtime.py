@@ -153,7 +153,7 @@ async def prepare_creation_tools(ctx: RunContext[CreationAgentDeps], definitions
     current = {'query_creation_objects', 'read_creation_objects', 'apply_creation_changes', 'undo_creation_change'}
     # Historical selected-prompt runners remain replayable. Each live run sees
     # exactly one set of writers, never two competing business contracts.
-    omitted = legacy if ctx.deps.changes else current | {'read_creation_history', 'patch_creation_prompts', 'create_creation_setting', 'get_creation_prompt_rules', 'revise_creation_object', 'read_storyboard_sheet', 'edit_storyboard_sheet'}
+    omitted = legacy if ctx.deps.changes else current | {'read_creation_history', 'patch_creation_prompts', 'create_creation_setting', 'get_creation_prompt_rules', 'revise_creation_object', 'read_storyboard_sheet', 'edit_storyboard_sheet', 'modify_creation_image'}
     capabilities = (
         {'query', 'read', 'create', 'update', 'delete', 'undo'}
         if ctx.deps.tools_enabled
@@ -172,9 +172,9 @@ async def prepare_creation_tools(ctx: RunContext[CreationAgentDeps], definitions
                 omitted.add('undo_creation_change')
     from services.creation_agent.skill_execution import current_execution
     if current_execution.get() is None:
-        omitted.update({'read_skill', 'submit_production', 'get_production_context', 'revise_creation_object', 'read_storyboard_sheet', 'edit_storyboard_sheet'})
+        omitted.update({'read_skill', 'submit_production', 'get_production_context', 'revise_creation_object', 'read_storyboard_sheet', 'edit_storyboard_sheet', 'modify_creation_image'})
     if not ctx.deps.changes or getattr(getattr(ctx.deps.changes, 'request', None), 'write_scope', 'read_only') == 'read_only':
-        omitted.update({'submit_production', 'revise_creation_object', 'edit_storyboard_sheet'})
+        omitted.update({'submit_production', 'revise_creation_object', 'edit_storyboard_sheet', 'modify_creation_image'})
     prepared = [definition for definition in definitions if definition.name not in omitted]
     if ctx.deps.changes:
         for index, definition in enumerate(prepared):
@@ -751,5 +751,31 @@ async def edit_storyboard_sheet(ctx: RunContext[CreationAgentDeps], scene_id: An
     from services.creation_agent.sheet_tools import edit_sheet
     try:
         return await edit_sheet(crud_service(ctx), scene_id, expected_revision, model_config_id)
+    except ValueError as error:
+        raise ModelRetry(str(error)) from None
+
+
+@creation_agent.tool(sequential=True)
+async def modify_creation_image(
+    ctx: RunContext[CreationAgentDeps],
+    target: AgentTarget,
+    updated_prompt: Annotated[str | None, Field(min_length=1, max_length=32000)] = None,
+    use_current_image_as_reference: bool = True,
+    model_config_id: Annotated[int | None, Field(gt=0)] = None,
+) -> dict:
+    """用户明确要求修改、重绘或生成角色/场景/道具/形态图片或分镜图片时调用。对设定(asset/variant)如需同步改画面描述，请先遵循资产协议传入完整 updated_prompt；工具会自动把当前已有原图作为输入参考图并提交异步生图，对话框将同步展示输入图与输出图对比。返回 submitted 代表已提交后台生成，不声称已生成完毕。"""
+    from fastapi import HTTPException
+    from services.creation_agent.image_edit_tools import modify_image
+    try:
+        return await modify_image(
+            crud_service(ctx),
+            target,
+            updated_prompt=updated_prompt,
+            use_current_image_as_reference=use_current_image_as_reference,
+            model_config_id=model_config_id,
+            tool_call_id=ctx.tool_call_id or '',
+        )
+    except HTTPException as error:
+        raise ModelRetry(str(error.detail)) from None
     except ValueError as error:
         raise ModelRetry(str(error)) from None

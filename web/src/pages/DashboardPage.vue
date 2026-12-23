@@ -33,6 +33,7 @@ import AppSelect from '@/components/AppSelect.vue'
 import AppStatRibbon, { type AppStatRibbonItem } from '@/components/AppStatRibbon.vue'
 import AppViewToggle from '@/components/AppViewToggle.vue'
 import ProjectOverviewCard from '@/components/ProjectOverviewCard.vue'
+import ProjectEpisodesDrawer, { type DrawerPaneTab } from '@/features/projects/ProjectEpisodesDrawer.vue'
 import ProjectsTableView from '@/features/projects/ProjectsTableView.vue'
 import {
   isDubbingTaskActive,
@@ -71,9 +72,14 @@ type SourceFilter = 'all' | ReturnType<typeof projectSource> | 'erasure' | 'dubb
 const sourceStorageKey = 'projects-source-filter'
 const viewModeStorageKey = 'projects-view-mode'
 
+function parseRouteQueryParams(): URLSearchParams {
+  if (typeof window === 'undefined') return new URLSearchParams()
+  const hashQuery = window.location.hash.split('?')[1]
+  return new URLSearchParams(hashQuery || window.location.search)
+}
+
 function initialSource(): SourceFilter {
-  const hashQuery = typeof window !== 'undefined' ? window.location.hash.split('?')[1] : ''
-  const querySource = typeof window !== 'undefined' ? new URLSearchParams(hashQuery || window.location.search).get('source') : null
+  const querySource = parseRouteQueryParams().get('source')
   if (querySource === 'erasure' || querySource === 'dubbing') return querySource
   const savedSource = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(sourceStorageKey) : null
   return savedSource === 'series' || savedSource === 'clip' || savedSource === 'remake' || savedSource === 'erasure' || savedSource === 'dubbing' ? savedSource : 'all'
@@ -96,10 +102,20 @@ const dubbingLoading = ref(false)
 const dubbingError = ref('')
 const dubbingLangFilter = ref('all')
 const dubbingStateFilter = ref<'all' | 'active' | 'completed' | 'failed'>('all')
+const initialParams = parseRouteQueryParams()
+const pageRoot = ref<HTMLElement | null>(null)
 const typeFilter = ref('all')
 const mediaFilter = ref('all')
 const aspectFilter = ref('all')
-const stateFilter = ref('all')
+const stateFilter = ref(
+  ['not_started', 'in_progress', 'ready', 'public', 'pending_review', 'featured'].includes(initialParams.get('state') || '')
+    ? initialParams.get('state')!
+    : 'all',
+)
+const drawerProjectId = ref<number | null>(Number(initialParams.get('project')) > 0 ? Number(initialParams.get('project')) : null)
+const drawerTab = ref<DrawerPaneTab>(initialParams.get('tab') === 'finished' ? 'finished' : 'shots')
+const drawerInitialChapterId = ref<number | null>(Number(initialParams.get('chapter')) > 0 ? Number(initialParams.get('chapter')) : null)
+const drawerInitialVersionId = ref<number | null>(Number(initialParams.get('version')) > 0 ? Number(initialParams.get('version')) : null)
 const sort = ref('updated')
 const sortingByCost = computed(() => sort.value === 'cost_desc' || sort.value === 'cost_asc')
 const page = ref(1)
@@ -108,6 +124,31 @@ const deletingIds = ref<Set<number>>(new Set())
 let requestRevision = 0
 
 const editable = computed(() => auth.enabled === false || ['admin', 'creator', 'super'].includes(auth.role ?? ''))
+const canManagePortfolio = computed(() => auth.enabled !== true || ['admin', 'super'].includes(auth.role ?? ''))
+const activeDrawerProject = computed<ProjectOverviewItem | null>(() =>
+  drawerProjectId.value !== null
+    ? (overview.value?.items.find(item => item.id === drawerProjectId.value) ?? null)
+    : null,
+)
+
+function toggleProjectDrawer(project: ProjectOverviewItem, tab: DrawerPaneTab = 'shots') {
+  if (drawerProjectId.value === project.id && drawerTab.value === tab) {
+    drawerProjectId.value = null
+    return
+  }
+  drawerTab.value = tab
+  drawerInitialChapterId.value = null
+  drawerInitialVersionId.value = null
+  drawerProjectId.value = project.id
+}
+
+function projectMatchesState(project: ProjectOverviewItem): boolean {
+  if (stateFilter.value === 'all') return true
+  if (stateFilter.value === 'public') return project.portfolio_status === 'public'
+  if (stateFilter.value === 'pending_review') return project.portfolio_status === 'pending'
+  if (stateFilter.value === 'featured') return Boolean(project.portfolio_featured)
+  return project.production.state === stateFilter.value
+}
 const sourceItems = computed(() => (overview.value?.items ?? []).filter(project =>
   sourceFilter.value === 'all' || projectSource(project) === sourceFilter.value))
 
@@ -126,7 +167,7 @@ const filtered = computed(() => {
     && projectMatchesAspect(project)
     && (sourceFilter.value !== 'clip' || mediaFilter.value === 'all' || project.clip?.kind === mediaFilter.value)
     && (sourceFilter.value === 'clip' || sourceFilter.value === 'remake' || typeFilter.value === 'all' || projectKind(project) === typeFilter.value)
-    && (stateFilter.value === 'all' || project.production.state === stateFilter.value)
+    && projectMatchesState(project)
   )).sort((left, right) => {
     if (sortingByCost.value && auth.canAccessBilling && costState.value === 'ready') {
       const pendingOrder = Number(pendingCosts.value.has(left.id)) - Number(pendingCosts.value.has(right.id))
@@ -148,6 +189,7 @@ function erasureMatchesState(task: Pick<ErasureTaskItem | DubbingTaskItem, 'stat
   if (targetState === 'not_started') return task.status === TaskStatusEnum.PENDING || task.status === TaskStatusEnum.QUEUED
   if (targetState === 'in_progress') return task.status === TaskStatusEnum.PROCESSING
   if (targetState === 'ready') return task.status === TaskStatusEnum.COMPLETED
+  if (targetState === 'public' || targetState === 'pending_review' || targetState === 'featured') return false
   return true
 }
 
@@ -478,7 +520,14 @@ const stateOptions = computed(() => [
   { value: 'all', label: tr('全部状态') },
   { value: 'not_started', label: tr('未开始') },
   { value: 'in_progress', label: tr('制作中') },
-  { value: 'ready', label: sourceFilter.value === 'clip' ? tr('已有结果') : tr('已有作品') },
+  { value: 'ready', label: sourceFilter.value === 'clip' ? tr('已有结果') : tr('已有成片') },
+  ...(sourceFilter.value !== 'clip' ? [
+    { value: 'public', label: tr('已公开') },
+    ...(canManagePortfolio.value ? [
+      { value: 'pending_review', label: tr('待审核') },
+      { value: 'featured', label: tr('首页推荐') },
+    ] : []),
+  ] : []),
 ])
 const sortOptions = computed(() => [
   { value: 'updated', label: tr('最近更新') },
@@ -789,7 +838,8 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPoll
 </script>
 
 <template>
-  <main class="projects-page">
+  <div ref="pageRoot" class="projects-split-shell" :class="{ 'is-drawer-open': Boolean(activeDrawerProject) }">
+    <main class="projects-page">
     <AppPageHeader
       :title="auth.deploymentRole === 'platform' ? tr('作品迁移') : tr('我的项目')"
       :subtitle="editable && auth.deploymentRole === 'platform'
@@ -996,12 +1046,14 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPoll
                   v-if="entry.kind === 'project'"
                   :project="entry.project"
                   :editable="editable"
+                  :active="drawerProjectId === entry.project.id"
                   :export-only="auth.deploymentRole === 'platform'"
                   :deleting="deletingIds.has(entry.project.id)"
                   :exporting="exportsByProject.has(entry.project.id)"
                   :cost="costs.get(entry.project.id) ?? 0"
                   :cost-state="auth.canAccessBilling ? pendingCosts.has(entry.project.id) ? 'pending' : costState : undefined"
                   :cost-hint="costHint"
+                  @select="toggleProjectDrawer"
                   @download="downloadProject"
                   @cancel-download="cancelDownload"
                   @remove="remove"
@@ -1026,6 +1078,7 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPoll
               key="table"
               :entries="visible"
               :editable="editable"
+              :active-project-id="drawerProjectId"
               :export-only="auth.deploymentRole === 'platform'"
               :show-billing="auth.canAccessBilling"
               :costs="costs"
@@ -1034,6 +1087,7 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPoll
               :deleting-ids="deletingIds"
               :exporting-ids="exportsByProject"
               :sort="sort"
+              @select-project="toggleProjectDrawer"
               @download="downloadProject"
               @cancel-download="cancelDownload"
               @remove="remove"
@@ -1074,27 +1128,56 @@ onBeforeUnmount(() => { cancelTransfers(); stopErasurePolling(); stopDubbingPoll
       </section>
     </template>
 
-    <AppEmptyState
-      v-if="errorMessage"
-      class="projects-page__error"
-      role="alert"
-      tone="danger"
-      heading-tag="h2"
-      :icon="AlertCircle"
-      :title="tr('项目加载失败')"
-      :description="errorMessage"
-    >
-      <template #actions>
-        <AppButton variant="secondary" :loading="loading" @click="load()">{{ tr('重新加载') }}</AppButton>
-      </template>
-    </AppEmptyState>
-  </main>
+      <AppEmptyState
+        v-if="errorMessage"
+        class="projects-page__error"
+        role="alert"
+        tone="danger"
+        heading-tag="h2"
+        :icon="AlertCircle"
+        :title="tr('项目加载失败')"
+        :description="errorMessage"
+      >
+        <template #actions>
+          <AppButton variant="secondary" :loading="loading" @click="load()">{{ tr('重新加载') }}</AppButton>
+        </template>
+      </AppEmptyState>
+    </main>
+
+    <ProjectEpisodesDrawer
+      :open="Boolean(activeDrawerProject)"
+      :project="activeDrawerProject"
+      :editable="editable"
+      :show-billing="auth.canAccessBilling"
+      :cost="activeDrawerProject ? (costs.get(activeDrawerProject.id) ?? 0) : 0"
+      :cost-state="activeDrawerProject && auth.canAccessBilling ? (pendingCosts.has(activeDrawerProject.id) ? 'pending' : costState) : undefined"
+      :initial-tab="drawerTab"
+      :initial-chapter-id="drawerInitialChapterId"
+      :initial-version-id="drawerInitialVersionId"
+      :anchor-el="pageRoot"
+      @close="drawerProjectId = null"
+      @portfolio-updated="load({ background: true })"
+    />
+  </div>
 </template>
 
 <style scoped>
-.projects-page {
-  container: projects / inline-size;
+.projects-split-shell {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
   min-height: 100%;
+  overflow: hidden;
+  background: var(--app-canvas);
+}
+
+.projects-page {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  container: projects / inline-size;
   padding: 26px 30px 56px;
   color: var(--app-text);
   background: var(--app-canvas);

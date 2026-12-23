@@ -168,8 +168,10 @@ async def get_upload_policy(
             "provider": upload.storage_provider,
             "upload_token": str(upload.id),
             "object_key": upload.object_key,
+            "method": policy.get("method", "POST"),
             "upload_url": policy["url"],
-            "fields": policy["fields"],
+            "headers": policy.get("headers", {}),
+            "fields": policy.get("fields", {}),
             "expires_at": upload.expires_at,
         }
     )

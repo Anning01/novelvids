@@ -354,7 +354,17 @@ async def settle_platform_call(row_id: int, receipt: PlatformReceiptOut) -> None
         ledger.pricing_snapshot = receipt.pricing if pricing is None else pricing
         ledger.currency = receipt.settlement.currency
         ledger.settlement_status = "settled"
-        ledger.usage = {**ledger.usage, **(receipt.usage or {}), "platform_request_id": str(receipt.id)}
+        merged_usage = {**ledger.usage, **(receipt.usage or {}), "platform_request_id": str(receipt.id)}
+        if getattr(receipt, "error", None) and not merged_usage.get("error_message"):
+            from services.platform.call_errors import platform_error_text
+            err_text = (
+                receipt.error.strip()
+                if isinstance(receipt.error, str)
+                else platform_error_text({"error": receipt.error})
+            )
+            if err_text and err_text != "上游未提供具体错误原因。":
+                merged_usage["error_message"] = err_text[:1000]
+        ledger.usage = merged_usage
         update_fields = [
             "cost", "platform_cost", "local_charge", "pricing_snapshot",
             "currency", "settlement_status", "usage", "updated_at",

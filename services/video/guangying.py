@@ -120,9 +120,11 @@ class ReferenceTaskGenerator(BaseVideoGenerator):
             raise VideoProviderError(f"视频提示词须为 1–{maximum} 个字符")
         if limits and len(prepared.items) - 1 > limits.max_references:
             raise VideoProviderError("参考素材总数超出模型限制")
-        if (prepared.reference_image_count > caps.max_reference_images
-            or prepared.reference_video_count > caps.max_reference_videos
-            or prepared.reference_audio_count > caps.max_reference_audios):
+        if (
+            (caps.max_reference_images is not None and prepared.reference_image_count > caps.max_reference_images)
+            or (caps.max_reference_videos is not None and prepared.reference_video_count > caps.max_reference_videos)
+            or (caps.max_reference_audios is not None and prepared.reference_audio_count > caps.max_reference_audios)
+        ):
             raise VideoProviderError("参考素材数量超出模型限制")
         counts = Counter()
         assets = []
@@ -201,7 +203,7 @@ class VideoTasksGenerator(ReferenceTaskGenerator):
             payload.setdefault(fields[kind], []).append(url)
         body = await self._request("POST", "videos/generations", request_key=key, json=payload)
         if body.get("status") in ("failed", "cancelled", "canceled"):
-            raise VideoProviderError("视频任务未受理")
+            raise VideoProviderError(public_provider_error(body, secrets=(self.config.api_key,)) or "视频任务未受理")
         return body
 
     def download(self, url):
@@ -222,7 +224,7 @@ class VideoTasksGenerator(ReferenceTaskGenerator):
             self.download(url)
             return self._build_result(TaskStatusEnum.completed, progress=100, url=url)
         if status in ("failed", "cancelled", "canceled"):
-            return self._build_result(TaskStatusEnum.failed, error="视频任务失败或已取消")
+            return self._build_result(TaskStatusEnum.failed, error=public_provider_error(body, secrets=(self.config.api_key,)) or "视频任务失败或已取消")
         progress = body.get("progress")
         if type(progress) is not int or not 0 <= progress <= 100:
             progress = None

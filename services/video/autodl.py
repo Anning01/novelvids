@@ -98,7 +98,10 @@ class AutoDLVideoGenerator(BaseVideoGenerator):
             reference_images=kwargs.get("reference_images"),
             reference_audios=kwargs.get("reference_audios"),
         )
-        if prepared.reference_image_count > capabilities.max_reference_images or prepared.reference_audio_count > capabilities.max_reference_audios:
+        if (
+            (capabilities.max_reference_images is not None and prepared.reference_image_count > capabilities.max_reference_images)
+            or (capabilities.max_reference_audios is not None and prepared.reference_audio_count > capabilities.max_reference_audios)
+        ):
             raise AutoDLGenerationError("AutoDL 当前工作流最多支持 9 张参考图和 3 段音频")
         ratio_suffix = {"16:9": "横", "9:16": "竖", "1:1": "(1:1)"}
         payload = {
