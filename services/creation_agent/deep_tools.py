@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 from typing import Annotated, Literal
 
+from fastapi import HTTPException
 from langchain_core.tools import StructuredTool, ToolException
 from langchain_core.callbacks.manager import adispatch_custom_event
 from services.creation_agent.skill_stream import skill_event_sink
@@ -17,12 +18,14 @@ from schemas.creation_objects import CreationChangeSet
 from services.creation_agent.memory import creation_memory
 
 from services.creation_agent import runtime
+from services.creation_agent.tool_policy import is_read_only_allowed
 
 
 async def remember_creation_constraints(ctx: RunContext, constraints: list[CreationConstraintProposal]) -> dict:
     """保存用户本轮明确提出的长期创作要求；来源必须逐字引用本轮用户原话。"""
     await ctx.deps.changes.authorize()
     saved = await creation_memory.save(ctx.deps.source_message, constraints)
+    await ctx.deps.changes.refresh_observed_dependencies_after_own_write()
     ctx.model.message.usage['remembered_rules'] = [{'content': rule.content, 'scope': rule.scope} for rule in saved]
     await ctx.model.message.save(update_fields=['usage'])
     return {'status': 'saved', 'rules': [{'id': rule.id, 'content': rule.content, 'scope': rule.scope} for rule in saved]}
@@ -42,9 +45,14 @@ async def link_scene_references(ctx: RunContext, scene_id: Annotated[int, Field(
     return runtime.change_receipt(await ctx.deps.changes.apply(changes, tool_call_id=ctx.tool_call_id or ''))
 
 
-async def read_episode_script(ctx: RunContext, chapter_id: Annotated[int, Field(gt=0)], page: Annotated[int, Field(ge=1)] = 1) -> dict:
-    """读取本作品导演剧本正文与当前版本；长正文按页读取。"""
-    return await ctx.deps.changes.read_episode_script(chapter_id, page)
+async def read_episode_script(
+    ctx: RunContext,
+    chapter_id: Annotated[int | None, Field(gt=0)] = None,
+    page: Annotated[int, Field(ge=1)] = 1,
+    episode_number: Annotated[int | None, Field(gt=0, le=5000)] = None,
+) -> dict:
+    """读取本作品导演剧本正文与当前版本（也可传 episode_number 按集号读取；均省略且未选章节时返回全部分集列表）；长正文按页读取。"""
+    return await ctx.deps.changes.read_episode_script(chapter_id, page, episode_number=episode_number)
 
 
 async def read_story_memory(ctx: RunContext, chapter_id: Annotated[int | None, Field(gt=0)] = None,
@@ -72,10 +80,78 @@ async def read_story_memory(ctx: RunContext, chapter_id: Annotated[int | None, F
         'next_page': page + 1 if start + 10 < len(records) else None}
 
 
-async def revise_episode_script(ctx: RunContext, chapter_id: Annotated[int, Field(gt=0)],
-    content: Annotated[str, Field(min_length=1, max_length=128000)], name: Annotated[str | None, Field(min_length=1, max_length=255)] = None) -> dict:
-    """保存本轮授权集的完整导演稿；先读完正文，校验并发修改，记录差异并支持撤销，不改集号。"""
-    return runtime.change_receipt(await ctx.deps.changes.revise_episode_script(chapter_id, content, name, ctx.tool_call_id))
+async def create_episode(
+    ctx: RunContext,
+    name: Annotated[str, Field(min_length=1, max_length=255)],
+    screenplay: Annotated[str | None, Field(min_length=1, max_length=128000)] = None,
+    content: Annotated[str | None, Field(max_length=128000)] = None,
+    number: Annotated[int | None, Field(gt=0, le=5000)] = None,
+) -> dict:
+    """在当前项目中新建一集并将完整导演剧本写入「剧本」(screenplay) 字段（content 参数作为兼容别名同样写入剧本字段，不会存进原文）。空白项目(0章)写剧本或多集扩写时直接调用；省略 number 自动按最后一集+1 顺延，记录变更并支持一键撤销。"""
+    change = await ctx.deps.changes.create_episode(
+        name=name,
+        screenplay=screenplay,
+        content=content,
+        number=number,
+        tool_call_id=ctx.tool_call_id or '',
+    )
+    receipt = runtime.change_receipt(change)
+    created_item = change.changes[0] if change.changes else {}
+    return {
+        **receipt,
+        'created_chapter_id': created_item.get('target_id'),
+        'target_label': created_item.get('target_label'),
+    }
+
+
+async def revise_episode_script(
+    ctx: RunContext,
+    chapter_id: Annotated[int | None, Field(gt=0)] = None,
+    content: Annotated[str | None, Field(max_length=128000)] = None,
+    name: Annotated[str | None, Field(min_length=1, max_length=255)] = None,
+    episode_number: Annotated[int | None, Field(gt=0, le=5000)] = None,
+    screenplay: Annotated[str | None, Field(max_length=128000)] = None,
+) -> dict:
+    """保存已有分集的完整导演稿（传 content 或 screenplay 均可；可传 chapter_id 或 episode_number；若已有非空正文需先通过 read_episode_script 读完所有分页，空章节或0章空白项目可直接写入），记录差异并支持撤销。"""
+    resolved_text = content if (content and content.strip()) else (screenplay or '')
+    if not resolved_text.strip():
+        raise ValueError('请提供非空的导演剧本正文 content（或 screenplay）')
+    return runtime.change_receipt(
+        await ctx.deps.changes.revise_episode_script(
+            chapter_id, resolved_text, name, ctx.tool_call_id or '', episode_number=episode_number
+        )
+    )
+
+
+async def update_project_profile(
+    ctx: RunContext,
+    name: Annotated[str | None, Field(min_length=1, max_length=255)] = None,
+    story_outline: Annotated[str | None, Field(max_length=32000)] = None,
+    project_setting: Annotated[str | None, Field(max_length=32000)] = None,
+    audiovisual_guidance: Annotated[str | None, Field(max_length=4000)] = None,
+    aspect_ratio: Annotated[str | None, Field(min_length=1, max_length=32)] = None,
+    resolution: Annotated[str | None, Field(min_length=1, max_length=32)] = None,
+    style_key: Annotated[str | None, Field(max_length=64)] = None,
+    custom_style_prompt: Annotated[str | None, Field(max_length=4000)] = None,
+    shot_duration_max: Annotated[int | None, Field(ge=1, le=45)] = None,
+    storyboard_enabled: bool | None = None,
+) -> dict:
+    """更新当前短剧项目的画面比例(aspect_ratio，如 9:16、16:9、1:1)、清晰度(resolution，如 720p、1080p)、视觉风格(style_key 或 custom_style_prompt)、单分镜最长时长(shot_duration_max)、故事大纲(story_outline)、世界观与人物总设定(project_setting)、全片视听约定(audiovisual_guidance)或项目名称(name)，记录变更并支持撤销。"""
+    return runtime.change_receipt(
+        await ctx.deps.changes.update_project_profile(
+            name=name,
+            story_outline=story_outline,
+            project_setting=project_setting,
+            audiovisual_guidance=audiovisual_guidance,
+            aspect_ratio=aspect_ratio,
+            resolution=resolution,
+            style_key=style_key,
+            custom_style_prompt=custom_style_prompt,
+            shot_duration_max=shot_duration_max,
+            storyboard_enabled=storyboard_enabled,
+            tool_call_id=ctx.tool_call_id or '',
+        )
+    )
 
 
 def _skill_entry_path(task: str, entry: dict) -> str:
@@ -83,9 +159,14 @@ def _skill_entry_path(task: str, entry: dict) -> str:
         if task == 'storyboard' and entry.get('id') == -1:
             return '/skills/novelvids-storyboard-v15/SKILL.md'
         if task == 'video' and entry.get('id', 0) < 0:
+            from prompts.text_tasks import VIDEO_BUILTIN_PRESETS
+            import posixpath
+            matched = next((p for p in VIDEO_BUILTIN_PRESETS if p['id'] == entry.get('id')), None)
+            if matched:
+                return f"/skills/{posixpath.basename(matched['package_folder'])}/SKILL.md"
             return f"/skills/video-preset-{abs(int(entry['id']))}/SKILL.md"
         return f'/skills/novelvids-{task}/SKILL.md'
-    return f"/skills/user-skill-{entry['id']}/SKILL.md"
+    return f"/user_skills/skill-{entry['id']}/SKILL.md"
 
 
 async def list_available_skills(
@@ -195,25 +276,43 @@ def _compact_tool_schema(schema: dict, *, is_batch: bool = False) -> dict:
                 if 'required' in defn:
                     defn['required'] = [req for req in defn['required'] if req in props]
     noisy_keys = {'title', 'minLength', 'maxLength', 'minItems', 'maxItems', 'exclusiveMinimum', 'discriminator', 'pattern'}
-    if is_batch:
-        noisy_keys = noisy_keys | {'description'}
+    batch_format_hints = {
+        'actions': "字符串数组，每项格式 '0s-3s: @{角色名}具体动作'",
+        'dialogue': "字符串数组，每项格式 '0s-3s: 角色名（语气）：台词正文'（正文勿含@{...}），无台词传 []",
+        'narration': "字符串数组，每项格式 '0s-3s: 旁白（语气）：正文'（正文勿含@{...}），无旁白传 []",
+        'effect_restrictions': "字符串数组，如 ['禁止夸张特效']",
+        'allowed_effects': "字符串数组，如 ['自然光写实拍摄']",
+        'assets': '本镜头实际出镜的人物、场景(地点)与道具资产 ID 或 client_ref 数组',
+    }
 
-    def simplify(node):
+    def simplify(node, prop_name: str | None = None):
         if isinstance(node, dict):
             for key in noisy_keys:
                 node.pop(key, None)
+            if is_batch:
+                node.pop('description', None)
+                if prop_name in batch_format_hints:
+                    node['description'] = batch_format_hints[prop_name]
             if node.get('default') is None or node.get('default') == []:
                 node.pop('default', None)
             any_of = node.get('anyOf')
             if isinstance(any_of, list):
                 non_null = [item for item in any_of if item != {'type': 'null'}]
                 if len(non_null) == 1 and isinstance(non_null[0], dict):
+                    keep_desc = node.get('description')
                     node.pop('anyOf')
                     node.update(non_null[0])
+                    if keep_desc:
+                        node['description'] = keep_desc
                 elif len(non_null) < len(any_of):
                     node['anyOf'] = non_null
-            for child in list(node.values()):
-                simplify(child)
+            props = node.get('properties')
+            if isinstance(props, dict):
+                for child_name, child_node in list(props.items()):
+                    simplify(child_node, prop_name=child_name)
+            for child_key, child in list(node.items()):
+                if child_key != 'properties':
+                    simplify(child)
         elif isinstance(node, list):
             for item in node:
                 simplify(item)
@@ -226,20 +325,21 @@ async def business_tools(deps, model, before_request):
     names = (
         'get_creation_context', 'query_creation_objects', 'get_creation_prompt_rules',
         'read_creation_objects', 'read_creation_history', 'list_available_skills',
+        'create_episode', 'update_project_profile',
         'apply_creation_changes', 'patch_creation_prompts',
         'create_creation_setting', 'undo_creation_change', 'link_scene_references', 'read_episode_script', 'revise_episode_script',
         'read_storyboard_sheet', 'edit_storyboard_sheet', 'modify_creation_image', 'read_story_memory',
         'revise_creation_object', 'get_production_context', 'submit_production', 'remember_creation_constraints',
     ) if deps.changes else ('get_creation_context', 'read_story_memory', 'list_available_skills', 'update_image_prompt', 'update_storyboard_prompt')
     if deps.changes and deps.changes.request.write_scope == 'read_only':
-        names = tuple(name for name in names if name in {'get_creation_context', 'query_creation_objects',
-            'get_creation_prompt_rules', 'read_creation_objects', 'read_creation_history', 'list_available_skills',
-            'get_production_context', 'read_episode_script', 'read_storyboard_sheet', 'read_story_memory'})
+        names = tuple(name for name in names if is_read_only_allowed(name))
     local = {
         'remember_creation_constraints': remember_creation_constraints,
         'link_scene_references': link_scene_references,
         'read_episode_script': read_episode_script,
+        'create_episode': create_episode,
         'revise_episode_script': revise_episode_script,
+        'update_project_profile': update_project_profile,
         'read_story_memory': read_story_memory,
         'list_available_skills': list_available_skills,
     }
@@ -263,13 +363,46 @@ async def business_tools(deps, model, before_request):
                         await adispatch_custom_event('creation_agent_activity', event, config=runtime.config)
 
                 token = skill_event_sink.set(forward)
+                repair_tracker = getattr(model, 'repair_tracker', None)
                 try:
+                    if '__json_decode_error__' in arguments:
+                        raise ValueError(
+                            '工具参数 JSON 格式无效（请勿在字符串值中使用未转义的英文双引号，可改用中文引号「」或使用结构化字段）：'
+                            + str(arguments['__json_decode_error__'])
+                        )
                     parsed = original.function_schema.validator.validate_python(arguments)
-                    return await original.function_schema.call(parsed, context)
+                    result = await original.function_schema.call(parsed, context)
+                    if repair_tracker is not None:
+                        repair_tracker.record_success(definition.name)
+                    return result
                 except ValidationError as error:
-                    raise ToolException(str(error.errors(include_input=False))) from None
+                    errs = error.errors(include_input=False)
+                    raw = str(errs)
+                    extra_locs = [
+                        '.'.join(str(p) for p in item.get('loc', ()))
+                        for item in errs
+                        if item.get('type') == 'extra_forbidden'
+                    ]
+                    if extra_locs:
+                        raw = (
+                            f"{raw}（存在未定义字段：{', '.join(extra_locs[:6])}；"
+                            "请注意 update_scene / update_setting 的修改项必须放在 fields 内，"
+                            "create_scene 的结构化镜头字段放在 structure 内且不要同时传空 prompt）"
+                        )
+                    if definition.name == 'apply_creation_changes' and isinstance(arguments.get('operations'), list) and len(arguments['operations']) > 1:
+                        raw += '（注意：本次 apply_creation_changes 整批原子回滚，本批次所有操作均未保存；修正后请重新提交本批全部待保存项）'
+                    msg = await repair_tracker.record_failure(definition.name, raw) if repair_tracker is not None else raw
+                    raise ToolException(msg) from None
+                except HTTPException as error:
+                    raw = str(error.detail)
+                    msg = await repair_tracker.record_failure(definition.name, raw) if repair_tracker is not None else raw
+                    raise ToolException(msg) from None
                 except (ModelRetry, ValueError) as error:
-                    raise ToolException(str(error)) from None
+                    raw = str(error)
+                    if definition.name == 'apply_creation_changes' and isinstance(arguments.get('operations'), list) and len(arguments['operations']) > 1:
+                        raw += '（注意：本次 apply_creation_changes 整批原子回滚，本批次所有操作均未保存；修正后请重新提交本批全部待保存项）'
+                    msg = await repair_tracker.record_failure(definition.name, raw) if repair_tracker is not None else raw
+                    raise ToolException(msg) from None
                 finally:
                     active = False
                     skill_event_sink.reset(token)

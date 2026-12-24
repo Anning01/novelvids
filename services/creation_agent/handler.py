@@ -97,7 +97,9 @@ def public_run_error(message: str, calls: list[dict], *, turn_limited: bool = Fa
     """Return actionable fixed copy without disclosing a provider's error payload."""
     if message.startswith("分镜提示词修改失败："):
         return message
-    if any(call.get("platform_balance_insufficient") for call in calls):
+    if any(call.get("platform_balance_insufficient") for call in calls) or any(
+        marker in message.lower() for marker in ("insufficient balance", "billing_error", "insufficient_quota")
+    ):
         return localized_message("API 平台账户可用额度不足，请前往 API 平台检查余额和限额")
     if turn_limited and ('Unknown tool name' in message or 'Exceeded maximum retries' in message):
         message = '本轮模型调用次数已达到配置上限'
@@ -115,6 +117,9 @@ def public_run_error(message: str, calls: list[dict], *, turn_limited: bool = Fa
     if last_finish == 'length':
         return localized_message('模型本次输出达到上限，未能完成要求。请在助手设置提高单次输出上限，或切换模型后重试。')
     if any(marker in message for marker in ('自动修复已结束', '增量修复已用完', 'incremental repair', 'Automatic repair ended')):
+        detailed_prefix = localized_message('本次自动修复已结束') + '：'
+        if message.startswith(detailed_prefix) or message.startswith('本次自动修复已结束：'):
+            return message
         return localized_message('本次自动修复已结束，候选和调用记录已保留，可点击重置并重试。')
     if any(marker in message.lower() for marker in ('exceeded maximum retries', 'exceeded max retries count')):
         return localized_message('模型连续提交的内容未通过工具或输出校验，本轮已停止。请缩小修改范围后重试；已保存的修改可在记录中查看。')
@@ -198,10 +203,17 @@ class CreationAgentTaskHandler(BaseTaskHandler):
         deep = request_params.get("agent_runtime") == "deepagents"
         model = configured_model(chosen, limits, structured_output=False) if deep else configured_model(chosen, limits)
         from services.creation_agent.reliability import recovery_root
+        from services.creation_agent.tool_policy import ConversationToolRepairTracker
+        root_task_id = await recovery_root(request_params)
+        repair_tracker = (
+            ConversationToolRepairTracker(repair_root=root_task_id, message_id=assistant.id)
+            if deep
+            else None
+        )
         recorded_model = RecordedAgentModel(model, message=assistant, before_request=before_request,
             max_characters=limits.context_character_limit(chosen.max_context_characters),
             request_limit=limits.request_limit, total_tokens_limit=limits.total_tokens_limit, limits=limits,
-            repair_root=await recovery_root(request_params), manage_context=not deep)
+            repair_root=root_task_id, manage_context=not deep, repair_tracker=repair_tracker)
         flush_lock = asyncio.Lock()
         buffer = []
         content = ""

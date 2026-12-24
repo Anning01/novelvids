@@ -352,7 +352,7 @@ async def test_chat_scene_edit_uses_one_strict_request(strict_model, monkeypatch
     params = {'task_id': str(task.id), 'novel_id': service.novel_id,
         'assistant_model_config_id': strict_model.id, 'prompt_language': 'zh',
         'agent_configuration': AgentConfiguration().model_dump()}
-    requests = mock_model(monkeypatch, {'prompt': '暖色调。\n暖色调。'}, finish_reason=finish_reason)
+    requests = mock_model(monkeypatch, {'prompt': '暖色调。\n暖色调。', 'description': None}, finish_reason=finish_reason)
     execution = SkillExecution(params, message, AsyncMock())
     target = AgentTarget(kind='scene', id=scene.id)
     if finish_reason == 'length' and text_api == 'chat_completions':
@@ -367,7 +367,7 @@ async def test_chat_scene_edit_uses_one_strict_request(strict_model, monkeypatch
     request = requests[0]
     assert not request.get('tools')
     fmt = request['text']['format'] if text_api == 'responses' else request['response_format']['json_schema']
-    assert fmt['strict'] is True and fmt['schema']['required'] == ['prompt']
+    assert fmt['strict'] is True and fmt['schema']['required'] == ['prompt', 'description']
     assert '空站台' in json.dumps(request, ensure_ascii=False)
 
 

@@ -263,8 +263,18 @@ async def get_creation_context(ctx: RunContext[CreationAgentDeps], chapter_offse
                                ]] | None = None) -> dict:
     """读取当前上下文与约束；chapter_offset 读取正文片段，changes_page 翻页查本会话实际操作记录。"""
     if ctx.deps.context_loader:
+        has_chapter = (
+            bool(ctx.deps.changes.request.chapter_id)
+            if ctx.deps.changes
+            else bool(ctx.deps.context.get('chapter'))
+        )
+        offset_to_load = (
+            chapter_offset
+            if chapter_offset is not None
+            else (0 if include_chapter and has_chapter else None)
+        )
         try:
-            ctx.deps.context = await ctx.deps.context_loader(chapter_offset if chapter_offset is not None else 0 if include_chapter else None)
+            ctx.deps.context = await ctx.deps.context_loader(offset_to_load)
         except ValueError as exc:
             raise ModelRetry(str(exc)) from None
     if ctx.deps.changes:
@@ -309,7 +319,13 @@ async def get_creation_context(ctx: RunContext[CreationAgentDeps], chapter_offse
                 **({'focused_targets': focused} if focused else {}),
                 'targets': targets,
                 'write_scope': service.request.write_scope,
-                'catalog': await service.catalog.search(CreationObjectQuery()) if include_catalog and service.request.chapter_id else None,
+                'catalog': (
+                    await service.catalog.search(
+                        CreationObjectQuery(scope='chapter' if service.request.chapter_id else 'project')
+                    )
+                    if include_catalog
+                    else None
+                ),
                 'recent_changes': await service.recent_changes(ctx.deps.source_message, changes_page) if include_changes or changes_page > 1 else None,
                 **prospective}
     targets = await ctx.deps.service.read_targets(for_model=True)
@@ -478,7 +494,15 @@ async def read_creation_objects(ctx: RunContext[CreationAgentDeps], targets: lis
             prospective['chapter'] = await service.catalog.read_chapter(chapter_id, service.chapter_character_budget, chapter_offset)
         elif chapter_offset is not None:
             raise ValueError(localized_message('读取正文片段时请指定章节'))
-        items = await service.read(targets, use_cache=True) if targets else []
+        items = (
+            await service.read(
+                targets,
+                use_cache=True,
+                include_prompt=bool(fields and 'prompt' in fields),
+            )
+            if targets
+            else []
+        )
         items = project_read_items(ctx, items, fields, prompt_offset)
         return {'targets': items, **prospective}
     except ValueError as exc:
@@ -601,7 +625,7 @@ async def apply_creation_changes(ctx: RunContext[CreationAgentDeps], changes: Cr
                 for operation in required
             )
             if not allowed:
-                raise ValueError(localized_message('本轮未启用所需写入能力，请重新读取上下文并声明具体的新增、修改或删除能力'))
+                raise ValueError(localized_message("本轮未启用所需写入能力；执行删除请先调用 get_creation_context(capabilities=['delete']) 声明删除能力"))
         return change_receipt(await crud_service(ctx).apply(changes, tool_call_id=ctx.tool_call_id or ''))
     except CreationNameConflict as exc:
         return exc.result()
@@ -688,6 +712,15 @@ async def submit_production(ctx: RunContext[CreationAgentDeps], intent_index: in
         request = await resolve_production_intents(request, ctx.deps.changes.novel_id, ctx.deps.source_message)
         ctx.deps.changes.request = request
     if intent_index < 0 or intent_index >= len(request.production_intents):
+        proposals = (ctx.deps.source_message.run_input or {}).get('production_proposals') or []
+        if not proposals:
+            return {
+                'status': 'no_valid_targets',
+                'submitted': False,
+                'message': localized_message(
+                    '当前范围内没有可提交生成的目标（若该集尚未拆分分镜镜头，生成视频前须先创建分镜；或请核对目标对象与写入范围）。'
+                ),
+            }
         return {'status': 'confirmation_required', 'submitted': False}
     receipt = await submit_intent(request.production_intents[intent_index], request=request, novel_id=ctx.deps.changes.novel_id)
     return {**receipt, "intent_index": intent_index, "intent_count": len(request.production_intents)}
@@ -705,12 +738,14 @@ async def read_story_memory(ctx: RunContext[CreationAgentDeps],
 
 @creation_agent.tool
 async def get_production_context(ctx: RunContext[CreationAgentDeps]) -> dict:
-    """读取当前可用媒体模型能力及本轮生产任务的真实状态，不触发生成。"""
+    """读取当前可用媒体模型能力、单价配置及本轮生产任务的真实状态，不触发生成。"""
+    from fastapi import HTTPException
+    from models.novel import Novel
     from services.creation_agent.skill_execution import current_execution
     from services.creation_agent.receipts import production_receipts
     from services.model_resolution import resolve_scope_configs
     from services.video.capabilities import capabilities_for_config as video_capabilities
-    from services.image_generation.capabilities import capabilities_for as image_capabilities
+    from services.image_generation.capabilities import capabilities_for_config as image_capabilities
     from config import settings
 
     execution = current_execution.get()
@@ -718,15 +753,44 @@ async def get_production_context(ctx: RunContext[CreationAgentDeps]) -> dict:
         raise ModelRetry(localized_message('此历史运行不支持生产工具'))
     await execution.before_request()
     team_id = execution.params.get('team_id') if settings.AUTH_ENABLED else None
+    novel = await Novel.get_or_none(id=execution.params['novel_id'])
     models = []
     for task_type, kind in ((2, 'image'), (4, 'video')):
         for item in await resolve_scope_configs(task_type, team_id):
-            capabilities = (image_capabilities(item.image_model_type) if kind == 'image'
-                else video_capabilities(item))
-            models.append({'id': item.id, 'name': item.name, 'kind': kind, 'capabilities': capabilities.public_dict()})
+            try:
+                capabilities = (image_capabilities(item) if kind == 'image'
+                    else video_capabilities(item))
+            except (HTTPException, ValueError, KeyError):
+                continue
+            cap_dict = capabilities.public_dict()
+            cap_dict.pop('sizes', None)
+            if not cap_dict.get('frame_counts'):
+                for gif_key in ('frame_counts', 'default_frame_count', 'frame_duration_ms_min', 'frame_duration_ms_max', 'frame_duration_ms_step', 'default_frame_duration_ms'):
+                    cap_dict.pop(gif_key, None)
+            if not cap_dict.get('clarities_by_format'):
+                cap_dict.pop('clarities_by_format', None)
+            entry = {
+                'id': item.id,
+                'name': item.name,
+                'model': item.model,
+                'kind': kind,
+                'is_default': bool(getattr(item, 'is_default', False)),
+                'capabilities': cap_dict,
+            }
+            pricing = getattr(item, 'pricing', None) or getattr(item, 'platform_pricing', None)
+            if pricing:
+                entry['pricing'] = pricing
+            models.append(entry)
     from models.remake_source import RemakeSource
     sources = await RemakeSource.filter(novel_id=execution.params['novel_id']).values('id', 'chapter_id', 'episode_number', 'media_status')
-    return {'models': models, 'remake_sources': sources, 'tasks': await production_receipts(execution.params['task_id'])}
+    return {
+        'models': models,
+        'project_video_model_config_id': novel.video_model_config_id if novel else None,
+        'project_aspect_ratio': novel.aspect_ratio if novel else None,
+        'project_resolution': novel.resolution if novel else None,
+        'remake_sources': sources,
+        'tasks': await production_receipts(execution.params['task_id']),
+    }
 
 
 @creation_agent.tool
@@ -763,7 +827,7 @@ async def modify_creation_image(
     use_current_image_as_reference: bool = True,
     model_config_id: Annotated[int | None, Field(gt=0)] = None,
 ) -> dict:
-    """用户明确要求修改、重绘或生成角色/场景/道具/形态图片或分镜图片时调用。对设定(asset/variant)如需同步改画面描述，请先遵循资产协议传入完整 updated_prompt；工具会自动把当前已有原图作为输入参考图并提交异步生图，对话框将同步展示输入图与输出图对比。返回 submitted 代表已提交后台生成，不声称已生成完毕。"""
+    """仅当用户明确要求生成、重绘或修改角色/场景/道具/形态参考图时调用（只改设定文字而未要求出图时严禁调用）。对设定(asset/variant)如需同步修改画面设定，可传入遵循资产协议的完整 updated_prompt。服务端与视频一致复用生产授权判定：自由文本请求返回 confirmation_required（进入页面待确认生成，未实际执行，请提醒用户点击页面确认），仅已授权指令返回 submitted。"""
     from fastapi import HTTPException
     from services.creation_agent.image_edit_tools import modify_image
     try:
@@ -774,6 +838,7 @@ async def modify_creation_image(
             use_current_image_as_reference=use_current_image_as_reference,
             model_config_id=model_config_id,
             tool_call_id=ctx.tool_call_id or '',
+            source_message=ctx.deps.source_message,
         )
     except HTTPException as error:
         raise ModelRetry(str(error.detail)) from None

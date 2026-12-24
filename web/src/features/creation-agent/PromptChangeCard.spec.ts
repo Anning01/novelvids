@@ -30,3 +30,40 @@ it('renders setting field changes and preserves legacy prompt history', async ()
   expect(wrapper.text()).toContain('原描述')
   expect(wrapper.text()).toContain('新提示词')
 })
+
+it('renders newly created episode screenplay and project profile changes', async () => {
+  const wrapper = mount(PromptChangeCard, {
+    props: {
+      canUndo: true,
+      change: {
+        ...change,
+        changes: [
+          {
+            kind: 'project',
+            target_id: 111,
+            target_label: '项目设定 · 天裂东京',
+            operation: 'update',
+            before: { story_outline: '' },
+            after: { story_outline: '苍穹裂开，巨兽降临东京。', project_setting: '现代都市特摄' },
+            after_version: 'v1',
+          },
+          {
+            kind: 'chapter',
+            target_id: 8501,
+            chapter_id: 8501,
+            target_label: '第 1 集 · 天裂东京',
+            operation: 'create',
+            before: {},
+            after: { name: '天裂东京', screenplay: '1-1 涩谷十字路口 外 正午' },
+            after_version: 'v1',
+          },
+        ],
+      },
+    },
+  })
+  await wrapper.get('button[aria-expanded="false"]').trigger('click')
+  expect(wrapper.text()).toContain('故事大纲')
+  expect(wrapper.text()).toContain('苍穹裂开，巨兽降临东京。')
+  expect(wrapper.text()).toContain('导演剧本')
+  expect(wrapper.text()).toContain('1-1 涩谷十字路口 外 正午')
+})

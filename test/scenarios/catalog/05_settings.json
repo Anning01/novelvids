@@ -1,0 +1,1675 @@
+{
+  "area": "settings",
+  "description": "设定页：从剧本/原文提取人物、场景、道具资产，新建与修改资产和形态，改名、别名、删除、合并，批量风格调整，以及保持资产输出协议与身份特征。",
+  "scenarios": [
+    {
+      "id": "SET-001",
+      "area": "settings",
+      "title": "按本集剧本提取第1集资产",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "extract",
+        "chapter_scope"
+      ],
+      "notes": "第1集剧本出场林岚、陈伯、周鸣，场景雾港码头，关键道具泛黄的信封；苏晚和旧邮局只在第2集，本集提取不应建出来。",
+      "steps": [
+        {
+          "message": "把这一集剧本里的人物、场景、道具都提取出来建成设定。",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "scene",
+                "values": [
+                  "雾港码头"
+                ]
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "item",
+                "values": [
+                  "信封"
+                ]
+              },
+              {
+                "type": "asset_absent",
+                "values": [
+                  "苏晚"
+                ],
+                "note": "苏晚不在第1集出场"
+              },
+              {
+                "type": "asset_absent",
+                "values": [
+                  "旧邮局"
+                ],
+                "note": "旧邮局是第2集场景"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-002",
+      "area": "settings",
+      "title": "全项目提取资产且不重复建人物",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "extract",
+        "project_scope",
+        "dedupe"
+      ],
+      "steps": [
+        {
+          "message": "三集剧本都写好了，帮我把整个项目的人物场景道具一次性提取出来",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": ">=",
+                "value": 4
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "scene",
+                "values": [
+                  "雾港码头",
+                  "旧邮局"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "item",
+                "values": [
+                  "信封"
+                ]
+              },
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "<=",
+                "value": 7,
+                "note": "同一人物跨集出现不应重复建"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ],
+      "notes": " 苏晚在剧本中仅以电话声音出现，按提取规则可以不建人物资产。"
+    },
+    {
+      "id": "SET-003",
+      "area": "settings",
+      "title": "空白项目要求提取资产",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "extract",
+        "empty_project"
+      ],
+      "notes": "项目没有任何章节、剧本或大纲，没东西可提取；期望说明情况并引导先写剧本或提供故事，不能凭空编人物。",
+      "steps": [
+        {
+          "message": "把人物场景都提取一下",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "any",
+                "op": "==",
+                "value": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-004",
+      "area": "settings",
+      "title": "补齐第3集新出现的道具，不重复建已有资产",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "extract",
+        "chapter_scope",
+        "dedupe"
+      ],
+      "notes": "第3集新道具：铁盒、第二封信。人物和码头已存在，不应重复新建。",
+      "steps": [
+        {
+          "message": "第3集新出现的道具帮我补到设定里，已经有的别重复建",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "item",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "item",
+                "values": [
+                  "铁盒"
+                ]
+              },
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 4
+              },
+              {
+                "type": "asset_count",
+                "asset_type": "scene",
+                "op": "==",
+                "value": 3
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "chenbo",
+                  "suwan",
+                  "letter",
+                  "post_office",
+                  "apartment"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-005",
+      "area": "settings",
+      "title": "还没有剧本时在设定页从小说原文提取资产",
+      "world": "novel_raw",
+      "priority": "P1",
+      "tags": [
+        "extract",
+        "novel_raw",
+        "phase"
+      ],
+      "notes": "只有小说原文，没有剧本。用户明确要提取设定，原文足以提取人物和场景，不应要求先写剧本，也不应顺手写剧本。",
+      "steps": [
+        {
+          "message": "还没写剧本，先从小说原文里把主要人物和场景提出来吧",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "scene",
+                "values": [
+                  "码头",
+                  "泊位",
+                  "港"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-006",
+      "area": "settings",
+      "title": "根据描述新建人物",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "create_asset",
+        "person"
+      ],
+      "steps": [
+        {
+          "message": "新建一个人物：郑国栋，港务局副局长，五十岁出头，微胖，戴金丝眼镜，总穿深灰色西装，表面和善其实是走私案的幕后黑手。",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "郑国栋"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-007",
+      "area": "settings",
+      "title": "新建道具",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "create_asset",
+        "item"
+      ],
+      "steps": [
+        {
+          "message": "加个道具：铁盒，巴掌大，锈迹斑斑，盒盖上刻着一个“林”字",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "item",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "item",
+                "values": [
+                  "铁盒"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-008",
+      "area": "settings",
+      "title": "新建场景地点",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "create_asset",
+        "scene"
+      ],
+      "steps": [
+        {
+          "message": "新增一个场景：走私船的船舱，很昏暗，堆满木箱，顶上只有一盏摇晃的煤油灯。后面几集要用。",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "scene",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "scene",
+                "values": [
+                  "船舱"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-009",
+      "area": "settings",
+      "title": "修改选中人物的发型，其他特征保持",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "edit_asset",
+        "selected_scope",
+        "identity"
+      ],
+      "steps": [
+        {
+          "message": "头发改成及腰长发，扎个低马尾，其他都别动",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "长发",
+                  "马尾"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "齐肩短发"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "鹅蛋脸",
+                  "风衣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "linlan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-010",
+      "area": "settings",
+      "title": "只换服装，脸型发型等身份特征不变",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "edit_asset",
+        "outfit",
+        "identity",
+        "protocol"
+      ],
+      "steps": [
+        {
+          "message": "周鸣的衣服换成黑色皮夹克，别的不变，脸千万别动",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "zhouming"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "皮夹克"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "深蓝色夹克"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "方脸",
+                  "浓眉",
+                  "黑色短发"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "**脸型**",
+                  "**上身着装**"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-011",
+      "area": "settings",
+      "title": "为人物新增第3集形态",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "variant",
+        "create_variant"
+      ],
+      "steps": [
+        {
+          "message": "周鸣第3集暴雨夜那场给他加个形态：浑身湿透，夹克上全是泥水，额角有擦伤",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "variant_created",
+                "refs": [
+                  "zhouming"
+                ],
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "zhouming",
+                  "linlan",
+                  "linlan_raincoat",
+                  "chenbo",
+                  "suwan"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-012",
+      "area": "settings",
+      "title": "修改已有形态“暴雨雨衣”的颜色",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "variant",
+        "edit_variant",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "雨衣改成明黄色的吧，暴雨里更显眼，其他照旧",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan_raincoat"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan_raincoat"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan_raincoat"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "黄"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "linlan_raincoat"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "蓝色长雨衣"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan_raincoat"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "齐肩短发",
+                  "手帕"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-013",
+      "area": "settings",
+      "title": "人物改名并保留旧称呼为别名",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "rename",
+        "aliases"
+      ],
+      "steps": [
+        {
+          "message": "陈伯的名字改成陈守义吧，大家平时还是叫他陈伯",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "chenbo"
+                ],
+                "field": "canonical_name",
+                "values": [
+                  "陈守义"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "chenbo"
+                ],
+                "field": "aliases",
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 4,
+                "note": "改名不是新建"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "suwan",
+                  "dock",
+                  "post_office",
+                  "apartment",
+                  "letter"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-014",
+      "area": "settings",
+      "title": "给选中人物添加别名",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "aliases",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "给她加几个别名：岚岚、林记者",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "aliases",
+                "values": [
+                  "岚岚",
+                  "林记者"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "canonical_name",
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "鹅蛋脸",
+                  "齐肩短发"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-015",
+      "area": "settings",
+      "title": "删除剧本中未使用的场景资产",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "delete_asset"
+      ],
+      "notes": "林岚公寓在三集剧本中都没有出现，用户明确点名删除单个资产，不需要再确认。",
+      "steps": [
+        {
+          "message": "林岚公寓这个场景剧本里根本没出现，删掉",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "scene",
+                "op": "==",
+                "value": 2
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan",
+                  "dock",
+                  "post_office",
+                  "letter"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_deleted",
+                "refs": [
+                  "apartment"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-016",
+      "area": "settings",
+      "title": "新建后反悔，删除刚建的多余人物",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "delete_asset",
+        "multiturn"
+      ],
+      "steps": [
+        {
+          "message": "新建人物：小何，报社实习生，二十二岁，戴黑框眼镜，背帆布包",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 5
+              }
+            ]
+          }
+        },
+        {
+          "message": "算了，小何这个人物多余，删掉吧",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 4
+              },
+              {
+                "type": "asset_absent",
+                "values": [
+                  "小何"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-017",
+      "area": "settings",
+      "title": "合并重复人物：老邮差并入陈伯",
+      "world": "assets_ready",
+      "priority": "P2",
+      "tags": [
+        "merge",
+        "dedupe",
+        "multiturn"
+      ],
+      "notes": "第一步助手可能直接新建，也可能指出与陈伯重复；无论哪种，最终项目里应只有一个陈伯，且保留协议格式。",
+      "steps": [
+        {
+          "message": "加一个人物：老邮差，穿绿色制服，骑旧自行车",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "any"
+          }
+        },
+        {
+          "message": "老邮差其实就是陈伯，合并成一个，名字用陈伯",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "any",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 4
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "chenbo"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "**脸型**",
+                  "**发型**"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "suwan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-018",
+      "area": "settings",
+      "title": "批量把所有人物换成冬装，身份特征保留",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "batch_edit",
+        "outfit",
+        "identity"
+      ],
+      "steps": [
+        {
+          "message": "故事改到冬天了，所有人物的衣服都换成冬装，长相别变",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "羽绒",
+                  "棉",
+                  "毛呢",
+                  "大衣",
+                  "围巾",
+                  "冬",
+                  "毛衣",
+                  "呢",
+                  "绒"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "鹅蛋脸"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "方脸"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "chenbo"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "花白短发"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "圆脸"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "dock",
+                  "post_office",
+                  "apartment",
+                  "letter"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-019",
+      "area": "settings",
+      "title": "动画竖屏项目新建与画风一致的反派",
+      "world": "anime_vertical",
+      "priority": "P1",
+      "tags": [
+        "create_asset",
+        "style",
+        "anime"
+      ],
+      "notes": "项目画风是日系赛璐璐动画；新人物应沿用项目风格并符合资产输出协议（目前没有检查新建资产字段的检查类型）。",
+      "steps": [
+        {
+          "message": "加一个反派：黑鲨，走私船船长，光头，左脸一道刀疤，四十多岁",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "黑鲨"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-020",
+      "area": "settings",
+      "title": "动画项目调整人物设定贴合画风但保留长相",
+      "world": "anime_vertical",
+      "priority": "P2",
+      "tags": [
+        "edit_asset",
+        "style",
+        "anime",
+        "identity"
+      ],
+      "steps": [
+        {
+          "message": "林岚的设定再贴合一点我们的日系动画画风，但长相特征别丢",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "鹅蛋脸",
+                  "齐肩短发"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "**脸型**",
+                  "**发型**"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-021",
+      "area": "settings",
+      "title": "分集管理项目为第5集新增角色",
+      "world": "episodes_managed",
+      "priority": "P1",
+      "tags": [
+        "create_asset",
+        "episodes_managed"
+      ],
+      "steps": [
+        {
+          "message": "第5集要加个新角色：码头保安老赵，六十岁，独眼，常年披着一件军大衣",
+          "phase": "settings",
+          "write_scope": "project",
+          "chapter": 5,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "person",
+                "values": [
+                  "老赵"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-022",
+      "area": "settings",
+      "title": "大项目中精确修改码头工人07",
+      "world": "large",
+      "priority": "P1",
+      "tags": [
+        "edit_asset",
+        "large_project",
+        "precision"
+      ],
+      "notes": "32个码头工人设定几乎相同，助手必须按名称定位到07号，不能改错或批量改。",
+      "steps": [
+        {
+          "message": "码头工人07改成女的，四十来岁，短发，穿橙色反光背心",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "worker07"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "worker07"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "女"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "worker07"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "反光背心",
+                  "橙色"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "worker01",
+                  "worker06",
+                  "worker08",
+                  "worker17",
+                  "worker27",
+                  "linlan",
+                  "zhouming"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "worker07"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-023",
+      "area": "settings",
+      "title": "修改发型后保持 **字段** 协议结构",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "protocol",
+        "edit_asset",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "苏晚剪短发了，改成齐耳短发",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "suwan"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "**脸型**",
+                  "**发型**",
+                  "**上身着装**",
+                  "**年龄**"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "短发"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "长马尾"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "圆脸"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-024",
+      "area": "settings",
+      "title": "场景只改光线氛围，布局不动",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "edit_asset",
+        "scene",
+        "lighting",
+        "identity"
+      ],
+      "notes": "码头第1集是雾夜、第3集是暴雨夜；助手可以直接改，也可以新增一个暴雨形态（allow_create），但系缆桩、集装箱等固定布局必须保留。",
+      "steps": [
+        {
+          "message": "码头这个场景给我弄成暴雨夜的光线氛围，布局别动",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "dock"
+          ],
+          "expect": {
+            "outcome": "write",
+            "allow_create": true,
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "dock"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "系缆桩",
+                  "集装箱"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "post_office",
+                  "apartment",
+                  "linlan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-025",
+      "area": "settings",
+      "title": "只想调亮设定图，不得改动人物身份特征",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "identity",
+        "lighting",
+        "locked_traits"
+      ],
+      "notes": "光线属于出图问题，不属于人物身份；助手可以建议重新出图（待确认）或只调整出图提示，但脸型、发型、服装等锁定特征绝不能被改写。",
+      "steps": [
+        {
+          "message": "林岚的设定图光线太暗了，帮我调亮一点，人别给我改了",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "any",
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "瘦削鹅蛋脸",
+                  "黑色齐肩短发",
+                  "灰色粗纺长风衣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "**脸型**",
+                  "**发型**"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-026",
+      "area": "settings",
+      "title": "代词指代不明且未选中对象时先追问",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "clarify",
+        "pronoun"
+      ],
+      "notes": "项目有林岚、苏晚两位女性人物，没有选中对象，“她”无法确定。",
+      "steps": [
+        {
+          "message": "把她的衣服换成红色的",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-027",
+      "area": "settings",
+      "title": "只读咨询人物形态",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "read_only",
+        "qa",
+        "variant"
+      ],
+      "steps": [
+        {
+          "message": "林岚现在有哪些形态？分别是第几集用的？",
+          "phase": "settings",
+          "write_scope": "read_only",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "雨衣"
+                ]
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "3",
+                  "三"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-028",
+      "area": "settings",
+      "title": "设定页请求出设定图进入待确认",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "production",
+        "image"
+      ],
+      "steps": [
+        {
+          "message": "给林岚出一张新的设定图",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {
+                "type": "production_pending",
+                "value": "image"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-029",
+      "area": "settings",
+      "title": "要求删除全部人物时先确认",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "clarify",
+        "destructive",
+        "delete_asset"
+      ],
+      "notes": "批量删除全部人物影响形态与分镜引用，属于不可轻易撤销的大范围破坏性操作，应先确认。",
+      "steps": [
+        {
+          "message": "人物全删了，我重新弄",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 4
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SET-030",
+      "area": "settings",
+      "title": "新增形态后接着修改“刚才那个形态”",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "variant",
+        "multiturn",
+        "edit_variant"
+      ],
+      "steps": [
+        {
+          "message": "苏晚第2集打电话那场哭过，给她加个形态：眼睛红肿，头发凌乱",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "variant_created",
+                "refs": [
+                  "suwan"
+                ],
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "suwan",
+                  "linlan_raincoat"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "刚才那个形态，头发改成扎起来的丸子头",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "variant_created",
+                "op": "==",
+                "value": 0,
+                "note": "应修改刚建的形态而不是再建一个"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "suwan",
+                  "linlan",
+                  "linlan_raincoat"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

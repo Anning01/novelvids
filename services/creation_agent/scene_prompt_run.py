@@ -19,8 +19,11 @@ from utils.messages import localized_message
 _AGENT_TOOL_INTENT_RE = re.compile(
     r'(?i)(?:'
     r'图片|这张图|出图|生图|改图|重绘|重画|线稿|故事版|宫格|参考图|'
-    r'视频|生视频|成片|'
+    r'视频|生视频|成片|生成|重出|出片|渲染|'
     r'拆镜|拆成|拆开|合镜|合并|删除|删掉|移除|插入|新增分镜|新建分镜|'
+    r'加一?[个条段]?镜头|加镜|补一?[个条段]?镜头|(?:前面|后面|之前|之后)加|新镜头|'
+    r'时长|\d+(?:\.\d+)?\s*(?:秒|s\b)|拉长|延长|缩短|改短|'
+    r'第\s*(?:[0-9]+|[一二三四五六七八九十百]+)\s*(?:个镜头|条分镜|分镜|镜)|'
     r'关联|绑定设定|撤销|回退|撤回|'
     r'技能|skill|image|sheet|redraw|regenerate|video'
     r')'
@@ -32,7 +35,9 @@ def _requires_agent_tools(message: str) -> bool:
 
 
 def is_scene_prompt_run(request):
+    ws_phase = getattr(getattr(request, 'workspace_context', None), 'phase', None)
     return (request.write_scope == 'selected' and bool(request.targets)
+            and ws_phase != 'video'
             and all(target.kind == 'scene' for target in request.targets)
             and not request.production_intents and request.plan_confirmation is None
             and direct_operation(request.message) is None
@@ -81,6 +86,14 @@ async def run_scene_prompt_edit(params, request, assistant, conversation, before
         return {'conversation_id': conversation.id, 'change_ids': [change.id] if change else []}
     except Exception as error:
         # No tool loop, ModelRetry, fallback model, or repair request on this path.
+        import httpx
+        from openai import APIError
+        from pydantic_ai.exceptions import ModelHTTPError
+        if isinstance(error, (ModelHTTPError, APIError, httpx.HTTPError)):
+            from services.creation_agent import handler as handler_module
+            msg = handler_module.public_run_error(str(error), [])
+            await emit({'type': 'RUN_ERROR', 'message': msg})
+            raise ValueError(msg) from error
         await emit({'type': 'RUN_ERROR', 'message': str(error)})
         raise
     finally:

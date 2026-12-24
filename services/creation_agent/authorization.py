@@ -149,7 +149,56 @@ async def resolve_production_intents(request, novel_id, user_message):
         sources = await RemakeSource.filter(novel_id=novel_id).values(
             "id", "chapter_id", "episode_number", "media_status"
         )
+        from models.asset import Asset
+        from models.chapter import Chapter
         from models.chapter_export import ChapterExport
+        from models.scene import Scene
+        chapters = await Chapter.filter(novel_id=novel_id).order_by("number", "id").values(
+            "id", "number", "name"
+        )
+        chapter_num_by_id = {row["id"]: row["number"] for row in chapters}
+        scope_scenes: list[dict] = []
+        scope_assets: list[dict] = []
+        if request.write_scope in {"chapter", "project"}:
+            scene_qs = (
+                Scene.filter(chapter_id=request.chapter_id)
+                if request.write_scope == "chapter" and request.chapter_id
+                else Scene.filter(chapter__novel_id=novel_id)
+            )
+            for s_row in await scene_qs.order_by("chapter_id", "sequence", "id").limit(200).values(
+                "id", "chapter_id", "sequence", "description"
+            ):
+                scope_scenes.append({
+                    "kind": "scene",
+                    "id": s_row["id"],
+                    "chapter_id": s_row["chapter_id"],
+                    "episode_number": chapter_num_by_id.get(s_row["chapter_id"]),
+                    "sequence": s_row["sequence"],
+                    "description": (s_row["description"] or "")[:80],
+                })
+            asset_rows = await Asset.filter(
+                novel_id=novel_id, asset_type__in=[1, 2, 3]
+            ).prefetch_related("variants").order_by("id").limit(200)
+            active_ep = chapter_num_by_id.get(request.chapter_id) if request.chapter_id else None
+            for a_obj in asset_rows:
+                if (
+                    request.write_scope == "chapter"
+                    and active_ep is not None
+                    and not a_obj.is_global
+                    and a_obj.source_chapters
+                    and active_ep not in a_obj.source_chapters
+                ):
+                    continue
+                scope_assets.append({
+                    "kind": "asset",
+                    "id": a_obj.id,
+                    "asset_type": a_obj.asset_type,
+                    "name": a_obj.canonical_name,
+                    "variants": [
+                        {"kind": "variant", "id": v.id, "asset_id": a_obj.id, "name": v.name}
+                        for v in a_obj.variants
+                    ],
+                })
         exports = await ChapterExport.filter(
             novel_id=novel_id, parent_export_id__isnull=True, source_sha256__not_isnull=True
         ).order_by('-id').limit(20).values('id', 'chapter_id', 'source_sha256')
@@ -184,6 +233,9 @@ async def resolve_production_intents(request, novel_id, user_message):
                 "selected_targets": targets,
                 "focused_targets": focused_targets,
                 "chapter_id": request.chapter_id,
+                "chapters": chapters,
+                "scenes": scope_scenes,
+                "assets": scope_assets,
                 "project_id": novel_id,
                 "remake_sources": sources,
                 "chapter_exports": exports,
@@ -194,14 +246,28 @@ async def resolve_production_intents(request, novel_id, user_message):
             },
             ProductionAuthorization,
         )
+        from models.asset_variant import AssetVariant
         specifications = []
         for item in result.intents:
-            if item.source_quote not in request.message:
+            quote = (item.source_quote or "").strip()
+            if not quote or (item.source_quote not in request.message and quote not in request.message):
                 continue
             spec: dict = {"operation": item.operation, "target_id": item.target_id}
             if item.operation == "image":
                 if item.variant_id is not None:
                     spec["variant_id"] = item.variant_id
+                else:
+                    selected_variants = [
+                        t for t in targets
+                        if t["kind"] == "variant" and t["asset_id"] == item.target_id
+                    ]
+                    if request.write_scope == "selected" and len(selected_variants) == 1:
+                        spec["variant_id"] = selected_variants[0]["id"]
+                    elif not await Asset.filter(id=item.target_id, novel_id=novel_id).exists():
+                        v_row = await AssetVariant.get_or_none(id=item.target_id, asset__novel_id=novel_id)
+                        if v_row is not None:
+                            spec["target_id"] = v_row.asset_id
+                            spec["variant_id"] = v_row.id
                 if item.media_model_config_id in valid_image_ids:
                     spec["media_model_config_id"] = item.media_model_config_id
             elif item.operation == "video":

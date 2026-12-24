@@ -57,6 +57,7 @@ const pickerOpen = ref(false)
 const writeScope = ref<'chapter' | 'project' | 'read_only'>('chapter')
 
 const effectiveWriteScope = computed(() => !props.chapterId && writeScope.value === 'chapter' ? 'project' : writeScope.value)
+const ALL_SKILL_TASKS: TextTask[] = ['story', 'screenplay', 'assets', 'storyboard', 'image', 'video']
 const skillTask = computed<TextTask | null>(() =>
   props.phase === 'storyboard'
     ? 'storyboard'
@@ -67,57 +68,51 @@ const skillTask = computed<TextTask | null>(() =>
         : props.phase === 'video'
           ? 'video'
           : null)
-const panelSkillId = ref<number | undefined>(undefined)
-const userSelectedSkillId = ref<number | undefined>(undefined)
 const userSelectedSkill = ref<CreativeSkill | null>(null)
+const userSelectedSkillId = computed<number | undefined>(() => userSelectedSkill.value?.id)
 const skillModalOpen = ref(false)
-const phaseSkills = ref<CreativeSkill[]>([])
-const phaseDefaultSkillId = ref<number | undefined>(undefined)
+const availableSlashSkills = ref<CreativeSkill[]>([])
 
-async function loadPhaseSkills() {
-  const task = skillTask.value
+async function loadAvailableSlashSkills() {
   const canWrite = Boolean(store.capabilities?.enabled && store.capabilities.can_write)
-  if (!task || !canWrite) {
-    phaseSkills.value = []
-    phaseDefaultSkillId.value = undefined
+  if (!canWrite) {
+    availableSlashSkills.value = []
     return
   }
+  const preferred = skillTask.value
+  const orderedTasks: TextTask[] = preferred
+    ? [preferred, ...ALL_SKILL_TASKS.filter(t => t !== preferred)]
+    : ALL_SKILL_TASKS
   try {
-    const { data } = await skillsApi.list(task)
-    if (skillTask.value !== task) return
-    phaseSkills.value = data.items.filter(item => item.is_active)
-    phaseDefaultSkillId.value = data.default_skill_id
-    if (panelSkillId.value === undefined) panelSkillId.value = data.default_skill_id
+    const settled = await Promise.allSettled(orderedTasks.map(task => skillsApi.list(task)))
+    const collected: CreativeSkill[] = []
+    for (const res of settled) {
+      if (res.status === 'fulfilled') {
+        collected.push(...res.value.data.items.filter(item => item.is_active))
+      }
+    }
+    availableSlashSkills.value = collected
   } catch {
-    phaseSkills.value = []
+    availableSlashSkills.value = []
   }
 }
 
 watch(() => [skillTask.value, Boolean(store.capabilities?.enabled && store.capabilities.can_write)] as const, () => {
-  panelSkillId.value = undefined
-  userSelectedSkillId.value = undefined
   userSelectedSkill.value = null
-  void loadPhaseSkills()
+  void loadAvailableSlashSkills()
 }, { immediate: true })
 
 function onSkillModalSelect(payload: { skill: CreativeSkill; task: TextTask }) {
-  panelSkillId.value = payload.skill.id
-  userSelectedSkillId.value = payload.skill.id
   userSelectedSkill.value = payload.skill
   skillModalOpen.value = false
 }
 
 function onSlashSkillSelect(skill: CreativeSkill) {
-  panelSkillId.value = skill.id
-  userSelectedSkillId.value = skill.id
   userSelectedSkill.value = skill
-  void skillsApi.setDefault(skill.task, skill.id).catch(() => {})
 }
 
 function clearPinnedSkill() {
-  userSelectedSkillId.value = undefined
   userSelectedSkill.value = null
-  panelSkillId.value = phaseDefaultSkillId.value
 }
 
 function changeWriteScope(next: string) {
@@ -316,16 +311,18 @@ async function send(text: string) {
   const scope = writeScope.value === 'read_only' ? 'read_only' : targets.value.length ? 'selected' : effectiveWriteScope.value
   // For a chapter retry, the server can reuse the previous extraction model unless the user picked one.
   const requestedModel = scope === 'chapter' ? workspace.modelId : modelId.value
+  const chosenSkill = userSelectedSkill.value
   if (await store.send({
     message: text.trim(),
     chapter_id: props.chapterId || null,
     model_config_id: Number(requestedModel) || null,
-    ...(userSelectedSkillId.value !== undefined ? { skill_id: userSelectedSkillId.value } : {}),
+    ...(chosenSkill ? { skill_id: chosenSkill.id, skill_task: chosenSkill.task } : {}),
     targets: targets.value,
     ...(focusTargets.value.length ? { focus_targets: focusTargets.value } : {}),
     ...(props.phase ? { workspace_context: { phase: props.phase } } : {}),
     write_scope: scope,
   })) {
+    userSelectedSkill.value = null
     workspace.drafts[key] = ''
     // The first accepted request creates a conversation with its own draft slot.
     workspace.drafts[draftKey.value] = ''
@@ -382,7 +379,9 @@ function close() {
 }
 
 async function locate(target: AgentChangeItem) {
-  if (target.kind === 'chapter') {
+  if (target.kind === 'project') {
+    await router.push({ path: `/create/short-drama/agent/${props.projectId}` })
+  } else if (target.kind === 'chapter') {
     await router.push({path: `/create/short-drama/agent/${props.projectId}`, query: {chapter: target.target_id}})
   } else if (target.kind === 'scene') {
     const scene = (await api.scene(target.target_id)).data
@@ -581,7 +580,7 @@ onMounted(() => {
         v-model:model-id="modelId"
         :novel-id="projectId"
         :models="store.capabilities?.models || []"
-        :slash-skills="phaseSkills"
+        :slash-skills="availableSlashSkills"
         :disabled="!ready || store.loading || store.sessionBusy || operationBusy || suspended"
         :busy="store.busy"
         :submitting="store.submitting"
@@ -660,7 +659,8 @@ onMounted(() => {
       v-if="writable"
       v-model:open="skillModalOpen"
       :active-task="skillTask"
-      :selected-skill-id="userSelectedSkillId ?? panelSkillId"
+      :selected-skill-id="userSelectedSkill?.id"
+      :selected-skill-task="userSelectedSkill?.task ?? null"
       :disabled="store.busy || store.submitting || suspended"
       @select="onSkillModalSelect"
       @clear="clearPinnedSkill"

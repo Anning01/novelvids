@@ -10,7 +10,7 @@ export interface PromptTargetStatus extends AgentTarget {
 }
 
 export interface AgentChangeItem {
-  kind: AgentTarget['kind'] | 'chapter'
+  kind: AgentTarget['kind'] | 'chapter' | 'project'
   target_id: number
   asset_id?: number | null
   target_label?: string | null
@@ -184,6 +184,7 @@ export interface AgentRunInput {
   chapter_id: number | null
   model_config_id: number | null
   skill_id?: number | null
+  skill_task?: 'story' | 'screenplay' | 'assets' | 'storyboard' | 'image' | 'video' | null
   targets: AgentTarget[]
   focus_targets?: AgentTarget[]
   workspace_context?: { phase: 'script' | 'settings' | 'storyboard' | 'video' } | null

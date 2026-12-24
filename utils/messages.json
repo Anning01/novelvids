@@ -1119,5 +1119,22 @@
   "生成任务已取消": "Generation task was cancelled.",
   "视频提交失败，平台未创建任务，请稍后重试。": "Video submission failed: the platform did not create a task. Please try again later.",
   "参考媒体宽高比必须在 {p1}-{p3} 之间": "Media aspect ratio must be between {p1} and {p3}",
-  "当前模型不支持参考视频": "This model does not support reference videos."
+  "当前模型不支持参考视频": "This model does not support reference videos.",
+  "本次自动修复已结束": "Automatic repair ended",
+  "已保存的修改仍有效，可调整描述后重试。": "Saved changes remain intact. Adjust your instructions and try again.",
+  "模型提交的参数缺少必填项": "Model tool call was missing required fields",
+  "模型提交了未定义的参数字段": "Model tool call included unsupported fields",
+  "模型提交的工具参数格式未通过校验": "Model tool arguments failed schema validation",
+  "模型提交的对象参数未通过校验": "Model object arguments failed validation",
+  "当前为指定对象范围；新建分集或修改全项目设定请切换到「全项目」范围": "Switch scope to Full Project to create episodes or update project settings.",
+  "新建其他分集或修改全项目设定请将操作范围切换为「全项目」": "Switch scope to Full Project to create additional episodes or update project settings.",
+  "章节不属于当前项目（当前项目尚无任何分集，请直接调用 create_episode 新建第 1 集并写入剧本）": "Chapter does not belong to this project (the project currently has 0 episodes; call create_episode to create Episode 1).",
+  "当前项目不存在第 {p0} 集；如需新建请调用 create_episode": "Episode {p0} does not exist in this project; call create_episode to create it.",
+  "请指定要操作的分集，或调用 create_episode 新建分集": "Specify an episode to operate on, or call create_episode to create one.",
+  "新建分集请至少提供导演剧本 screenplay 或故事正文 content": "Provide screenplay or source content when creating an episode.",
+  "第 {p0} 集已存在；修改已有分集剧本请调用 revise_episode_script": "Episode {p0} already exists; call revise_episode_script to update it.",
+  "请至少提供一项要更新的项目信息": "Provide at least one project field to update.",
+  "项目名称不能为空": "Project name cannot be empty.",
+  "项目分析任务仍在执行中": "Project analysis task is still running.",
+  "本轮未启用所需写入能力；执行删除请先调用 get_creation_context(capabilities=['delete']) 声明删除能力": "Required write capability is not enabled for this turn; declare capabilities=['delete'] via get_creation_context before deleting."
 }

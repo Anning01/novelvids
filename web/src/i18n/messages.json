@@ -1752,6 +1752,15 @@
     "正在读取本集剧本": "Reading episode script",
     "保存本集剧本": "Save episode script",
     "正在保存本集剧本": "Saving episode script",
+    "新建分集与剧本": "Create episode & script",
+    "正在新建分集与剧本": "Creating episode & script",
+    "更新项目大纲与设定": "Update project outline & settings",
+    "正在更新项目大纲与设定": "Updating project outline & settings",
+    "导演剧本": "Director screenplay",
+    "故事大纲": "Story outline",
+    "视听约定": "Audiovisual guidance",
+    "查看本集剧本": "View episode script",
+    "查看项目设定": "View project settings",
     "剧本正文": "Episode script",
     "助手修改已保存，当前编辑草稿已保留": "Assistant changes saved. Your current draft has been kept.",
     "自定义风格不能为空": "Enter a custom visual style",
@@ -2448,6 +2457,7 @@
     "当前分类暂无可用技能": "No skills available in this category",
     "共 {p0} 个技能": "{p0} skills",
     "选用后自动作为该工序默认技能，也可在输入框输入 / 快速唤出": "Selecting a skill sets it as the stage default; type / in the composer for quick selection",
+    "默认按关键字自动触发技能；也可点此指定本轮技能，或在输入框输入 / 快速选择": "Skills auto-trigger by keywords when unspecified; pick one here or type / in the composer to pin for this turn",
     "调整输入框高度": "Resize prompt height",
     "技能快捷选择": "Quick skill picker",
     "说说你想怎么改，输入 / 选择技能…": "Describe what to change, or type / to pick a skill…",
@@ -6690,6 +6700,7 @@
     "模型鉴权失败": "Model authentication failed",
     "模型密钥无效或已过期，请检查模型配置": "Model API key is invalid or expired. Check model configuration",
     "当前模型配置的密钥或授权未能通过校验，请在设置中检查模型配置后再试。": "The configured API key or authorization failed validation. Check model settings and try again.",
-    "图片生成失败，请检查提示词或模型参数后重试": "Image generation failed. Check the prompt or model parameters and try again"
+    "图片生成失败，请检查提示词或模型参数后重试": "Image generation failed. Check the prompt or model parameters and try again",
+    "故事版": "Storyboard sheet"
   }
 }

@@ -139,7 +139,20 @@ class _JsonCreativeStreamProjector:
 def parse_strict_json(raw: str):
     text = raw.strip()
     fenced = re.fullmatch(r'```(?:json)?\s*([\s\S]*?)\s*```', text, re.IGNORECASE)
-    return json.loads(fenced[1] if fenced else text)
+    body = (fenced[1] if fenced else text).strip()
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError as err:
+        # Repair an unambiguous extra `}` right before a trailing top-level key: `{"prompts":{...}}, "reply":"..."}`
+        if 'Extra data' in err.msg and err.pos > 0 and body[err.pos - 1] == '}' and body[err.pos:].lstrip().startswith(','):
+            repaired = body[:err.pos - 1] + body[err.pos:]
+            try:
+                parsed = json.loads(repaired)
+                if isinstance(parsed, dict):
+                    return parsed
+            except json.JSONDecodeError:
+                pass
+        raise
 
 
 def parse_strict_json_parts(parts) -> dict:
@@ -393,14 +406,43 @@ async def generate(execution, facts: dict) -> dict:
     rejected = False
 
     async def invoke():
-        nonlocal rejected
-        try:
-            async with recorded.request_stream(messages, limits.output_model_settings(chosen), request) as stream:
-                await activity(None, stream)
-                response = stream.get()
-        except ModelHTTPError as error:
-            rejected = 400 <= error.status_code < 500 and error.status_code not in {408, 409}
-            raise
+        nonlocal rejected, projected_detail
+        import asyncio
+        from services.creation_agent.deep_model import _is_transient_stream_drop
+
+        max_attempts = 4
+        for attempt in range(1, max_attempts + 1):
+            if attempt > 1:
+                pending_detail.clear()
+                projected_detail = ''
+                if projector is not None:
+                    projector.__init__()
+            try:
+                async with recorded.request_stream(messages, limits.output_model_settings(chosen), request) as stream:
+                    await activity(None, stream)
+                    response = stream.get()
+                if response.finish_reason not in {'stop', 'content_filter', 'length'}:
+                    if attempt < max_attempts:
+                        if recorded.calls:
+                            recorded.calls[-1]['transient_error'] = True
+                        await asyncio.sleep(min(4.0, 1.0 * attempt))
+                        continue
+                break
+            except ModelHTTPError as error:
+                if attempt < max_attempts and _is_transient_stream_drop(error):
+                    if recorded.calls:
+                        recorded.calls[-1]['transient_error'] = True
+                    await asyncio.sleep(min(4.0, 1.0 * attempt))
+                    continue
+                rejected = 400 <= error.status_code < 500 and error.status_code not in {408, 409, 429}
+                raise
+            except Exception as error:
+                if attempt < max_attempts and _is_transient_stream_drop(error):
+                    if recorded.calls:
+                        recorded.calls[-1]['transient_error'] = True
+                    await asyncio.sleep(min(4.0, 1.0 * attempt))
+                    continue
+                raise
         if response.finish_reason == 'content_filter':
             raise ValueError(localized_message('模型未完成本次请求，请调整内容后重试'))
         if response.finish_reason == 'length':
@@ -412,7 +454,10 @@ async def generate(execution, facts: dict) -> dict:
 
     try:
         payload = await execute_step(params['task_id'], key, invoke, external=True,
-            external_started=lambda: not rejected and any(call['status'] != 'completed' for call in recorded.calls))
+            external_started=lambda: not rejected and any(
+                call['status'] != 'completed' and not call.get('transient_error')
+                for call in recorded.calls
+            ))
         child.status, child.response_data = 3, payload
         await child.save(update_fields=['status', 'response_data'])
         return payload

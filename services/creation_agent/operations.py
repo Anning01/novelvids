@@ -30,7 +30,7 @@ class CreationOperations:
     def __init__(self, service):
         self.service = service
         self.objects = service.objects
-        self.refs: dict[str, tuple[str, int]] = {}
+        self.refs: dict[str, tuple[str, int]] = dict(getattr(service, 'turn_refs', None) or {})
         self.created: set[tuple[str, int]] = set()
 
     async def ref(self, value, kind: str):
@@ -44,9 +44,10 @@ class CreationOperations:
         return object_id
 
     async def chapters(self, chapter_ids: list[int] | None):
-        ids = chapter_ids if chapter_ids is not None else [self.service.request.chapter_id]
-        if not ids or None in ids or len(ids) != len(set(ids)):
-            raise ValueError(localized_message('请指定不重复的适用章节'))
+        raw_ids = chapter_ids if chapter_ids else ([self.service.request.chapter_id] if self.service.request.chapter_id else [])
+        ids = [cid for cid in dict.fromkeys(raw_ids) if cid is not None]
+        if not ids:
+            raise ValueError(await self.service.scope.missing_chapter_message(plural=True))
         result = []
         for chapter_id in ids:
             chapter = await self.service.scope.chapter(chapter_id)
@@ -158,8 +159,10 @@ class CreationOperations:
         *,
         lock_unspecified_base: bool,
         prune_unmentioned: bool = True,
+        preserve_explicit_location: bool = False,
+        extra_text: str | None = None,
     ) -> dict:
-        if not asset_ids or not prompt_text or '@' not in prompt_text:
+        if not asset_ids or not prompt_text:
             return {'asset_ids': asset_ids, 'variant_bindings': bindings}
         from services.video.asset_resolver import _extract_asset_mentions, add_variant_binding
 
@@ -168,15 +171,35 @@ class CreationOperations:
             for asset in await Asset.filter(id__in=asset_ids).prefetch_related('variants')
         }
         ordered_assets = [loaded[aid] for aid in asset_ids if aid in loaded]
-        mentions = _extract_asset_mentions(prompt_text, ordered_assets)
-        if not mentions:
+        mentions = _extract_asset_mentions(prompt_text, ordered_assets) if '@' in prompt_text else []
+        search_text = f"{prompt_text}\n{extra_text or ''}"
+
+        plain_matched: list[Asset] = []
+        mentioned_ids = {asset.id for asset, _ in mentions}
+        for asset in ordered_assets:
+            if asset.id in mentioned_ids:
+                continue
+            tokens = [asset.canonical_name, *(asset.aliases or [])]
+            if any(isinstance(tok, str) and len(tok.strip()) >= 2 and tok.strip() in search_text for tok in tokens):
+                plain_matched.append(asset)
+
+        if not mentions and not plain_matched:
             return {'asset_ids': asset_ids, 'variant_bindings': bindings}
 
-        if prune_unmentioned:
+        if prune_unmentioned and mentions:
             kept_ids: list[int] = []
             for asset, _ in mentions:
                 if asset.id not in kept_ids:
                     kept_ids.append(asset.id)
+            for asset in plain_matched:
+                if asset.id not in kept_ids:
+                    kept_ids.append(asset.id)
+            if preserve_explicit_location:
+                explicit_locations = [asset for asset in ordered_assets if asset.asset_type == 2]
+                if len(explicit_locations) == 1 and explicit_locations[0].id not in kept_ids:
+                    kept_ids.append(explicit_locations[0].id)
+                    if explicit_locations[0] not in plain_matched:
+                        plain_matched.append(explicit_locations[0])
         else:
             kept_ids = list(asset_ids)
 
@@ -196,14 +219,110 @@ class CreationOperations:
                     add_variant_binding(auto_bindings, asset.id, matched.id if matched else None)
                 else:
                     add_variant_binding(auto_bindings, asset.id, None)
+            for asset in plain_matched:
+                key = str(asset.id)
+                if key not in next_bindings and key not in auto_bindings:
+                    add_variant_binding(auto_bindings, asset.id, None)
             next_bindings.update(auto_bindings)
 
         return {'asset_ids': kept_ids, 'variant_bindings': next_bindings}
 
+    async def _augment_new_scene_bindings(
+        self,
+        asset_ids: list[int],
+        variant_bindings: dict,
+        prompt_source: str | None,
+        description: str | None,
+        visible_names: list[str] | None = None,
+    ) -> dict:
+        """Auto-bind explicitly @-mentioned or visible project assets and uniquely matched scene locations."""
+        from services.video.asset_resolver import _extract_asset_mentions, add_variant_binding
+
+        combined_text = f"{description or ''}\n{prompt_source or ''}"
+        project_assets = await Asset.filter(
+            novel_id=self.objects.novel_id,
+            asset_type__in=[1, 2, 3],
+        ).prefetch_related('variants')
+        if not project_assets:
+            return {'asset_ids': asset_ids, 'variant_bindings': variant_bindings}
+
+        valid_assets = [
+            a for a in project_assets
+            if ((a.base_traits or '').strip() or (a.description or '').strip())
+        ]
+        next_ids = list(asset_ids)
+        next_bindings = dict(variant_bindings)
+
+        if prompt_source and '@' in prompt_source:
+            for asset, variant_name in _extract_asset_mentions(prompt_source, valid_assets):
+                if asset.id not in next_ids:
+                    next_ids.append(asset.id)
+                key = str(asset.id)
+                if key not in next_bindings:
+                    matched = next((v for v in asset.variants if v.name == variant_name), None) if variant_name else None
+                    add_variant_binding(next_bindings, asset.id, matched.id if matched else None)
+
+        if visible_names:
+            by_name = {a.canonical_name: a for a in valid_assets}
+            for raw_name in visible_names:
+                base_name = str(raw_name).split('#', 1)[0].strip().removeprefix('@').strip('{}')
+                asset = by_name.get(base_name)
+                if asset and asset.id not in next_ids:
+                    next_ids.append(asset.id)
+                    if str(asset.id) not in next_bindings:
+                        add_variant_binding(next_bindings, asset.id, None)
+
+        by_id = {a.id: a for a in valid_assets}
+        has_location = any(by_id.get(aid) and by_id[aid].asset_type == 2 for aid in next_ids)
+        if not has_location:
+            scene_assets = [a for a in valid_assets if a.asset_type == 2]
+            exact_matches = [
+                a for a in scene_assets
+                if any(
+                    isinstance(tok, str) and len(tok.strip()) >= 2 and tok.strip() in combined_text
+                    for tok in (a.canonical_name, *(a.aliases or []))
+                )
+            ]
+            if len(exact_matches) == 1:
+                loc = exact_matches[0]
+                next_ids.append(loc.id)
+                add_variant_binding(next_bindings, loc.id, None)
+
+        return {'asset_ids': next_ids, 'variant_bindings': next_bindings}
+
     async def bindings(self, scene: Scene, assets, variant_refs):
-        asset_ids = [await self.link_ref(value, 'asset') for value in assets] if assets is not None else (
-            await scene.assets.all().values_list('id', flat=True))
-        await self.objects.active_assets(asset_ids)
+        from services.video.asset_resolver import add_variant_binding
+
+        inferred_variants: list[AssetVariant] = []
+        if assets is not None:
+            asset_ids: list[int] = []
+            for value in assets:
+                resolved = self.service.resolve(value, self.refs, 'asset') if isinstance(value, str) and self.refs.get(value, (None,))[0] == 'asset' else None
+                if isinstance(value, str) and resolved is None and self.refs.get(value, (None,))[0] == 'variant':
+                    v_id = self.refs[value][1]
+                    v_obj = await self.objects.get('variant', v_id)
+                    await self.service.creative_target('variant', v_obj.id)
+                    inferred_variants.append(v_obj)
+                    if v_obj.asset_id not in asset_ids:
+                        asset_ids.append(v_obj.asset_id)
+                    continue
+                if isinstance(value, int) and not await Asset.filter(id=value, novel_id=self.objects.novel_id).exists():
+                    v_candidate = await AssetVariant.get_or_none(
+                        id=value,
+                        asset__novel_id=self.objects.novel_id,
+                        asset__deleted_at__isnull=True,
+                    )
+                    if v_candidate is not None:
+                        await self.service.creative_target('variant', v_candidate.id)
+                        inferred_variants.append(v_candidate)
+                        if v_candidate.asset_id not in asset_ids:
+                            asset_ids.append(v_candidate.asset_id)
+                        continue
+                aid = await self.link_ref(value, 'asset')
+                if aid not in asset_ids:
+                    asset_ids.append(aid)
+        else:
+            asset_ids = list(await scene.assets.all().values_list('id', flat=True))
         bindings = {str(key): value for key, value in ((scene.metadata or {}).get('asset_variant_ids') or {}).items()
                     if int(key) in asset_ids}
         if variant_refs is not None:
@@ -212,9 +331,11 @@ class CreationOperations:
                 variant_id = await self.link_ref(value, 'variant')
                 variant = await self.objects.get('variant', variant_id)
                 if variant.asset_id not in asset_ids:
-                    raise ValueError(localized_message('形态必须属于出镜设定'))
-                from services.video.asset_resolver import add_variant_binding
+                    asset_ids.append(variant.asset_id)
                 add_variant_binding(bindings, variant.asset_id, variant.id)
+        for v_obj in inferred_variants:
+            add_variant_binding(bindings, v_obj.asset_id, v_obj.id)
+        await self.objects.active_assets(asset_ids)
         return {'asset_ids': asset_ids, 'variant_bindings': bindings}
 
     @staticmethod
@@ -263,17 +384,70 @@ class CreationOperations:
                     if previous is None else legacy_params.get('prompt_language', 'zh'))
         legacy_params = {**legacy_params, 'prompt_language': language}
         if structure is not None:
-            candidate = SoraScenePromptConfig.model_validate({**structure.model_dump(), 'sequence': scene.sequence,
-                **(visual.model_dump(exclude_unset=True) if visual else {}),
-                'duration': f'{scene.duration:g}s', 'description': scene.description})
+            from schemas.scene_normalization import normalize_scene_structure_dict
+            rescale_from = (
+                previous.duration
+                if previous is not None and abs(float(scene.duration) - float(previous.duration)) > 1e-3
+                and not (visual and ('actions' in visual.model_fields_set or 'dialogue' in visual.model_fields_set or 'narration' in visual.model_fields_set))
+                else None
+            )
+            merged_dict = normalize_scene_structure_dict(
+                {
+                    **structure.model_dump(),
+                    'sequence': scene.sequence,
+                    **(visual.model_dump(exclude_unset=True) if visual else {}),
+                    'description': scene.description,
+                },
+                scene.duration,
+                fallback_description=scene.description or '',
+                sequence=scene.sequence,
+                fill_defaults=previous is None,
+                rescale_from=rescale_from,
+            )
+            candidate = SoraScenePromptConfig.model_validate(merged_dict)
         elif visual is not None or previous is not None:
+            from schemas.scene_normalization import normalize_scene_structure_dict
             old = previous or scene
             candidate = current_storyboard_structure(prompt=old.prompt, params=old.prompt_params or {}, sequence=old.sequence,
                 description=old.description, duration=old.duration, entities=entities, strategy=strategy)
             if candidate:
-                candidate = SoraScenePromptConfig.model_validate({**candidate.model_dump(),
-                    **(visual.model_dump(exclude_unset=True) if visual else {}),
-                    'sequence': scene.sequence, 'duration': f'{scene.duration:g}s', 'description': scene.description})
+                rescale_from = (
+                    old.duration
+                    if abs(float(scene.duration) - float(old.duration)) > 1e-3
+                    and not (visual and ('actions' in visual.model_fields_set or 'dialogue' in visual.model_fields_set or 'narration' in visual.model_fields_set))
+                    else None
+                )
+                merged_dict = normalize_scene_structure_dict(
+                    {
+                        **candidate.model_dump(),
+                        **(visual.model_dump(exclude_unset=True) if visual else {}),
+                        'sequence': scene.sequence,
+                        'description': scene.description,
+                    },
+                    scene.duration,
+                    fallback_description=scene.description or '',
+                    sequence=scene.sequence,
+                    fill_defaults=False,
+                    rescale_from=rescale_from,
+                )
+                candidate = SoraScenePromptConfig.model_validate(merged_dict)
+            elif visual is not None and (
+                not (old.prompt or '').strip()
+                or (
+                    bool(visual.visual_prose or visual.segments)
+                    and bool(visual.actions or visual.segments)
+                    and bool(visual.environment)
+                    and bool(visual.shot_size_and_camera)
+                )
+            ):
+                merged_dict = normalize_scene_structure_dict(
+                    visual.model_dump(exclude_unset=True),
+                    scene.duration,
+                    fallback_description=scene.description or '',
+                    sequence=scene.sequence,
+                    fill_defaults=True,
+                )
+                candidate = SoraScenePromptConfig.model_validate(merged_dict)
             elif visual is not None:
                 if visual.model_fields_set == {'reference_only_types'}:
                     prompt = scene.prompt or ''
@@ -298,7 +472,14 @@ class CreationOperations:
             import json
 
             if previous is not None and legacy_params.get('rendering_version') == 'agent-skills-v1' and legacy_params.get('prompt_contract_version') != 2:
-                raise ValueError(localized_message('当前是历史手工提示词；请提交完整 prompt 或精确片段替换，保留已有画面和声音'))
+                if visual is not None and visual.model_fields_set != {'reference_only_types'}:
+                    raise ValueError(localized_message('当前是历史手工提示词；请提交完整 prompt 或精确片段替换，保留已有画面和声音'))
+                candidate = None
+        if use_skill_contract and execution and candidate and prompt is None and "storyboard_contract" in execution.snapshot.contents:
+            from schemas.agent_workflow import StructuredSkillStoryboard
+            from services.storyboard.validation import prepare_skill_storyboard
+            import json
+
             data = candidate.model_dump(exclude={'prompt'})
             if previous is None and structure is not None and 'reference_only_types' not in structure.model_fields_set:
                 data.pop('reference_only_types', None)
@@ -375,7 +556,17 @@ class CreationOperations:
             raw_bindings['variant_bindings'],
             prompt_source,
             lock_unspecified_base=True,
+            preserve_explicit_location=bool(operation.assets),
+            extra_text=operation.description,
         )
+        if operation.structure is not None:
+            resolved_bindings = await self._augment_new_scene_bindings(
+                resolved_bindings['asset_ids'],
+                resolved_bindings['variant_bindings'],
+                prompt_source,
+                operation.description,
+                visible_names=operation.structure.visible_asset_names,
+            )
         await write_fields(self.objects, target, resolved_bindings)
         await self.scene_prompt(target, prompt=operation.prompt, structure=operation.structure)
         self.refs[operation.client_ref] = ('scene', target.id)
@@ -394,22 +585,82 @@ class CreationOperations:
             sequence=previous.sequence, description=previous.description, duration=previous.duration,
             entities=old_entities, strategy=old_strategy)
         fields = operation.fields
+        if fields.duration is not None:
+            from models.novel import Novel
+            project = await Novel.get(id=self.objects.novel_id)
+            if fields.duration > project.shot_duration_max:
+                raise ValueError(
+                    f"镜头时长超过项目的单分镜最长时长（当前项目上限 {project.shot_duration_max} 秒），请将时长设为不超过 {project.shot_duration_max} 秒或拆分为多个连续镜头"
+                )
         if fields.prompt is not None and ('scene', target.id) in self.service.partial_prompts:
             raise ValueError(localized_message('当前提示词只读取了片段，请使用精确片段替换以保留未读取的内容'))
         if fields.prompt_replacements is not None:
-            fields = fields.model_copy(update={'prompt': replace_prompt_fragments(target.prompt or '', fields.prompt_replacements)})
+            rebased_replacements = await self._rebase_alias_replacements(target, fields.prompt_replacements)
+            active_replacements = [r for r in rebased_replacements if r.old != r.new]
+            replaced_structure = (
+                self._apply_replacements_to_structure(old_structure, active_replacements)
+                if old_structure is not None and active_replacements
+                else None
+            )
+            if old_structure is not None and not active_replacements:
+                pass
+            elif replaced_structure is not None:
+                old_structure = replaced_structure
+            else:
+                try:
+                    next_prompt = (
+                        replace_prompt_fragments(
+                            target.prompt or '',
+                            active_replacements,
+                            allow_multi_match_min_len=4,
+                        )
+                        if active_replacements
+                        else (target.prompt or '')
+                    )
+                except ValueError as exc:
+                    raise ValueError(f"第 {target.sequence} 镜：{exc}") from None
+                fields = fields.model_copy(update={'prompt': next_prompt})
         updates = fields.model_dump(exclude_unset=True, include={'description', 'duration'})
         if fields.assets is not None or fields.variant_refs is not None:
+            import json as _json
             from prompts.creation_agent import without_prompt_definitions
             await self.service._check_creation_context(target.chapter_id)
             raw_bindings = await self.bindings(target, fields.assets, fields.variant_refs)
-            updates.update(await self._reconcile_prompt_bindings(
+            visual_source = (
+                _json.dumps(fields.visual.model_dump(exclude_unset=True), ensure_ascii=False)
+                if fields.visual is not None
+                else None
+            )
+            reconciled = await self._reconcile_prompt_bindings(
                 raw_bindings['asset_ids'],
                 raw_bindings['variant_bindings'],
-                fields.prompt if fields.prompt is not None else without_prompt_definitions(target.prompt or ''),
+                fields.prompt if fields.prompt is not None else (visual_source or without_prompt_definitions(target.prompt or '')),
                 lock_unspecified_base=fields.assets is not None,
                 prune_unmentioned=fields.prompt is not None,
-            ))
+                preserve_explicit_location=fields.assets is not None,
+                extra_text=fields.description or target.description,
+            )
+            if fields.visual is not None:
+                reconciled = await self._augment_new_scene_bindings(
+                    reconciled['asset_ids'],
+                    reconciled['variant_bindings'],
+                    visual_source,
+                    fields.description or target.description,
+                )
+            updates.update(reconciled)
+        elif fields.visual is not None:
+            import json as _json
+            current_bindings = await self.bindings(target, None, None)
+            visual_source = _json.dumps(fields.visual.model_dump(exclude_unset=True), ensure_ascii=False)
+            augmented = await self._augment_new_scene_bindings(
+                current_bindings['asset_ids'],
+                current_bindings['variant_bindings'],
+                visual_source,
+                fields.description or target.description,
+            )
+            if augmented['asset_ids'] != current_bindings['asset_ids']:
+                await self.service._check_creation_context(target.chapter_id)
+                updates.update(augmented)
         elif fields.prompt is not None and 'prompt_replacements' not in operation.fields.model_fields_set:
             current_bindings = await self.bindings(target, None, None)
             reconciled = await self._reconcile_prompt_bindings(
@@ -428,7 +679,8 @@ class CreationOperations:
                 if (
                     (fields.assets is not None or fields.variant_refs is not None)
                     and fields.prompt is None
-                    and localized_message('Prompt 引用了未提供的资产，请使用当前目标已有的资产引用') in str(exc)
+                    and fields.visual is None
+                    and 'Prompt 引用了未提供的资产' in str(exc)
                 ):
                     raise ValueError(localized_message('当前是历史手工提示词；改变出镜关系时请同时提交完整 prompt，移除旧引用并保留当前画面和声音')) from None
                 raise
@@ -488,6 +740,109 @@ class CreationOperations:
         await write_fields(self.objects, target, updates)
         return [await self.record(kind, target, 'update', before), *reference_changes]
 
+    _RENDERED_LABEL_PREFIX = re.compile(
+        r'^(?:【[^】]{1,12}】\s*)?'
+        r'(?:视觉风格|初始画面|同步声音|环境音|人声时间轴|景别与机位|时间与环境|空间关系|画面总述|摄影与镜头|光影与调色|运镜设计|转场衔接|特效限制|允许效果)\s*[：:]\s*'
+    )
+
+    @classmethod
+    def _apply_replacements_to_structure(
+        cls,
+        structure: SoraScenePromptConfig,
+        replacements,
+    ) -> SoraScenePromptConfig | None:
+        raw = structure.model_dump(exclude={'prompt'})
+
+        def count_in_node(node, needle: str) -> int:
+            if isinstance(node, str):
+                return node.count(needle)
+            if isinstance(node, list):
+                return sum(count_in_node(child, needle) for child in node)
+            if isinstance(node, dict):
+                return sum(count_in_node(child, needle) for key, child in node.items() if key != 'sequence')
+            return 0
+
+        normalized_pairs: list[tuple[str, str]] = []
+        seen_olds: set[str] = set()
+        for item in replacements:
+            old_str, new_str = item.old, item.new
+            cnt = count_in_node(raw, old_str)
+            if cnt == 0:
+                m_old = cls._RENDERED_LABEL_PREFIX.match(old_str)
+                if m_old:
+                    stripped_old = old_str[m_old.end():].rstrip('；; ')
+                    m_new = cls._RENDERED_LABEL_PREFIX.match(new_str)
+                    stripped_new = (new_str[m_new.end():] if m_new else new_str).rstrip('；; ')
+                    if stripped_old and count_in_node(raw, stripped_old) > 0:
+                        old_str, new_str = stripped_old, stripped_new
+                        cnt = count_in_node(raw, old_str)
+            if cnt == 0:
+                return None
+            if cnt > 1 and len(old_str.strip()) < 2:
+                return None
+            if old_str != new_str and old_str not in seen_olds:
+                seen_olds.add(old_str)
+                normalized_pairs.append((old_str, new_str))
+
+        if not normalized_pairs:
+            return structure
+
+        def replace_in_node(node):
+            if isinstance(node, str):
+                return replace_in_str(node)
+            if isinstance(node, list):
+                return [replace_in_node(child) for child in node]
+            if isinstance(node, dict):
+                return {key: (val if key == 'sequence' else replace_in_node(val)) for key, val in node.items()}
+            return node
+
+        def replace_in_str(text: str) -> str:
+            spans = []
+            for old_val, new_val in normalized_pairs:
+                start = 0
+                while True:
+                    idx = text.find(old_val, start)
+                    if idx < 0:
+                        break
+                    end = idx + len(old_val)
+                    if any(idx < o_end and o_start < end for o_start, o_end, _ in spans):
+                        raise ValueError(localized_message('替换片段不能重叠'))
+                    spans.append((idx, end, new_val))
+                    start = end
+            for s, e, new_val in sorted(spans, reverse=True):
+                text = text[:s] + new_val + text[e:]
+            return text
+
+        updated = replace_in_node(raw)
+        return SoraScenePromptConfig.model_validate(updated)
+
+    async def _rebase_alias_replacements(self, scene: Scene, replacements):
+        prompt = scene.prompt or ''
+        linked_assets = await scene.assets.all()
+        alias_pairs: list[tuple[str, str]] = []
+        for asset in linked_assets:
+            for alias in (asset.aliases or []):
+                if isinstance(alias, str) and alias.strip() and alias.strip() != asset.canonical_name:
+                    alias_pairs.append((alias.strip(), asset.canonical_name))
+        if not alias_pairs:
+            return replacements
+        rebased = []
+        for item in replacements:
+            if prompt.count(item.old) == 1:
+                rebased.append(item)
+                continue
+            candidate_old = item.old
+            for old_alias, canonical in alias_pairs:
+                candidate_old = candidate_old.replace(f'@{{{old_alias}}}', f'@{{{canonical}}}')
+                candidate_old = candidate_old.replace(f'@{{{old_alias}#', f'@{{{canonical}#')
+            if candidate_old == item.new and item.new and item.new in prompt:
+                continue
+            if candidate_old != item.old and prompt.count(candidate_old) == 1:
+                rebased.append(item.model_copy(update={'old': candidate_old}))
+            else:
+                rebased.append(item)
+        return rebased
+
     async def rename_references(self, target: Asset | AssetVariant, new_name: str):
         changes = []
         asset = target if isinstance(target, Asset) else await self.objects.get('asset', target.asset_id)
@@ -501,7 +856,8 @@ class CreationOperations:
                 variant=target.name if isinstance(target, AssetVariant) else None)
             if not updates:
                 continue
-            await self.service.checked('scene', scene.id, self.created, write=False)
+            if ('scene', scene.id) in self.service.observed:
+                await self.service.checked('scene', scene.id, self.created, write=False)
             await self.objects.ensure_idle('scene', scene)
             await write_fields(self.objects, scene, updates)
             changes.append(await self.record('scene', scene, 'update', before))

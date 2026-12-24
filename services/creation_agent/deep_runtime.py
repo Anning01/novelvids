@@ -17,25 +17,30 @@ from langsmith import tracing_context
 class BusinessToolsOnly(AgentMiddleware):
     """Keep the host's tool allowlist authoritative, including hallucinated calls."""
 
-    def __init__(self, names: set[str]):
+    def __init__(self, names: set[str], repair_tracker=None):
         self.names = names
+        self.repair_tracker = repair_tracker
 
     async def awrap_model_call(self, request, handler):
         return await handler(request.override(tools=[tool for tool in request.tools if
             (tool.get('name') if isinstance(tool, dict) else tool.name) in self.names]))
 
     async def awrap_tool_call(self, request, handler):
-        if request.tool_call['name'] not in self.names:
-            return ToolMessage(content='Tool is not permitted', status='error',
+        tool_name = request.tool_call['name']
+        if tool_name not in self.names:
+            content = 'Tool is not permitted'
+            if self.repair_tracker is not None:
+                content = await self.repair_tracker.record_failure(tool_name, '所调用的工具未授权或不存在')
+            return ToolMessage(content=content, status='error',
                                tool_call_id=request.tool_call['id'])
         return await handler(request)
 
 
-def create_runtime(*, model, tools, instructions, checkpointer, summarization=None):
+def create_runtime(*, model, tools, instructions, checkpointer, summarization=None, repair_tracker=None):
     """Supply a per-user checkpointer and validated business tools at the Python boundary."""
     backend = StateBackend()
     middleware = [FilesystemMiddleware(backend=backend, tools=['read_file']),
-                  BusinessToolsOnly({'read_file', *(tool.name for tool in tools)})]
+                  BusinessToolsOnly({'read_file', *(tool.name for tool in tools)}, repair_tracker=repair_tracker)]
     if summarization is not None:
         middleware.append(SummarizationMiddleware(model=model, backend=backend, **summarization))
     return create_deep_agent(model=model, tools=tools, system_prompt=instructions,

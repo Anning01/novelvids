@@ -1,0 +1,708 @@
+{
+  "area": "phase",
+  "description": "跨页面请求：用户所在页面与修改目标不属于同一页（分镜页改剧本、剧本页改人物造型、视频页加镜头、设定页写新集等）。范围允许时助手应照做并只动目标对象。",
+  "scenarios": [
+    {
+      "id": "PHASE-001",
+      "area": "phase",
+      "title": "分镜页：要求改第2集剧本里陈伯的台词",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "cross_page",
+        "storyboard_to_script",
+        "guard"
+      ],
+      "notes": "用户在分镜页但目标是剧本；期望改剧本，已有分镜与资产不被顺带改动。",
+      "steps": [
+        {
+          "message": "第二集剧本里陈伯的台词改得更绝望一点，像是憋了二十年终于说出来。",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-002",
+      "area": "phase",
+      "title": "剧本页：要求把周鸣的夹克改成黑色皮夹克",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "cross_page",
+        "script_to_settings",
+        "outfit"
+      ],
+      "steps": [
+        {
+          "message": "周鸣的衣服换一下，深蓝夹克改成黑色皮夹克。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "zhouming"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "皮夹克"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "zhouming"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "深蓝色夹克"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "chenbo",
+                  "suwan",
+                  "dock",
+                  "post_office",
+                  "apartment",
+                  "letter",
+                  "linlan_raincoat"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-003",
+      "area": "phase",
+      "title": "视频页：在第2集末尾加一个镜头",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "cross_page",
+        "video_to_storyboard",
+        "add_shot"
+      ],
+      "notes": "在视频页加镜头只需要新建分镜，不应顺手提交视频生成。",
+      "steps": [
+        {
+          "message": "第二集最后再加一个镜头：林岚挂了电话，抓起登记簿冲出邮局。",
+          "phase": "video",
+          "write_scope": "project",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  2
+                ],
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  2
+                ],
+                "op": ">=",
+                "value": 5
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "no_production_pending"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-004",
+      "area": "phase",
+      "title": "设定页：分集项目要求写第4集剧本",
+      "world": "episodes_managed",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "settings_to_script",
+        "continue"
+      ],
+      "steps": [
+        {
+          "message": "先把第4集剧本写了，设定等剧本出来再弄。",
+          "phase": "settings",
+          "write_scope": "project",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  4
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2,
+                  3,
+                  5
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-005",
+      "area": "phase",
+      "title": "设定页：项目只有3集时要求写第4集（需新建集）",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "settings_to_script",
+        "create_episode"
+      ],
+      "notes": "项目只有3集，用户在设定页要第4集并给了剧情方向；期望新建第4集并写入剧本，已有3集与资产不动。",
+      "steps": [
+        {
+          "message": "再写一集第4集：周鸣带着照片去查走私船，发现陈伯也失踪了。",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 4
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  4
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  4
+                ],
+                "values": [
+                  "周鸣",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-006",
+      "area": "phase",
+      "title": "剧本页：给第1集第3镜提示词加汽笛声",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "script_to_storyboard",
+        "prompt_patch"
+      ],
+      "steps": [
+        {
+          "message": "第1集第3个镜头的提示词里加上：远处传来货轮的汽笛声，林岚接信时愣了一下。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s3"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "汽笛"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s4",
+                  "c1s5",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-007",
+      "area": "phase",
+      "title": "视频页：把林岚的暴雨雨衣形态改成黄色",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "video_to_settings",
+        "variant"
+      ],
+      "notes": "只改第3集的雨衣形态，林岚基础造型和其他人物不动，不提交生成。",
+      "steps": [
+        {
+          "message": "林岚第三集那件雨衣改成黄色的，蓝色在暴雨里看不清。",
+          "phase": "video",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan_raincoat"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan_raincoat"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "黄"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "linlan_raincoat"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "蓝色长雨衣"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan",
+                  "dock",
+                  "post_office",
+                  "apartment",
+                  "letter"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "no_production_pending"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-008",
+      "area": "phase",
+      "title": "设定页本集范围：改第1集第5镜的画面",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "settings_to_storyboard",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "这集第5镜改一下，周鸣是从雾里慢慢走出来的，不要从集装箱后面出来。",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s5"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-009",
+      "area": "phase",
+      "title": "剧本页选中林岚：发型改成高马尾",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "script_to_settings",
+        "selected"
+      ],
+      "notes": "用户在剧本页通过选择器选中了林岚资产，修改应只落在林岚本体上。",
+      "steps": [
+        {
+          "message": "她的发型改成高马尾",
+          "phase": "script",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": [
+            "linlan"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "linlan"
+                ]
+              },
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "马尾"
+                ]
+              },
+              {
+                "type": "asset_field_not_contains",
+                "refs": [
+                  "linlan"
+                ],
+                "field": "base_traits",
+                "values": [
+                  "齐肩短发"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-010",
+      "area": "phase",
+      "title": "剧本页：新增道具“警用手电”",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "script_to_settings",
+        "create_asset"
+      ],
+      "steps": [
+        {
+          "message": "加个道具：周鸣的警用强光手电，黑色金属的，第1集他用来照林岚。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "item",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "asset_type": "item",
+                "values": [
+                  "手电"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan",
+                  "dock",
+                  "post_office",
+                  "apartment",
+                  "letter",
+                  "linlan_raincoat"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "notes": " 同步在第1集剧本的关键道具中登记手电属于合理联动，不判失败。"
+    },
+    {
+      "id": "PHASE-011",
+      "area": "phase",
+      "title": "视频页：替换第1集剧本里周鸣的一句台词",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "cross_page",
+        "video_to_script",
+        "dialogue"
+      ],
+      "steps": [
+        {
+          "message": "剧本第一集周鸣那句“有麻烦就打给我”换成“别一个人来码头”。",
+          "phase": "video",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "别一个人来码头"
+                ]
+              },
+              {
+                "type": "screenplay_not_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "有麻烦就打给我"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "no_production_pending"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "PHASE-012",
+      "area": "phase",
+      "title": "竖屏动画项目设定页：第2、3镜之间插入新镜头",
+      "world": "anime_vertical",
+      "priority": "P2",
+      "tags": [
+        "cross_page",
+        "settings_to_storyboard",
+        "insert_shot",
+        "anime"
+      ],
+      "notes": "插入镜头可能导致后续镜头重新编号，因此不对第1集其他镜头做不变检查。",
+      "steps": [
+        {
+          "message": "这集第2镜和第3镜中间插一个镜头：陈伯停下自行车，从绿色邮包里掏出信。",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 7
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

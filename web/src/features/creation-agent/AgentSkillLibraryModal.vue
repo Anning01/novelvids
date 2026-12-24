@@ -23,6 +23,7 @@ const props = defineProps<{
   open: boolean
   activeTask: TextTask | null
   selectedSkillId?: number
+  selectedSkillTask?: TextTask | null
   disabled?: boolean
 }>()
 
@@ -69,10 +70,9 @@ const allSkills = computed<CreativeSkill[]>(() =>
 const activeEffectiveTask = computed(() => props.activeTask)
 
 function isSkillSelected(skill: CreativeSkill): boolean {
-  if (props.selectedSkillId !== undefined) {
-    return skill.id === props.selectedSkillId && (!activeEffectiveTask.value || skill.task === activeEffectiveTask.value)
-  }
-  return Boolean(activeEffectiveTask.value && skill.task === activeEffectiveTask.value && skill.id === defaultByTask.value[skill.task])
+  if (props.selectedSkillId === undefined) return false
+  const targetTask = props.selectedSkillTask ?? activeEffectiveTask.value
+  return skill.id === props.selectedSkillId && (!targetTask || skill.task === targetTask)
 }
 
 const pinnedSkills = computed(() => allSkills.value.filter(isSkillSelected))
@@ -139,20 +139,8 @@ async function toggleSkill(skill: CreativeSkill) {
     emit('clear')
     return
   }
-  savingId.value = skill.id
-  error.value = ''
-  try {
-    if (defaultByTask.value[skill.task] !== skill.id) {
-      await skillsApi.setDefault(skill.task, skill.id)
-      defaultByTask.value = { ...defaultByTask.value, [skill.task]: skill.id }
-    }
-    emit('select', { skill, task: skill.task })
-    notice.success(tr('已选用技能：{p0}', { p0: skill.name }))
-  } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : tr('切换默认技能失败')
-  } finally {
-    savingId.value = null
-  }
+  emit('select', { skill, task: skill.task })
+  notice.success(tr('已选用技能：{p0}', { p0: skill.name }))
 }
 
 function selectView(next: 'all' | 'pinned' | 'custom') {
@@ -363,7 +351,7 @@ onBeforeUnmount(() => {
 
               <footer class="agent-skill-library-footer">
                 <span>{{ tr('共 {p0} 个技能', { p0: visibleSkills.length }) }}</span>
-                <span>{{ tr('选用后自动作为该工序默认技能，也可在输入框输入 / 快速唤出') }}</span>
+                <span>{{ tr('默认按关键字自动触发技能；也可点此指定本轮技能，或在输入框输入 / 快速选择') }}</span>
               </footer>
             </div>
           </section>

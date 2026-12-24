@@ -136,26 +136,69 @@ async def test_step_scoped_skill_injection_image_edit_tool_and_media_receipts(mo
     assert not is_scene_prompt_run(request.model_copy(update={'message': '修改这张分镜图片，加上火把'}))
     assert not is_scene_prompt_run(request.model_copy(update={'message': '把这个镜头拆成两个分镜'}))
 
-    # 2. Downloaded custom skill for current step is automatically resolved & mounted
-    custom = await user_skills.save_skill(42, user_skills.package_from_input(SimpleNamespace(
-        files=None,
-        task='storyboard',
-        instructions='按港风警匪片快切节奏设计每个镜头。',
-        references=[SimpleNamespace(model_dump=lambda: {'name': '港风运镜', 'content': '手持变焦与霓虹反光'})],
-        description='港风快切分镜',
-    )) if False else __import__('schemas.user_skill', fromlist=['UserSkillInput']).UserSkillInput(
+    # 2. When user does NOT specify skill_id, NO active_step_skill is force-injected;
+    #    instead all builtin + custom skills are mounted in /skills/ for Codex-style keyword auto-triggering.
+    from services.creation_agent.deep_execution import runtime_extra_skill_files, skill_files
+    from utils.skill_package import entry_metadata
+
+    custom = await user_skills.save_skill(42, __import__('schemas.user_skill', fromlist=['UserSkillInput']).UserSkillInput(
         task='storyboard',
         name='港风快切分镜',
         description='港风警匪片节奏',
         instructions='按港风警匪片快切节奏设计每个镜头。',
     ))
     await user_skills.set_default(42, 'storyboard', custom['id'])
-    active_summary, mounted = await resolve_active_step_skill(42, 'storyboard', request)
+
+    no_forced_summary, no_forced_mount = await resolve_active_step_skill(42, 'storyboard', request)
+    assert no_forced_summary is None
+    assert no_forced_mount == {}
+
+    def _file_text(file_data: dict) -> str:
+        c = file_data['content']
+        return '\n'.join(c) if isinstance(c, list) else c
+
+    base_tree = skill_files()
+    extra_tree = await runtime_extra_skill_files(42, reserved_paths=set(base_tree))
+    full_tree = {**base_tree, **extra_tree}
+    for expected_slug in (
+        'novelvids-story',
+        'novelvids-screenplay',
+        'novelvids-assets',
+        'novelvids-storyboard',
+        'novelvids-storyboard-v15',
+        'novelvids-image',
+        'novelvids-video',
+        'sd25-pe',
+        'sd2-pe',
+        'h3-prompt-writing',
+        'wan3-pe',
+        'happywan-pe',
+    ):
+        skill_path = f'/skills/{expected_slug}/SKILL.md'
+        assert skill_path in full_tree
+        meta, _ = entry_metadata(_file_text(full_tree[skill_path]))
+        assert meta['name'] == expected_slug
+
+    # Custom skill is mounted both at /user_skills/skill-{id}/SKILL.md and inside /skills/<matching-slug>/SKILL.md
+    assert f"/user_skills/skill-{custom['id']}/SKILL.md" in full_tree
+    custom_skill_paths = [
+        p for p in full_tree
+        if p.startswith('/skills/') and p.endswith('/SKILL.md') and '港风警匪片快切节奏' in _file_text(full_tree[p])
+    ]
+    assert len(custom_skill_paths) == 1
+    custom_slug = custom_skill_paths[0].split('/')[2]
+    custom_meta, _ = entry_metadata(_file_text(full_tree[custom_skill_paths[0]]))
+    assert custom_meta['name'] == custom_slug
+
+    # When user EXPLICITLY selects skill_id in the assistant, it IS injected for that turn
+    explicit_req = request.model_copy(update={'skill_id': custom['id'], 'skill_task': 'storyboard'})
+    active_summary, mounted = await resolve_active_step_skill(42, 'storyboard', explicit_req)
     assert active_summary is not None
     assert active_summary['id'] == custom['id']
+    assert active_summary['explicitly_selected'] is True
     assert active_summary['name'] == '港风快切分镜'
     assert '港风警匪片快切节奏' in active_summary['instructions']
-    assert '/skills/active-step-skill/SKILL.md' in mounted
+    assert '/pinned_skill/SKILL.md' in mounted
 
     # 3. Direct modify_image tool preserves existing main_image as input reference & produces rich input->output receipt
     novel = await Novel.get(id=(await Chapter.get(id=request.chapter_id)).novel_id)
@@ -189,6 +232,7 @@ async def test_step_scoped_skill_injection_image_edit_tool_and_media_receipts(mo
         )
 
     from controllers.asset import asset_controller
+    from schemas.agent_workflow import ProductionIntent
     monkeypatch.setattr(asset_controller, 'reference', fake_reference)
 
     asset_request = request.model_copy(update={
@@ -196,6 +240,9 @@ async def test_step_scoped_skill_injection_image_edit_tool_and_media_receipts(mo
         'message': '把衣服改成玄色劲装，重新生成图片',
         'targets': [AgentTarget(kind='asset', id=asset.id)],
         'write_scope': 'selected',
+        'production_intents': [
+            ProductionIntent(operation='image', target_id=asset.id, request_id=uuid4()),
+        ],
     })
     service = CreationChanges(
         novel_id=novel.id,

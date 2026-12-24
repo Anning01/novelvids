@@ -295,7 +295,15 @@ def capabilities_for_config(config_or_type) -> ImageModelCapabilities:
             if isinstance(options, dict):
                 base = apply_image_capability_overrides(base, options.get("capability_overrides"))
             return base
-        base = capabilities_for(model_type)
+        try:
+            base = capabilities_for(model_type)
+        except HTTPException:
+            if raw is None:
+                raise
+            try:
+                base = platform_image_capabilities(raw)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=localized_message('该生图配置未选择受支持的模型类型')) from exc
         if api_protocol and api_protocol not in {"openai_compatible", "volcengine_ark", "openrouter_compatible", "novelvids"}:
             base = replace(base, max_reference_images=0)
         if isinstance(options, dict):

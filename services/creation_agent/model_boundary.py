@@ -21,13 +21,16 @@ class ModelOutputLimitError(ValueError):
 
 
 def main_request_count(calls) -> int:
-    """Requests charged against request_limit; summary compression runs on a separate budget."""
-    return sum(call.get('phase', 'main') != 'summary' for call in calls)
+    """Requests charged against request_limit; summary compression and transient transport drops do not consume it."""
+    return sum(
+        call.get('phase', 'main') != 'summary' and not call.get('transient_error')
+        for call in calls
+    )
 
 
 class RecordedAgentModel(WrapperModel):
     def __init__(self, model, *, message: AgentMessage, before_request, max_characters: int | None,
-                 request_limit: int | None = None, total_tokens_limit: int | None = None, limits: AgentConfiguration | None = None, on_compact=None, on_activity=None, repair_root=None, stage='conversation', manage_context=True, repair_attempts=1):
+                 request_limit: int | None = None, total_tokens_limit: int | None = None, limits: AgentConfiguration | None = None, on_compact=None, on_activity=None, repair_root=None, stage='conversation', manage_context=True, repair_attempts=1, repair_tracker=None):
         super().__init__(model)
         self.manage_context = manage_context
         self.message = message
@@ -35,6 +38,7 @@ class RecordedAgentModel(WrapperModel):
         self.repair_root = repair_root
         self.stage = stage
         self.repair_attempts = repair_attempts
+        self.repair_tracker = repair_tracker
         self.before_request = before_request
         self.max_characters = max_characters
         self.calls = list((message.usage or {}).get("calls", []))
@@ -63,8 +67,11 @@ class RecordedAgentModel(WrapperModel):
                         await failure_checkpoint(self.repair_root, self.message.id,
                             [{'code': 'output_length'}], stage=self.stage)
                         raise ModelOutputLimitError(localized_message('模型本次输出达到上限，未能完成要求。请在助手设置提高单次输出上限，或切换模型后重试。'))
-                    await failure_checkpoint(self.repair_root, self.message.id, issues, stage=self.stage)
-                    await claim_repair(self.repair_root, issues, attempts=self.repair_attempts)
+                    if self.repair_tracker is None:
+                        await failure_checkpoint(self.repair_root, self.message.id, issues, stage=self.stage)
+                        await claim_repair(self.repair_root, issues, attempts=self.repair_attempts)
+            if self.repair_tracker is not None:
+                self.repair_tracker.raise_if_exhausted()
         if self.request_limit is not None and self.main_requests >= self.request_limit:
             raise ValueError(localized_message('本轮模型调用次数已达到配置上限'))
         used = sum(call.get('usage', {}).get('input_tokens', 0) + call.get('usage', {}).get('output_tokens', 0) for call in self.calls)
@@ -141,7 +148,12 @@ class RecordedAgentModel(WrapperModel):
         return any(code in body for code in ('context_length_exceeded', 'context_window_exceeded', 'maximum context length'))
 
     async def request(self, messages, model_settings, model_request_parameters):
+        import asyncio
+        from services.creation_agent.deep_model import _is_transient_stream_drop
+
         messages = await self.budget.prepare(messages, model_request_parameters) if self.manage_context else messages
+        transient_attempts = 0
+        max_transient_attempts = 4
         while True:
             call = billing_context = None
             response = None
@@ -149,13 +161,26 @@ class RecordedAgentModel(WrapperModel):
                 async with model_slots.hold((getattr(self.message, 'model_snapshot', None) or {}).get('id')):
                     call, started = await self._begin(messages, model_request_parameters)
                     billing_context = active_model_call.set((self.message, call))
-                    response = await self.wrapped.request(messages, model_settings, model_request_parameters)
+                    candidate = await self.wrapped.request(messages, model_settings, model_request_parameters)
+                    if (
+                        not getattr(candidate, 'parts', None)
+                        and getattr(candidate, 'finish_reason', None) not in {'length', 'content_filter'}
+                    ):
+                        raise RuntimeError('Streamed response ended without content or tool calls')
+                    response = candidate
                     return response
             except Exception as exc:
-                if not self.manage_context or self.overflow_retried or not self._is_context_overflow(exc):
-                    raise
-                self.overflow_retried = True
-                messages = await self.budget.prepare(messages, model_request_parameters, force=True)
+                if self.manage_context and not self.overflow_retried and self._is_context_overflow(exc):
+                    self.overflow_retried = True
+                    messages = await self.budget.prepare(messages, model_request_parameters, force=True)
+                    continue
+                transient_attempts += 1
+                if transient_attempts < max_transient_attempts and _is_transient_stream_drop(exc):
+                    if call is not None:
+                        call['transient_error'] = True
+                    await asyncio.sleep(min(4.0, 1.0 * transient_attempts))
+                    continue
+                raise
             finally:
                 if billing_context is not None:
                     active_model_call.reset(billing_context)

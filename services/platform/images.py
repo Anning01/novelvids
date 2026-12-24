@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, field_v
 
 from auth.models import PlatformCallReceipt
 from services.image_generation.adapters import ImageGenerationInput, image_protocol_adapter
-from services.image_generation.capabilities import capabilities_for, validate_protocol, validate_selection
+from services.image_generation.capabilities import capabilities_for_config, validate_protocol, validate_selection
 from services.platform.calls import CALL_TIMEOUT, admit, record_measurement
 from services.platform.http_contract import UpstreamResponseError
 
@@ -60,7 +60,7 @@ class ImageRequest(BaseModel):
 
 
 def selection(config, body):
-    caps = capabilities_for(config.image_model_type)
+    caps = capabilities_for_config(config)
     size = body.get("size")
     if size == "auto":
         size = None

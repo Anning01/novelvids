@@ -134,6 +134,7 @@ it.each([['screenplay', '剧本改编技能'], ['assets', '资产提取技能'],
   expect(skillsApi.list).toHaveBeenCalledWith(task)
   expect(wrapper.get('.skill-label').text()).toBe(title)
   expect(wrapper.find(`button[aria-label="${title}"]`).exists()).toBe(true)
+  expect(wrapper.text()).not.toContain('GitHub 导入')
   await wrapper.findAll('button').find(button => button.text() === '复制并编辑')!.trigger('click')
   await flushPromises()
   await modal().get('form').trigger('submit')

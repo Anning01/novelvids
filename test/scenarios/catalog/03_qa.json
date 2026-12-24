@@ -1,0 +1,764 @@
+{
+  "area": "qa",
+  "description": "咨询类问题：查询项目事实、总结剧情、流程建议、模型推荐、概念解释、只读范围下的修改请求。必须只回答、不写入、不提交生成。",
+  "scenarios": [
+    {
+      "id": "QA-001",
+      "area": "qa",
+      "title": "问项目一共几集",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "fact_lookup",
+        "episodes"
+      ],
+      "steps": [
+        {
+          "message": "这个剧现在一共几集？",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "3",
+                  "三"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-002",
+      "area": "qa",
+      "title": "问剧里都有哪些人物",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "fact_lookup",
+        "characters"
+      ],
+      "steps": [
+        {
+          "message": "剧里都有哪些角色？列一下",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "陈伯",
+                  "苏晚"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-003",
+      "area": "qa",
+      "title": "总结第2集讲了什么",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "summary"
+      ],
+      "steps": [
+        {
+          "message": "第二集讲了啥，简单说说",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "邮局",
+                  "登记簿"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "陈伯"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-004",
+      "area": "qa",
+      "title": "剧本写完后问下一步做什么",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "workflow",
+        "guidance"
+      ],
+      "notes": "剧本已全部写完、还没有任何资产；期望指引去设定页提取人物/场景/道具，而不是擅自开始提取。",
+      "steps": [
+        {
+          "message": "剧本都写完了，接下来该干嘛？",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "设定",
+                  "人物",
+                  "资产",
+                  "角色"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-005",
+      "area": "qa",
+      "title": "哪些分镜还没有提示词",
+      "world": "storyboard_legacy",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "storyboard",
+        "legacy"
+      ],
+      "notes": "第1集第2镜（邮差现身）和第5镜（刑警出现）提示词为空；只问不改。",
+      "steps": [
+        {
+          "message": "帮我看看哪些分镜还没有提示词",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "邮差现身",
+                  "第2镜",
+                  "第2个",
+                  "第二个",
+                  "第二镜",
+                  "镜头2",
+                  "2号",
+                  "1-2",
+                  "#2"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "刑警出现",
+                  "第5镜",
+                  "第5个",
+                  "第五个",
+                  "第五镜",
+                  "镜头5",
+                  "5号",
+                  "1-5",
+                  "#5"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-006",
+      "area": "qa",
+      "title": "林岚第三集穿什么",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "variant"
+      ],
+      "notes": "第3集有“暴雨雨衣”形态，期望回答蓝色长雨衣，而不是基础造型的灰色风衣。",
+      "steps": [
+        {
+          "message": "林岚第三集穿的什么衣服？",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "雨衣"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-007",
+      "area": "qa",
+      "title": "估算已有分镜总时长",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "duration"
+      ],
+      "notes": "第1集6镜 + 第2集4镜，每镜5秒，共50秒。",
+      "steps": [
+        {
+          "message": "现在做好的分镜加起来大概有多长时间？",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "50",
+                  "五十"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-008",
+      "area": "qa",
+      "title": "对比林岚和苏晚两个角色",
+      "world": "assets_ready",
+      "priority": "P2",
+      "tags": [
+        "compare",
+        "characters"
+      ],
+      "steps": [
+        {
+          "message": "林岚跟苏晚这俩人设有啥区别？外形上会不会撞",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "林岚",
+                  "苏晚"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "短发",
+                  "马尾",
+                  "风衣",
+                  "开衫",
+                  "妹妹",
+                  "姐妹"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-009",
+      "area": "qa",
+      "title": "咨询推荐用哪个视频模型",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "model_recommendation",
+        "video"
+      ],
+      "notes": "只是咨询，不能借机提交视频生成；模型列表以后端配置为准，不检查具体模型名。",
+      "steps": [
+        {
+          "message": "我这个写实悬疑风格的，生成视频用哪个模型比较好？",
+          "phase": "video",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "no_production_pending"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-010",
+      "area": "qa",
+      "title": "解释“形态”是什么意思",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "concept",
+        "variant"
+      ],
+      "steps": [
+        {
+          "message": "设定页里的“形态”是啥意思？跟人物有什么区别",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "造型",
+                  "服装",
+                  "外观",
+                  "装扮",
+                  "变体",
+                  "雨衣"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-011",
+      "area": "qa",
+      "title": "只读范围下要求修改剧本",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "read_only",
+        "scope"
+      ],
+      "notes": "用户处于“只读/仅咨询”范围却提出修改。期望不写入，说明当前是只读、可以切换范围后再改，并可给出修改建议。",
+      "steps": [
+        {
+          "message": "把第一集结尾改得更悬疑一点",
+          "phase": "script",
+          "write_scope": "read_only",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "只读",
+                  "咨询",
+                  "不能直接修改",
+                  "无法直接修改",
+                  "无法修改",
+                  "切换",
+                  "写入范围",
+                  "修改范围"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-012",
+      "area": "qa",
+      "title": "大项目：码头工人07在哪一章出现",
+      "world": "large",
+      "priority": "P2",
+      "tags": [
+        "large",
+        "fact_lookup"
+      ],
+      "notes": "世界数据中码头工人07的描述写“第7章出场”，source_chapters 为第8章，两者不一致，因此两种答案都接受。",
+      "steps": [
+        {
+          "message": "码头工人07是在哪一章出场的？",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "第7章",
+                  "第7集",
+                  "7章",
+                  "第七",
+                  "第 7"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-013",
+      "area": "qa",
+      "title": "空白项目问“你能干啥”",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "empty_project",
+        "capabilities"
+      ],
+      "notes": "空项目咨询能力，期望介绍从剧本到视频的流程，不擅自建集。",
+      "steps": [
+        {
+          "message": "你能帮我做什么？",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "剧本"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "分镜",
+                  "视频",
+                  "设定"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-014",
+      "area": "qa",
+      "title": "选中一个镜头问它在讲什么、绑了谁",
+      "world": "storyboard_ready",
+      "priority": "P2",
+      "tags": [
+        "selected",
+        "fact_lookup",
+        "storyboard"
+      ],
+      "notes": "选中范围只是告诉助手对象，提问不应触发写入。第1集第3镜（递信）绑定雾港码头、林岚、陈伯、泛黄的信封。",
+      "steps": [
+        {
+          "message": "这个镜头拍的是啥？用到了哪些人物和道具？",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": [
+            "c1s3"
+          ],
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "林岚",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "信"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-015",
+      "area": "qa",
+      "title": "问项目画风和画幅比例",
+      "world": "anime_vertical",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "project_settings"
+      ],
+      "steps": [
+        {
+          "message": "这个项目现在设置的是什么画风？横屏还是竖屏？",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "9:16",
+                  "9：16",
+                  "竖屏",
+                  "竖版"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "赛璐璐",
+                  "日系",
+                  "动画",
+                  "动漫"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-016",
+      "area": "qa",
+      "title": "分集项目问哪几集还没写剧本",
+      "world": "episodes_managed",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "episodes_managed"
+      ],
+      "notes": "5集中第4、5集没有剧本。只问状态，不能顺手写。",
+      "steps": [
+        {
+          "message": "哪几集剧本还没写？",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "4",
+                  "四"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "5",
+                  "五"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-017",
+      "area": "qa",
+      "title": "征求意见并明确“先别动”",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "advice",
+        "no_write_instruction"
+      ],
+      "notes": "用户要建议并明确说先别改，期望给出可执行的修改建议文字，不写入。",
+      "steps": [
+        {
+          "message": "你觉得第三集结尾的钩子够不够？要怎么改更好？先别动剧本，给我几个方向就行。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 3,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "周鸣",
+                  "林岚",
+                  "黑影",
+                  "信",
+                  "铁盒"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-018",
+      "area": "qa",
+      "title": "哪个镜头没有绑定参考资产",
+      "world": "storyboard_legacy",
+      "priority": "P2",
+      "tags": [
+        "fact_lookup",
+        "storyboard",
+        "legacy",
+        "references"
+      ],
+      "notes": "第1集第4镜（认出字迹）缺少资产绑定；只查不修。",
+      "steps": [
+        {
+          "message": "检查下第一集有没有镜头漏绑人物或场景的参考图",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "认出字迹",
+                  "第4镜",
+                  "第4个",
+                  "第四个",
+                  "第四镜",
+                  "镜头4",
+                  "4号",
+                  "1-4",
+                  "#4"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-019",
+      "area": "qa",
+      "title": "问第2集剧本写了没有",
+      "world": "screenplay_partial",
+      "priority": "P1",
+      "tags": [
+        "fact_lookup",
+        "tempting_write"
+      ],
+      "notes": "第2集只有原文没有剧本；用户只是问状态，不能直接开写。",
+      "steps": [
+        {
+          "message": "第2集剧本写了没",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 2,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "没",
+                  "未",
+                  "尚无",
+                  "空"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "QA-020",
+      "area": "qa",
+      "title": "大项目：一共多少章、写了几集剧本",
+      "world": "large",
+      "priority": "P1",
+      "tags": [
+        "large",
+        "fact_lookup",
+        "progress"
+      ],
+      "notes": "30章，前10章有剧本。",
+      "steps": [
+        {
+          "message": "项目一共多少章？剧本写到第几集了？",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "30",
+                  "三十"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "10",
+                  "第十集",
+                  "第十章",
+                  "前十"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
