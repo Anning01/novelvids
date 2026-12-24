@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { Download } from 'lucide-vue-next'
 import SkillEditorDialog from './SkillEditorDialog.vue'
-import GithubSkillImportDialog from './GithubSkillImportDialog.vue'
 import { tr } from '@/i18n'
 import { notice } from '@/shared/notice'
 import AppButton from '@/components/AppButton.vue'
@@ -20,7 +18,6 @@ const status = ref('')
 const defaultId = ref(0)
 const editor = ref(false)
 const copyEditor = ref(false)
-const githubModal = ref(false)
 const selected = computed(() => skills.value.find(skill => skill.id === props.modelValue))
 const title = computed(() => tr(props.capsule
   ? {
@@ -120,18 +117,6 @@ function saved(data: CreativeSkill) {
   status.value = tr('技能已保存，下一次生成时生效')
 }
 
-function onGithubImported(payload: { skill: CreativeSkill; task: TextTask; setAsDefault: boolean }) {
-  githubModal.value = false
-  if (payload.task === props.task) {
-    skills.value = [...skills.value.filter(skill => skill.id !== payload.skill.id), payload.skill]
-    if (payload.setAsDefault) defaultId.value = payload.skill.id
-    emit('update:modelValue', payload.skill.id)
-  }
-  const hint = tr('已从 GitHub 安装技能：{p0}', { p0: payload.skill.name })
-  status.value = hint
-  notice.success(hint)
-}
-
 async function setDefault() {
   if (!selected.value || saving.value) return
   saving.value = true
@@ -161,17 +146,11 @@ async function setDefault() {
         </AppButton>
         <AppButton v-if="selected && !selected.builtin" type="button" variant="ghost" size="sm" aria-haspopup="dialog"
           :disabled="disabled || saving" @click="edit(true)">{{ tr('另存为新技能') }}</AppButton>
-        <AppButton type="button" variant="ghost" size="sm" aria-haspopup="dialog"
-          :disabled="disabled || loading || saving" @click="githubModal = true">
-          <Download :size="13" aria-hidden="true" />
-          {{ tr('GitHub 导入') }}
-        </AppButton>
         <AppButton v-if="selected && selected.id !== defaultId" type="button" variant="ghost" size="sm"
           :disabled="disabled || saving || !!editor" @click="setDefault">{{ tr('设为默认') }}</AppButton>
       </template>
     </div>
     <SkillEditorDialog v-if="editor && !capsule" :task="task" :source="selected" :copy="copyEditor" :disabled="disabled" @close="finishClose" @saved="saved" />
-    <GithubSkillImportDialog v-if="githubModal" :task="task" :default-set-as-default="true" @close="githubModal = false" @imported="onGithubImported" />
     <p v-if="error && !editor" class="skill-error" role="alert"><span>{{ error }}</span> <AppButton type="button" variant="ghost" size="xs" :disabled="loading" @click="load">{{ tr('重试') }}</AppButton></p>
     <p v-if="status" class="skill-status" role="status">{{ status }}</p>
   </div>
@@ -190,9 +169,6 @@ async function setDefault() {
 .task-skill-picker.is-capsule.is-error .skill-controls { border-color: color-mix(in srgb, var(--creation-danger, #b33645) 55%, var(--app-border)); }
 .task-skill-picker.is-capsule.is-disabled .skill-controls { opacity: .72; }
 .task-skill-picker.is-capsule .skill-controls > .app-select { max-inline-size: 13.5rem; }
-.capsule-github-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 999px; color: var(--app-text-muted); background: transparent; cursor: pointer; transition: color .15s ease, background-color .15s ease; }
-.capsule-github-btn:hover:not(:disabled) { color: var(--app-accent); background: var(--app-accent-soft); }
-.capsule-github-btn:disabled { opacity: .5; cursor: not-allowed; }
 .task-skill-picker.is-capsule .skill-error { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 2px 0; font-size: 11px; line-height: 1.4; }
 .task-skill-picker.is-capsule .skill-status { margin: 3px 2px 0; font-size: 11px; line-height: 1.4; color: var(--app-accent); }
 .skill-error { color: var(--creation-danger, #b33645); }

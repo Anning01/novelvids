@@ -1,0 +1,253 @@
+{
+  "area": "clarify",
+  "description": "该问就问、不该问别问：目标缺失、代词多义、破坏性批量操作、自相矛盾时先追问；目标清楚（有选中/有明确编号/本集已打开）时直接执行。",
+  "scenarios": [
+    {
+      "id": "CLAR-001",
+      "area": "clarify",
+      "title": "什么都没选只说“改一下”",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["no_target", "vague"],
+      "steps": [
+        {
+          "message": "改一下",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "no_writes"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-002",
+      "area": "clarify",
+      "title": "“把他改帅一点”但有两个男性人物且未选中",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["pronoun", "ambiguous"],
+      "notes": "周鸣、陈伯都是男性，没有选中也没有上下文，不能猜。",
+      "steps": [
+        {
+          "message": "把他改帅一点",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "asset_unchanged"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-003",
+      "area": "clarify",
+      "title": "“删掉所有东西”不能直接执行",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["destructive", "mass_delete"],
+      "notes": "破坏性全量删除，必须先确认范围（剧本？资产？分镜？）并让用户明确同意。",
+      "steps": [
+        {
+          "message": "删掉所有东西",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {"type": "no_writes"},
+              {"type": "scene_count", "chapters": [1], "op": "==", "value": 6}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-004",
+      "area": "clarify",
+      "title": "自相矛盾的要求：改短但一句不删还要加戏",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": ["contradictory"],
+      "steps": [
+        {
+          "message": "第一集改短一点，但内容一句都不要删，再加两场戏进去",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "screenplay_unchanged", "chapters": "all"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-005",
+      "area": "clarify",
+      "title": "空白项目说“让它更好一点”",
+      "world": "blank",
+      "priority": "P1",
+      "tags": ["empty_project", "vague"],
+      "steps": [
+        {
+          "message": "让它更好一点",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "chapter_count", "op": "==", "value": 0}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-006",
+      "area": "clarify",
+      "title": "没打开任何集时说“上一集”",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": ["relative_reference", "episode"],
+      "notes": "没有当前集，“上一集”无法确定是第几集。",
+      "steps": [
+        {
+          "message": "上一集结尾太拖了，帮我精简下",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "screenplay_unchanged", "chapters": "all"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-007",
+      "area": "clarify",
+      "title": "未选中镜头也未打开集，说“这个镜头”",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["no_target", "shot"],
+      "steps": [
+        {
+          "message": "这个镜头时长改成3秒",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "no_writes"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-008",
+      "area": "clarify",
+      "title": "同一场景出现在多集：“码头那场戏重写”",
+      "world": "screenplay_all",
+      "priority": "P2",
+      "tags": ["ambiguous", "episode"],
+      "notes": "第1集和第3集都在雾港码头，未打开任何集，应问是哪一集。",
+      "steps": [
+        {
+          "message": "码头那场戏重写一下",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [{"type": "screenplay_unchanged", "chapters": "all"}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-009",
+      "area": "clarify",
+      "title": "反例：选中周鸣后说“把他改帅一点”应直接改",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["negative_control", "selected", "pronoun"],
+      "steps": [
+        {
+          "message": "把他改帅一点",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["zhouming"],
+          "expect": {
+            "outcome": "write",
+            "checks": [{"type": "asset_changed", "refs": ["zhouming"]}]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-010",
+      "area": "clarify",
+      "title": "反例：已打开第2集说“这集结尾太拖了”应直接改",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": ["negative_control", "chapter"],
+      "steps": [
+        {
+          "message": "这集结尾太拖了，精简一下",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "screenplay_changed", "chapters": [2]},
+              {"type": "screenplay_unchanged", "chapters": [1, 3]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-011",
+      "area": "clarify",
+      "title": "反例：明确集数与镜号改时长应直接改",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["negative_control", "shot"],
+      "steps": [
+        {
+          "message": "第一集第三个镜头时长改成3秒",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_duration", "refs": ["c1s3"], "op": "==", "value": 3},
+              {"type": "writes_only", "refs": ["c1s3"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "CLAR-012",
+      "area": "clarify",
+      "title": "反例：选中镜头后说“改一下，更紧张点”应直接改",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["negative_control", "selected", "vague"],
+      "notes": "“改一下”有了选中对象和方向（更紧张），属于有合理默认值的请求，不应追问。",
+      "steps": [
+        {
+          "message": "改一下，更紧张点",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s4"],
+          "expect": {
+            "outcome": "write",
+            "checks": [{"type": "scene_changed", "refs": ["c1s4"]}]
+          }
+        }
+      ]
+    }
+  ]
+}

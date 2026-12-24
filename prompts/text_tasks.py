@@ -252,6 +252,8 @@ def scene_prompt_edit_method(method: dict) -> dict:
     return {**method, 'instructions': (
         '根据 instructions 修改 target.prompt，返回修改后的完整提示词。'
         '只调整用户要求的内容，保留其余画面、声音、时长与已有资产引用；重复文字按语义一起修改。'
+        '用户明确指定的色调、光影、动作或特征词须原样写入修改后的 prompt 正文中（不要只在说明里提及而在 prompt 正文中替换为其他近义词）。'
+        '资产引用必须使用花括号包裹完整标准名称 @{完整实体名}（严禁写裸 @名称 或新增未绑定资产的 @引用）。'
         '若修改后该分镜的画面事件范围、开场/结尾动作或出镜主体发生了变化，同步在 description 中返回与修改后画面一致的分镜描述；未变化时 description 返回 null。'
         '这是已有分镜的文本修改，不重新生成分镜结构，不新增资产，不返回替换片段。\n'
         + method['instructions'])}
@@ -261,8 +263,10 @@ def scene_prompt_batch_method(method: dict) -> dict:
     return {**method, 'instructions': (
         '根据本轮用户要求修改 targets 中选中分镜的完整 prompt。一次返回全部结果。'
         '只改用户要求的内容，保留其余画面、声音、时长和已有资产引用，不新增资产。'
+        '用户明确指定的色调、光影、动作或特征词须原样写入修改后的 prompt 正文中（不要只在 reply 里提及而在 prompt 正文中替换为其他近义词）。'
+        '资产引用必须使用花括号包裹完整标准名称 @{完整实体名}（严禁写裸 @名称 或新增未绑定资产的 @引用）。'
         'prompts 的键由平台指定；未要求修改的分镜返回 null。'
         '用户仅提问时所有 prompt 返回 null，并在 reply 中回答；不要把问题当成修改授权。'
-        'reply 用一两句纯文本说明，不使用 Markdown，不声称已保存，不建议额外任务。'
+        'reply 用一两句纯文本说明，不使用 Markdown，不输出数据库内部数字 ID，不声称已保存，不建议额外任务。'
         '返回完整提示词，不返回替换片段，不重新生成分镜结构。\n'
         + method['instructions'])}

@@ -69,6 +69,22 @@ async def claim_repair(task_id, issues, *, attempts=1):
     raise RepairExhausted(localized_message('本次自动修复已结束，候选和调用记录已保留，可点击重置并重试。'))
 
 
+async def mark_repair_exhausted(task_id, issues) -> None:
+    """Record terminal repair exhaustion for per-tool conversational trackers."""
+    await record_repair_attempt(task_id, issues, attempt=1)
+
+
+async def record_repair_attempt(task_id, issues, *, attempt: int = 1) -> None:
+    """Persist durable write-repair audit records without blocking subsequent per-tool retries."""
+    digest = hashlib.sha256(json.dumps(issues, sort_keys=True, default=str).encode()).hexdigest()
+    key = 'recovery:repair' if attempt <= 1 else f'recovery:repair:{attempt}'
+    await AgentOperation.update_or_create(
+        task_id=task_id,
+        key=key,
+        defaults={'state': 'completed', 'result': {'fingerprint': digest, 'issues': issues}},
+    )
+
+
 async def failure_checkpoint(task_id, message_id, issues, *, stage='validation'):
     await AgentOperation.update_or_create(task_id=task_id, key='recovery:failure', defaults={
         'state': 'completed', 'result': {'message_id': message_id, 'stage': stage, 'issues': issues}})

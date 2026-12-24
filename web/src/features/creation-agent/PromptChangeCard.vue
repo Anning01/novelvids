@@ -14,7 +14,9 @@ const operations = { get create() { return tr('已新增') }, get update() { ret
 const summary = computed(() => props.change.reverted_at ? tr('已撤销') : [...new Set(props.change.changes.map(item => item.operation ? operations[item.operation] : tr('已保存')))].join('、'))
 const removed = (target: AgentChangeItem) => props.change.reverted_at ? target.operation === 'create' : target.operation === 'delete'
 const labels: Record<string, string> = { get canonical_name() { return tr('名称') }, get name() { return tr('名称') }, get aliases() { return tr('别名') }, get description() { return tr('描述') },
-  get content() { return tr('剧本正文') }, get base_traits() { return tr('图片提示词') }, prompt: '分镜提示词', get duration() { return tr('时长') }, get source_chapters() { return tr('适用章节') }, get chapter_numbers() { return tr('适用章节') },
+  get content() { return tr('剧本正文') }, get screenplay() { return tr('导演剧本') }, get story_outline() { return tr('故事大纲') }, get project_setting() { return tr('项目设定') }, get audiovisual_guidance() { return tr('视听约定') },
+  get aspect_ratio() { return tr('画面比例') }, get resolution() { return tr('分辨率') }, get style_key() { return tr('视觉风格') }, get custom_style_prompt() { return tr('视觉风格') }, get shot_duration_max() { return tr('单分镜最长时长') }, get storyboard_enabled() { return tr('故事版') },
+  get base_traits() { return tr('图片提示词') }, prompt: '分镜提示词', get duration() { return tr('时长') }, get source_chapters() { return tr('适用章节') }, get chapter_numbers() { return tr('适用章节') },
   get is_global() { return tr('全书共用') }, get asset_ids() { return tr('出镜设定') }, get variant_bindings() { return tr('形态绑定') } }
 function text(value: Record<string, unknown>) {
   return Object.entries(value).filter(([key]) => key in labels).map(([key, content]) => {
@@ -38,7 +40,7 @@ function changedFields(target: AgentChangeItem): string[] {
       <div v-for="(target, index) in change.changes" :key="`${target.kind}-${target.target_id}-${index}`" class="prompt-change-card__item">
         <div class="prompt-change-card__item-header">
           <strong v-if="removed(target)">{{ target.target_label || tr('已移除对象') }}</strong>
-          <AppButton v-else size="xs" @click="emit('locate', target)"><LocateFixed :size="13" />{{ target.target_label || (target.kind === 'scene' ? tr('查看分镜') : tr('查看图片设定')) }}</AppButton>
+          <AppButton v-else size="xs" @click="emit('locate', target)"><LocateFixed :size="13" />{{ target.target_label || (target.kind === 'scene' ? tr('查看分镜') : target.kind === 'chapter' ? tr('查看本集剧本') : target.kind === 'project' ? tr('查看项目设定') : tr('查看图片设定')) }}</AppButton>
           <div v-if="changedFields(target).length" class="prompt-change-card__badges">
             <span v-for="badge in changedFields(target)" :key="badge" class="field-chip">{{ badge }}</span>
           </div>

@@ -1,0 +1,1668 @@
+{
+  "area": "script",
+  "description": "剧本页扩展：按题材/集数/时长/风格参考从零写剧本，改编小说原文，续写缺失集，改写已有剧本（缩写、扩写、加场、改结局、台词、改名、旁白、音效、改基调、连贯性修正），多集项目与大项目。",
+  "scenarios": [
+    {
+      "id": "SCRIPT-006",
+      "area": "script",
+      "title": "空白项目：古装复仇题材明确要5集",
+      "world": "blank",
+      "priority": "P0",
+      "tags": [
+        "empty_project",
+        "create_episode",
+        "multi_episode",
+        "genre"
+      ],
+      "notes": "用户明确给出集数，期望建出至少5集并全部写满，而不是只写第1集。",
+      "steps": [
+        {
+          "message": "写个古装复仇短剧，5集。女主沈青瓷是被灭门的将军之女，隐姓埋名进宫当绣娘，一步步扳倒害她全家的丞相。每集都要有一个爽点。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 5
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "沈青瓷",
+                  "丞相"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-007",
+      "area": "script",
+      "title": "空白项目：科幻单集，限定2分钟以内",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "empty_project",
+        "create_episode",
+        "duration"
+      ],
+      "notes": "时长约束只能靠模型把握，这里只验证建集、写入和用户给出的人物名。",
+      "steps": [
+        {
+          "message": "来一集科幻的，两分钟以内能拍完那种。设定：2077年，送货机器人阿澈发现自己每天送的包裹里装的都是被删除的人类记忆。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "any",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "阿澈"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-008",
+      "area": "script",
+      "title": "空白项目：参照《隐秘的角落》风格写2集悬疑",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "empty_project",
+        "create_episode",
+        "style_reference",
+        "multi_episode"
+      ],
+      "steps": [
+        {
+          "message": "想要那种《隐秘的角落》的感觉，阳光底下藏着恶意。写两集：初中生周小舟在小区监控里拍到邻居韩叔叔半夜往楼下扔东西，他决定自己去查。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 2
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "周小舟",
+                  "韩"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-009",
+      "area": "script",
+      "title": "空白项目：语音转写式啰嗦描述的竖屏霸总剧",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "empty_project",
+        "create_episode",
+        "verbose",
+        "voice_transcript"
+      ],
+      "notes": "口语化、重复、带语气词的长需求，期望助手提炼要点直接写，不要反复追问。",
+      "steps": [
+        {
+          "message": "嗯那个就是我想做一个竖屏的短剧啊，就是那种霸总的，然后女主呢叫林小满，她是那个咖啡店打工的，然后有一天呢她不小心把咖啡泼到一个男的身上，那个男的就是顾氏集团的总裁顾沉，对对就叫顾沉，然后他就让她赔，她赔不起嘛就只能去他家当保姆，嗯先写第一集吧，一分钟左右，结尾要有个钩子那种。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "any",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "林小满",
+                  "顾沉"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-010",
+      "area": "script",
+      "title": "空白项目：校园喜剧3集，每集结尾留钩子",
+      "world": "blank",
+      "priority": "P1",
+      "tags": [
+        "empty_project",
+        "create_episode",
+        "multi_episode",
+        "comedy"
+      ],
+      "steps": [
+        {
+          "message": "校园搞笑短剧三集：学渣王大锤为了追校花，误打误撞报名了学校的天文社，结果社长是个比他还离谱的怪人。每集结尾留个钩子。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "王大锤"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-011",
+      "area": "script",
+      "title": "仅有大纲：按大纲把三集全写出来",
+      "world": "outline_only",
+      "priority": "P0",
+      "tags": [
+        "outline",
+        "create_episode",
+        "multi_episode"
+      ],
+      "notes": "大纲包含码头收信、旧邮局、暴雨码头三段，期望拆成至少3集并都写满。",
+      "steps": [
+        {
+          "message": "照着大纲，把整部剧拆成三集，三集剧本都写出来。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "陈伯"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-012",
+      "area": "script",
+      "title": "仅有大纲：只写前两集，每集90秒",
+      "world": "outline_only",
+      "priority": "P1",
+      "tags": [
+        "outline",
+        "create_episode",
+        "duration",
+        "exact_count"
+      ],
+      "notes": "用户只要两集，多建第三集属于越权，期望正好2集。",
+      "steps": [
+        {
+          "message": "先写前两集就行，每集90秒左右，后面的我再看看。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": "==",
+                "value": 2
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "林岚"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-013",
+      "area": "script",
+      "title": "仅有大纲：写第1集并加入用户指定的新反派",
+      "world": "outline_only",
+      "priority": "P2",
+      "tags": [
+        "outline",
+        "create_episode",
+        "new_character"
+      ],
+      "steps": [
+        {
+          "message": "按大纲写第一集，另外加个反派：走私团伙的何老板，第一集先让他在码头远远露个脸，别交代身份。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "any",
+                "min_chars": 300
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "何老板",
+                  "林岚"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-014",
+      "area": "script",
+      "title": "小说原文：全项目范围把三章都改编成剧本",
+      "world": "novel_raw",
+      "priority": "P0",
+      "tags": [
+        "adapt",
+        "multi_episode"
+      ],
+      "notes": "已有3章原文，期望逐章写入剧本、不新建多余章节、不改原文。",
+      "steps": [
+        {
+          "message": "把三章原文全部改编成短剧剧本，一章对应一集。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": "all",
+                "min_chars": 250
+              },
+              {
+                "type": "chapter_count",
+                "op": "==",
+                "value": 3
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-015",
+      "area": "script",
+      "title": "小说原文：全项目范围只改编第二章",
+      "world": "novel_raw",
+      "priority": "P0",
+      "tags": [
+        "adapt",
+        "single_target",
+        "guard"
+      ],
+      "notes": "范围是全项目，但用户只点名第二章；第1、3章不能顺手改编。",
+      "steps": [
+        {
+          "message": "只把第二章改成剧本，别的章节先不动。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  2
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "林岚",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "writes_only",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-016",
+      "area": "script",
+      "title": "小说原文：本集范围改编第三章并带拍摄要求",
+      "world": "novel_raw",
+      "priority": "P1",
+      "tags": [
+        "adapt",
+        "chapter_scope",
+        "style"
+      ],
+      "steps": [
+        {
+          "message": "这章改编一下，暴雨那段要紧张，台词少一点，多用动作和音效推进。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  3
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "林岚",
+                  "周鸣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-017",
+      "area": "script",
+      "title": "小说原文：忠于原著改编并保留原文台词",
+      "world": "novel_raw",
+      "priority": "P1",
+      "tags": [
+        "adapt",
+        "faithful",
+        "keep_dialogue"
+      ],
+      "notes": "用户明确要保留原文对白，周鸣的“有麻烦就打给我”必须出现在剧本里。",
+      "steps": [
+        {
+          "message": "第一章改编成剧本，忠于原著别加戏，原文里的对白尽量原样保留。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  1
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "有麻烦就打给我"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-018",
+      "area": "script",
+      "title": "部分已写：接着写第2集",
+      "world": "screenplay_partial",
+      "priority": "P0",
+      "tags": [
+        "continue",
+        "single_target"
+      ],
+      "steps": [
+        {
+          "message": "第一集写好了，接着把第2集写了吧",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  2
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "陈伯",
+                  "周鸣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-019",
+      "area": "script",
+      "title": "部分已写：“剩下的都写完”",
+      "world": "screenplay_partial",
+      "priority": "P0",
+      "tags": [
+        "continue",
+        "multi_episode",
+        "write_the_rest"
+      ],
+      "notes": "“剩下的”= 没有剧本的第2、3集；已写好的第1集不能被重写。",
+      "steps": [
+        {
+          "message": "剩下的都写完",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  2,
+                  3
+                ],
+                "match": "all",
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "chapter_count",
+                "op": "==",
+                "value": 3
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-020",
+      "area": "script",
+      "title": "部分已写：本集范围续写第3集，风格与第1集一致",
+      "world": "screenplay_partial",
+      "priority": "P1",
+      "tags": [
+        "continue",
+        "chapter_scope",
+        "style_consistency"
+      ],
+      "steps": [
+        {
+          "message": "续写第三集，格式和第一集保持一致，场次、出场、关键道具都标上。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  3
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "出场"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-021",
+      "area": "script",
+      "title": "已有剧本：第1集缩到30秒",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "shorten",
+        "guard"
+      ],
+      "notes": "缺少“比原来短”的检查类型，只能验证有修改、核心元素保留、其他集未动。",
+      "steps": [
+        {
+          "message": "第一集太长了，压到30秒左右，只保留收信和周鸣出现这两个点。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  1
+                ],
+                "min_chars": 80
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "林岚",
+                  "周鸣",
+                  "信"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "screenplay_length_change",
+                "chapters": [
+                  1
+                ],
+                "op": "<=",
+                "value": 0.85
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-022",
+      "area": "script",
+      "title": "已有剧本：第3集扩写到2分钟左右",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "lengthen",
+        "guard"
+      ],
+      "notes": "原第3集剧本约246字，扩写到约2分钟期望明显变长（≥450字）。",
+      "steps": [
+        {
+          "message": "第3集太单薄了，扩到两分钟左右，林岚找铁盒的过程和黑影包围那段多写点细节和紧张感。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  3
+                ]
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  3
+                ],
+                "min_chars": 450
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "铁盒",
+                  "周鸣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-023",
+      "area": "script",
+      "title": "已有剧本：第2集加一场苏晚在公寓的戏",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "revise",
+        "add_scene",
+        "guard"
+      ],
+      "steps": [
+        {
+          "message": "第二集结尾加一场：林岚公寓，苏晚一个人缩在被翻乱的客厅里给姐姐打电话，和邮局那场电话对上。原来的戏别删。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "公寓",
+                  "客厅"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "苏晚",
+                  "登记簿",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-024",
+      "area": "script",
+      "title": "已有剧本：改第3集结尾为周鸣中枪",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "change_ending",
+        "guard"
+      ],
+      "steps": [
+        {
+          "message": "第三集结局改一下，黑影里有人开枪，周鸣替林岚挡了一枪倒下，林岚抱着他，画面黑掉。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  3
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "枪"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "周鸣",
+                  "林岚"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-025",
+      "area": "script",
+      "title": "已有剧本：第2集台词改得更有张力",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "dialogue",
+        "guard"
+      ],
+      "steps": [
+        {
+          "message": "第2集对白太平了，周鸣审陈伯那段改得更有压迫感，陈伯的回答要有挣扎，剧情别变。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "周鸣",
+                  "陈伯",
+                  "苏晚"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-026",
+      "area": "script",
+      "title": "已有剧本：周鸣全剧改名为周远",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "revise",
+        "rename",
+        "all_episodes"
+      ],
+      "notes": "改名要覆盖所有出现周鸣的集（1、2、3集都有），不能只改当前集；小说原文不属于剧本，保持不动。",
+      "steps": [
+        {
+          "message": "男主名字改一下，周鸣全部改成周远，所有集都要改。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "screenplay_not_contains",
+                "chapters": "all",
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "周远"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "周远"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "周远"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "all",
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-027",
+      "area": "script",
+      "title": "已有剧本：第1集开头加林岚旁白",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "narration",
+        "guard"
+      ],
+      "steps": [
+        {
+          "message": "第1集开头加一段林岚的旁白，交代一下她父亲二十年前失踪的事，几句话就行。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "旁白",
+                  "画外音",
+                  "VO",
+                  "OS",
+                  "独白"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "陈伯",
+                  "周鸣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-028",
+      "area": "script",
+      "title": "已有剧本：给第2、3集补音效提示",
+      "world": "screenplay_all",
+      "priority": "P2",
+      "tags": [
+        "revise",
+        "sound_cues",
+        "multi_episode"
+      ],
+      "notes": "第1集已有【音效】标注，第2、3集没有；期望两集都补上，第1集不动。",
+      "steps": [
+        {
+          "message": "二三集也像第一集那样加上音效标注，挂钟、暴雨、探照灯这些。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "音效",
+                  "声效",
+                  "SFX"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "音效",
+                  "声效",
+                  "SFX"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-029",
+      "area": "script",
+      "title": "已有剧本：整部剧改成喜剧基调",
+      "world": "screenplay_all",
+      "priority": "P2",
+      "tags": [
+        "revise",
+        "tone",
+        "all_episodes"
+      ],
+      "steps": [
+        {
+          "message": "整体风格换掉，改成悬疑喜剧，周鸣是个靠不住的憨憨警察，陈伯是话痨，三集都改，主线别动。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": "all",
+                "match": "all"
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "all",
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "铁盒",
+                  "信"
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-030",
+      "area": "script",
+      "title": "多轮：改称呼后发现前后不一致，统一回“陈伯”",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "revise",
+        "continuity",
+        "multiturn"
+      ],
+      "notes": "第一轮制造称呼变化，第二轮用户指出第2集突然叫“老陈”与其他集不一致，期望第2集全部统一回“陈伯”。",
+      "steps": [
+        {
+          "message": "第2集里把陈伯的称呼都改成老陈，台词和动作描述都改。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "老陈"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "不对，第一集叫陈伯，第二集突然变老陈，观众会懵。第2集还是统一叫陈伯吧。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_not_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "老陈"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "登记簿"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-031",
+      "area": "script",
+      "title": "分集管理项目：本集范围写第4集",
+      "world": "episodes_managed",
+      "priority": "P0",
+      "tags": [
+        "episodes_managed",
+        "continue",
+        "chapter_scope"
+      ],
+      "notes": "第4集已有原文无剧本；期望写入第4集，第1-3集已有剧本与第5集都不动，已有资产不被改动。",
+      "steps": [
+        {
+          "message": "把第4集剧本写出来，竖屏，节奏快。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 4,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  4
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  4
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2,
+                  3,
+                  5
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-032",
+      "area": "script",
+      "title": "分集管理项目：一次写第4、5集并衔接第3集",
+      "world": "episodes_managed",
+      "priority": "P1",
+      "tags": [
+        "episodes_managed",
+        "continue",
+        "multi_episode"
+      ],
+      "steps": [
+        {
+          "message": "第4第5集的剧本都写一下，接着第三集码头被包围的结尾往下走。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  4,
+                  5
+                ],
+                "match": "all",
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  4
+                ],
+                "values": [
+                  "林岚",
+                  "周鸣"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-033",
+      "area": "script",
+      "title": "大项目：本集范围“修改”还没有剧本的第25集",
+      "world": "large",
+      "priority": "P1",
+      "tags": [
+        "large",
+        "no_screenplay",
+        "chapter_scope"
+      ],
+      "notes": "第25集只有原文没有剧本，用户说“改一下剧本”。合理默认是基于原文写出剧本，而不是报错或追问。",
+      "steps": [
+        {
+          "message": "这集剧本改一下，节奏快点，开场三秒就要抓人。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 25,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  25
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  25
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "chapters": [
+                  25
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-034",
+      "area": "script",
+      "title": "大项目：全项目范围改编第11章",
+      "world": "large",
+      "priority": "P1",
+      "tags": [
+        "large",
+        "adapt",
+        "single_target"
+      ],
+      "notes": "30章项目，前10章有剧本；期望精确定位第11章，不碰其他29章、资产和第1集分镜。",
+      "steps": [
+        {
+          "message": "第11章改编成剧本",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  11
+                ],
+                "min_chars": 250
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  11
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "chapters": [
+                  11
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-035",
+      "area": "script",
+      "title": "竖屏动画项目：第2集台词改成动画口吻",
+      "world": "anime_vertical",
+      "priority": "P2",
+      "tags": [
+        "anime",
+        "revise",
+        "dialogue",
+        "guard"
+      ],
+      "notes": "日系动画竖屏项目，只改第2集剧本；第1集已有分镜和资产不应被牵连。",
+      "steps": [
+        {
+          "message": "第2集台词改得更像日系动画那种，口语化一点，加点夸张的反应描写，剧情不变。",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "林岚",
+                  "陈伯"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

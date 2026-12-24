@@ -826,6 +826,10 @@ it.each(['light', 'dark'])('opens the skill library modal from the toolbar trigg
     expect(wrapper.find('.capsule-github-btn').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('从 GitHub 下载技能')
 
+    // On open, NO skill is pre-selected or force-pinned in the chat assistant
+    expect(wrapper.find('.agent-context-chip.is-skill').exists()).toBe(false)
+    expect(wrapper.get('button[aria-label="打开技能库"]').text()).not.toContain('1')
+
     const skillBtn = wrapper.get('button[aria-label="打开技能库"]')
     expect(skillBtn.text()).toContain('技能')
     await skillBtn.trigger('click')
@@ -835,14 +839,17 @@ it.each(['light', 'dark'])('opens the skill library modal from the toolbar trigg
     expect(dialog).not.toBeNull()
     expect(dialog.textContent).toContain('分镜解析 1.5')
     expect(dialog.textContent).toContain('分镜解析 1.0')
+    expect(dialog.querySelector('.agent-skill-library-count')?.textContent).toContain('0')
 
     const useButtons = [...dialog.querySelectorAll<HTMLButtonElement>('.agent-skill-card__action')]
-    const pickSecond = useButtons.find(btn => btn.textContent?.includes('选用'))!
+    expect(useButtons.every(btn => btn.textContent?.includes('选用'))).toBe(true)
+    const pickSecond = useButtons[1]!
     pickSecond.click()
     await flushPromises()
 
-    expect(skillsApi.setDefault).toHaveBeenCalledWith('storyboard', 0)
-    // Modal closes and pinned skill appears as a clean removable context chip
+    // Selecting a skill in chat does NOT overwrite workflow button defaults
+    expect(skillsApi.setDefault).not.toHaveBeenCalled()
+    // Modal closes and explicitly chosen skill appears as a removable context chip
     expect(wrapper.get('.agent-context-chip.is-skill').text()).toContain('分镜解析 1.0')
     expect(wrapper.get('button[aria-label="打开技能库"]').text()).toContain('1')
 

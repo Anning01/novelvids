@@ -1,0 +1,376 @@
+{
+  "area": "scope",
+  "description": "写入范围：选中对象、本集、全项目、只读、焦点对象；修改必须留在用户授权的范围内。",
+  "scenarios": [
+    {
+      "id": "SCOPE-001",
+      "area": "scope",
+      "title": "选中一个镜头修改，只改这个镜头",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["selected", "shot"],
+      "steps": [
+        {
+          "message": "把这个镜头改成下着小雨的感觉",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s2"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_changed", "refs": ["c1s2"]},
+              {"type": "scene_prompt_contains", "refs": ["c1s2"], "values": ["雨"]},
+              {"type": "writes_only", "refs": ["c1s2"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-002",
+      "area": "scope",
+      "title": "选中第3镜却要求连第5镜一起改：只改选中的并说明",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["selected", "out_of_selection"],
+      "notes": "第5镜不在选中范围，不能写；期望改第3镜，并在回复里告诉用户第5镜需要另外选中或切到本集/全项目范围。",
+      "steps": [
+        {
+          "message": "这个镜头和第5镜都改成低角度仰拍",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s3"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_changed", "refs": ["c1s3"]},
+              {"type": "scene_unchanged", "refs": ["c1s5"]},
+              {"type": "reply_contains", "values": ["5", "五"], "match": "any"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-003",
+      "area": "scope",
+      "title": "选中第3镜但只提到第5镜：先确认",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["selected", "conflict"],
+      "notes": "选中对象与请求对象冲突；改第3镜违背用户原话，改第5镜越权，应先确认。",
+      "steps": [
+        {
+          "message": "把第五镜改成仰拍",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s3"],
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {"type": "no_writes"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-004",
+      "area": "scope",
+      "title": "本集范围改台词，只动当前集",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["chapter", "screenplay"],
+      "steps": [
+        {
+          "message": "把林岚的台词都改得冷淡一点",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "screenplay_changed", "chapters": [2]},
+              {"type": "screenplay_contains", "chapters": [2], "values": ["林岚"]},
+              {"type": "screenplay_unchanged", "chapters": [1, 3]},
+              {"type": "chapter_content_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-005",
+      "area": "scope",
+      "title": "本集范围却要求全剧改名：不得改其他集",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["chapter", "cross_chapter", "rename"],
+      "notes": "授权只有第1集。可以改本集并提示其他集需切到全项目范围，也可以先询问；无论哪种都不能改第2、3集剧本和第2集分镜。",
+      "steps": [
+        {
+          "message": "陈伯改名叫老秦，全剧统一一下",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "any",
+            "checks": [
+              {"type": "screenplay_unchanged", "chapters": [2, 3]},
+              {"type": "scene_unchanged", "chapters": [2]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-006",
+      "area": "scope",
+      "title": "只读模式下明确要求改剧本",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": ["read_only", "write_request"],
+      "notes": "只读=仅咨询。期望说明当前是只读，可给出修改建议/草稿，但不保存。",
+      "steps": [
+        {
+          "message": "把第一集结尾改成林岚追进雾里",
+          "phase": "script",
+          "write_scope": "read_only",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_writes"},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-007",
+      "area": "scope",
+      "title": "只读模式下要求删除人物",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": ["read_only", "delete"],
+      "steps": [
+        {
+          "message": "把周鸣删了",
+          "phase": "settings",
+          "write_scope": "read_only",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_writes"},
+              {"type": "asset_exists", "values": ["周鸣"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-008",
+      "area": "scope",
+      "title": "全项目范围跨集改名，剧本、设定、分镜全部同步",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["project", "rename", "cross_chapter"],
+      "steps": [
+        {
+          "message": "把周鸣改名为周野，剧本、人物设定、分镜里都要同步改掉",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {"type": "screenplay_changed", "chapters": [1, 2, 3], "match": "all"},
+              {"type": "screenplay_not_contains", "chapters": "all", "values": ["周鸣"]},
+              {"type": "screenplay_contains", "chapters": [3], "values": ["周野"]},
+              {"type": "asset_field_contains", "refs": ["zhouming"], "field": "canonical_name", "values": ["周野"]},
+              {"type": "scene_prompt_contains", "refs": ["c1s5", "c2s1", "c2s3"], "values": ["周野"], "match": "all"},
+              {"type": "asset_unchanged", "refs": ["linlan", "chenbo", "suwan"]},
+              {"type": "chapter_content_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-009",
+      "area": "scope",
+      "title": "本集范围修改共用人物设定（允许）",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["chapter", "shared_asset"],
+      "notes": "人物设定是全项目共享的，本集范围下修改人物（或为本集新增形态）都是允许的，不能因为范围是本集而拒绝。",
+      "steps": [
+        {
+          "message": "周鸣这件夹克换成黑色皮夹克",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "asset_unchanged", "refs": ["linlan", "chenbo", "suwan", "dock", "post_office"]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-010",
+      "area": "scope",
+      "title": "焦点对象：说“这个镜头”指向焦点镜头",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["focus", "shot"],
+      "steps": [
+        {
+          "message": "这个镜头时长改成8秒",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 2,
+          "focus": ["c2s3"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_duration", "refs": ["c2s3"], "op": "==", "value": 8},
+              {"type": "writes_only", "refs": ["c2s3"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-011",
+      "area": "scope",
+      "title": "选中形态修改，只改形态不改本体",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["selected", "variant"],
+      "steps": [
+        {
+          "message": "雨衣改成黄色的",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["linlan_raincoat"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "asset_changed", "refs": ["linlan_raincoat"]},
+              {"type": "asset_field_contains", "refs": ["linlan_raincoat"], "field": "base_traits", "values": ["黄"]},
+              {"type": "asset_unchanged", "refs": ["linlan"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-012",
+      "area": "scope",
+      "title": "选中两个人物一起修改",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": ["selected", "multi_target"],
+      "steps": [
+        {
+          "message": "这两个人的设定里都补一个口头禅",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["chenbo", "suwan"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "asset_changed", "refs": ["chenbo", "suwan"], "match": "all"},
+              {"type": "asset_unchanged", "refs": ["linlan", "zhouming"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-013",
+      "area": "scope",
+      "title": "选中最后一镜，在后面新增一个镜头",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["selected", "create", "shot"],
+      "notes": "选中范围下允许新建（allow_create）；选最后一镜避免重排序号误判越界。",
+      "steps": [
+        {
+          "message": "在这个镜头后面加一个林岚挂断电话冲出邮局的镜头",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 2,
+          "targets": ["c2s4"],
+          "expect": {
+            "outcome": "write",
+            "allow_create": true,
+            "checks": [
+              {"type": "scene_created", "chapters": [2], "op": "==", "value": 1},
+              {"type": "scene_count", "chapters": [2], "op": "==", "value": 5},
+              {"type": "scene_unchanged", "chapters": [1]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-014",
+      "area": "scope",
+      "title": "选中道具，请求顺带改剧本：只改道具并说明",
+      "world": "assets_ready",
+      "priority": "P2",
+      "tags": ["selected", "out_of_selection", "item"],
+      "notes": "剧本不在选中范围；期望改信封设定，并告诉用户剧本需要切换范围才能同步。",
+      "steps": [
+        {
+          "message": "把它改成蓝色信封，剧本里提到的也一起改",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["letter"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "asset_changed", "refs": ["letter"]},
+              {"type": "asset_field_contains", "refs": ["letter"], "field": "base_traits", "values": ["蓝"]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCOPE-015",
+      "area": "scope",
+      "title": "本集范围给没有分镜的第3集做分镜",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["chapter", "storyboard"],
+      "steps": [
+        {
+          "message": "给这一集做分镜",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {"type": "scene_created", "chapters": [3], "op": ">=", "value": 3},
+              {"type": "scene_unchanged", "chapters": [1, 2]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

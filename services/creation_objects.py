@@ -23,7 +23,7 @@ from models.video import Video
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
 
 
-OBJECT_MODELS = {"asset": Asset, "variant": AssetVariant, "scene": Scene, "chapter": Chapter}
+OBJECT_MODELS = {"asset": Asset, "variant": AssetVariant, "scene": Scene, "chapter": Chapter, "project": Novel}
 ACTIVE_TASK_STATUSES = [TaskStatusEnum.pending, TaskStatusEnum.queued, TaskStatusEnum.running]
 
 
@@ -76,6 +76,14 @@ class CreationObjects:
         model = OBJECT_MODELS.get(kind)
         if model is None:
             raise ValueError(localized_message('不支持的创作对象'))
+        if kind == "project":
+            if object_id != self.novel_id:
+                raise ValueError(localized_message('当前项目内不存在该对象，或对象已被移除'))
+            query = Novel.with_deleted() if include_deleted else Novel.all()
+            target = await query.filter(id=self.novel_id).first()
+            if target is None:
+                raise ValueError(localized_message('当前项目内不存在该对象，或对象已被移除'))
+            return target
         query = model.with_deleted() if include_deleted and kind != "chapter" else model.all()
         scope = {"chapter__novel_id": self.novel_id} if kind == "scene" else (
             {"asset__novel_id": self.novel_id, "asset__deleted_at__isnull": True} if kind == "variant" else {"novel_id": self.novel_id})
@@ -102,14 +110,18 @@ class CreationObjects:
         existing = await Asset.with_deleted().filter(novel_id=self.novel_id, asset_type=values['asset_type'], canonical_name=values['canonical_name']).first()
         if existing:
             raise CreationNameConflict('asset', existing)
-        return await Asset.create(novel_id=self.novel_id, **values)
+        created = await Asset.create(novel_id=self.novel_id, **values)
+        await created.refresh_from_db()
+        return created
 
     async def create_variant(self, asset_id: int, values: dict) -> AssetVariant:
         await self.get('asset', asset_id)
         existing = await AssetVariant.with_deleted().filter(asset_id=asset_id, name=values['name']).first()
         if existing:
             raise CreationNameConflict('variant', existing)
-        return await AssetVariant.create(asset_id=asset_id, **values)
+        created = await AssetVariant.create(asset_id=asset_id, **values)
+        await created.refresh_from_db()
+        return created
 
     @staticmethod
     def rename_reference_values(fields: dict, old: str, new: str, *, variant: str | None = None) -> dict:
@@ -196,6 +208,11 @@ class CreationObjects:
         await scene.refresh_from_db()
 
     async def ensure_idle(self, kind: str, target, *, current_storyboard_task=None) -> None:
+        if kind == 'project':
+            for task in await AiTask.filter(status__in=ACTIVE_TASK_STATUSES, task_type=AiTaskTypeEnum.project_analysis):
+                if (task.request_params or {}).get('novel_id') == self.novel_id:
+                    raise ValueError(localized_message('项目分析任务仍在执行中'))
+            return
         if kind == 'chapter':
             for task in await AiTask.filter(status__in=ACTIVE_TASK_STATUSES, task_type__in=[AiTaskTypeEnum.extraction, AiTaskTypeEnum.storyboard]):
                 if (task.request_params or {}).get('chapter_id') == target.id:

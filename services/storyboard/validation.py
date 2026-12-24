@@ -42,7 +42,11 @@ def validate_skill_storyboard_timing(shot: SoraScenePromptConfig) -> None:
         for line in getattr(shot, name):
             match = TIMELINE.match(line)
             if not match or not 0 <= float(match[1]) < float(match[2]) <= duration + .001:
-                raise ValueError(localized_message("分镜时间轴缺失或超出镜头时长：{p0}", p0=name))
+                hint = (
+                    f'（当前镜头时长 {duration:g}s；actions 格式示例："0s-{min(3, int(duration)) or 1}s: @{{角色名}}具体动作"；'
+                    f'dialogue/narration 格式示例："0s-{min(2, int(duration)) or 1}s: 说话者（语气）：台词正文"，无台词传 []）'
+                )
+                raise ValueError(localized_message("分镜时间轴缺失或超出镜头时长：{p0}", p0=f"{name} {hint}"))
             if name != "actions":
                 _, _, text = spoken_parts(line)
                 if "@{" in text:

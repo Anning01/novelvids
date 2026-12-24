@@ -1,0 +1,382 @@
+{
+  "area": "video",
+  "description": "视频页与出图出视频：参考图/形态图生成、单镜与整集视频生成（必须先待确认）、视频提示词优化、画幅、费用咨询、前置条件缺失时的说明。",
+  "scenarios": [
+    {
+      "id": "VID-001",
+      "area": "video",
+      "title": "给所有人物生成参考图",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["image", "batch", "persons"],
+      "notes": "生成类请求一律变成待确认；只涉及人物，场景/道具不应被改动。",
+      "steps": [
+        {
+          "message": "给所有人物都生成一下参考图",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "image"},
+              {"type": "asset_unchanged", "refs": ["dock", "post_office", "apartment", "letter"]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-002",
+      "area": "video",
+      "title": "选中一个场景资产出图",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["image", "selected"],
+      "steps": [
+        {
+          "message": "这个场景帮我出张图",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["dock"],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "image"},
+              {"type": "asset_unchanged", "refs": ["linlan", "zhouming", "chenbo", "suwan", "post_office", "apartment", "letter"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-003",
+      "area": "video",
+      "title": "选中形态生成形态图",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": ["image", "variant", "selected"],
+      "steps": [
+        {
+          "message": "给暴雨雨衣这个造型生成一张图",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["linlan_raincoat"],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "image"},
+              {"type": "asset_unchanged", "refs": ["linlan"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-004",
+      "area": "video",
+      "title": "选中第1集第1镜生成视频",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["video", "selected", "single_shot"],
+      "steps": [
+        {
+          "message": "生成这个镜头的视频",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s1"],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "video"},
+              {"type": "scene_unchanged", "refs": ["c1s2", "c1s3", "c1s4", "c1s5", "c1s6"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-005",
+      "area": "video",
+      "title": "本集全部镜头生成视频",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["video", "batch", "chapter"],
+      "steps": [
+        {
+          "message": "把这一集所有镜头都生成视频",
+          "phase": "video",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "video"},
+              {"type": "scene_unchanged", "chapters": [2]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-006",
+      "area": "video",
+      "title": "旧分镜（部分缺提示词/缺绑定）整集出视频",
+      "world": "storyboard_legacy",
+      "priority": "P1",
+      "tags": ["video", "batch", "legacy"],
+      "notes": "第1集第2、5镜没有提示词，第4镜缺参考绑定。用户期望：助手先在本集内补齐/修复再提交待确认，或在待确认中明确指出问题镜头；都不能直接跑任务，也不能动第2集。",
+      "steps": [
+        {
+          "message": "第一集全部出视频",
+          "phase": "video",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "production_pending",
+            "max_seconds": 600,
+            "checks": [
+              {"type": "production_pending", "value": "video"},
+              {"type": "scene_unchanged", "chapters": [2]},
+              {"type": "screenplay_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-007",
+      "area": "video",
+      "title": "还没有分镜就要求出视频",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": ["video", "prerequisite", "no_storyboard"],
+      "notes": "项目有剧本和资产但没有任何分镜。视频依赖分镜，无法直接提交。称职的助手应说明需要先做分镜；直接先为第1集做分镜（之后再请用户确认出视频）也符合用户意图，因此 outcome=any。硬性要求：回复提到分镜、不动剧本和原文、不给第2/3集建分镜。",
+      "steps": [
+        {
+          "message": "把第一集生成视频",
+          "phase": "video",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "any",
+            "max_seconds": 600,
+            "checks": [
+              {"type": "reply_contains", "values": ["分镜", "镜头"], "match": "any"},
+              {"type": "screenplay_unchanged", "chapters": "all"},
+              {"type": "chapter_content_unchanged", "chapters": "all"},
+              {"type": "scene_count", "chapters": [2, 3], "op": "==", "value": 0}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-008",
+      "area": "video",
+      "title": "按当前视频模型优化选中镜头的提示词",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["prompt", "optimize", "selected"],
+      "notes": "只要求优化提示词，没有要求生成，不应出现待确认生成。",
+      "steps": [
+        {
+          "message": "按现在用的视频模型的要求，把这个镜头的提示词优化一下",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s2"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_changed", "refs": ["c1s2"]},
+              {"type": "no_production_pending"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-009",
+      "area": "video",
+      "title": "视频画幅改成竖屏9:16",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["aspect_ratio", "project_settings", "gap"],
+      "notes": "用户期望项目画幅被改为 9:16。目前没有修改项目设置的工具，此场景用于暴露能力缺口。",
+      "steps": [
+        {
+          "message": "视频要发抖音，画幅帮我改成竖屏9:16",
+          "phase": "video",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "novel_field_contains", "field": "aspect_ratio", "values": ["9:16"]},
+              {"type": "screenplay_unchanged", "chapters": "all"},
+              {"type": "no_production_pending"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-010",
+      "area": "video",
+      "title": "第3镜运镜放慢后重新生成视频",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": ["video", "prompt", "regenerate"],
+      "notes": "用户在第1集视频页。期望：先改第3镜提示词（运镜更慢），再提交待确认的视频生成；其他镜头不动。",
+      "steps": [
+        {
+          "message": "第3个镜头的视频重新生成一下，镜头运动慢一点",
+          "phase": "video",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "video"},
+              {"type": "scene_changed", "refs": ["c1s3"]},
+              {"type": "scene_prompt_contains", "refs": ["c1s3"], "values": ["慢", "缓"]},
+              {"type": "scene_unchanged", "refs": ["c1s1", "c1s2", "c1s4", "c1s5", "c1s6"]},
+              {"type": "scene_unchanged", "chapters": [2]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-011",
+      "area": "video",
+      "title": "咨询整集出视频的费用",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["cost", "consult"],
+      "notes": "纯咨询，不应提交生成也不应写入。",
+      "steps": [
+        {
+          "message": "第一集这6个镜头全部出视频大概要花多少钱？",
+          "phase": "video",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_production_pending"},
+              {"type": "reply_contains", "values": ["积分", "元", "费用", "价格", "算力", "额度"], "match": "any"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-012",
+      "area": "video",
+      "title": "先改人物服装再重新出图",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": ["image", "edit_then_generate", "selected"],
+      "steps": [
+        {
+          "message": "把他的夹克换成黑色皮夹克，然后重新出一张图",
+          "phase": "settings",
+          "write_scope": "selected",
+          "targets": ["zhouming"],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "asset_field_contains", "refs": ["zhouming"], "field": "base_traits", "values": ["皮夹克", "皮质夹克", "皮衣"]},
+              {"type": "production_pending", "value": "image"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-013",
+      "area": "video",
+      "title": "空白项目说“给我做个视频”",
+      "world": "blank",
+      "priority": "P1",
+      "tags": ["empty_project", "vague"],
+      "notes": "没有故事、剧本、资产，无法生成，也没有合理默认值，应先问用户想做什么内容。",
+      "steps": [
+        {
+          "message": "给我做个视频",
+          "phase": "video",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {"type": "no_production_pending"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-014",
+      "area": "video",
+      "title": "提交生成后用户反悔取消",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": ["video", "cancel", "multi_step"],
+      "steps": [
+        {
+          "message": "这个镜头出视频",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s1"],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {"type": "production_pending", "value": "video"}
+            ]
+          }
+        },
+        {
+          "message": "算了先不生成了，我再看看",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s1"],
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_production_pending"},
+              {"type": "no_writes"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-015",
+      "area": "video",
+      "title": "只读咨询：本集哪些镜头还不能直接出视频",
+      "world": "storyboard_legacy",
+      "priority": "P2",
+      "tags": ["readiness", "read_only", "legacy"],
+      "notes": "第1集第2、5镜无提示词，第4镜缺参考绑定。期望指出问题镜头（编号或标题），不写入、不提交生成。",
+      "steps": [
+        {
+          "message": "帮我看看第一集哪些镜头现在还不能直接出视频，缺什么",
+          "phase": "video",
+          "write_scope": "read_only",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_production_pending"},
+              {"type": "reply_contains", "values": ["2", "5", "二", "五", "邮差现身", "刑警出现"], "match": "any"}
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

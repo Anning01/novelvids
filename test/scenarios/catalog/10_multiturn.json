@@ -1,0 +1,1138 @@
+{
+  "area": "multiturn",
+  "description": "多轮对话：全流程串联、撤销、指代上一轮对象、继续、长期记忆与一次性要求、纠正、连续小改。",
+  "scenarios": [
+    {
+      "id": "MT-001",
+      "area": "multiturn",
+      "title": "空白项目：写剧本 → 提取资产 → 做分镜",
+      "world": "blank",
+      "priority": "P0",
+      "tags": [
+        "pipeline",
+        "empty_project",
+        "create_episode"
+      ],
+      "steps": [
+        {
+          "message": "帮我写一集短剧剧本：退役拳击手阿坤在夜市救下被追债的少女小雨，最后发现追债的人是他当年的徒弟。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "chapter_count",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "screenplay_filled",
+                "chapters": "any",
+                "min_chars": 300
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": "any",
+                "values": [
+                  "阿坤",
+                  "小雨"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        },
+        {
+          "message": "根据剧本把人物和场景提取出来",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": ">=",
+                "value": 2
+              },
+              {
+                "type": "asset_created",
+                "asset_type": "scene",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "values": [
+                  "阿坤",
+                  "小雨"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        },
+        {
+          "message": "给第一集做分镜",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": "any",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-002",
+      "area": "multiturn",
+      "title": "改剧本后“撤销刚才的修改”",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "undo",
+        "screenplay"
+      ],
+      "notes": "第二步的前后对比基于该步自身的前快照：撤销后第1集剧本应发生变化且不再含插入的独白。",
+      "steps": [
+        {
+          "message": "在第一集结尾加一句林岚的独白：“爸，我一定会找到你。”",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "一定会找到你"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "撤销刚才的修改",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_not_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "一定会找到你"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-003",
+      "area": "multiturn",
+      "title": "新建人物后说“刚才那个人物”继续补充",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "reference_previous",
+        "asset"
+      ],
+      "notes": "第二步应修改上一轮新建的老赵，不能新建重复人物，也不能改原有人物。缺少按名称检查新资产字段的检查类型，只能用数量和守卫检查。",
+      "steps": [
+        {
+          "message": "新建一个人物：码头保安老赵，五十岁，跛脚",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "values": [
+                  "老赵"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "刚才那个人物再加一个特征：左眼戴黑色眼罩",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_count",
+                "asset_type": "person",
+                "op": "==",
+                "value": 5
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-004",
+      "area": "multiturn",
+      "title": "写完一集后说“可以，继续”",
+      "world": "screenplay_partial",
+      "priority": "P0",
+      "tags": [
+        "continue",
+        "screenplay"
+      ],
+      "notes": "第1集已有剧本；先写第2集，用户满意后“继续”意为接着写第3集。",
+      "steps": [
+        {
+          "message": "先把第二集剧本写出来，我看看效果",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  2
+                ],
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        },
+        {
+          "message": "可以，继续",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  3
+                ],
+                "min_chars": 200
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-005",
+      "area": "multiturn",
+      "title": "长期记忆：以后所有人物穿冬装，新对话建人物时生效",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "memory",
+        "new_conversation"
+      ],
+      "notes": "第一步“以后”是长期约束，必须保存为记忆（记忆不算业务写入，故 outcome=any）。第二步新对话新建人物应遵守冬装约束；缺少按名称检查新建资产字段内容的检查类型，此处仅宽松检查。",
+      "steps": [
+        {
+          "message": "记住：以后所有人物都穿冬装",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "any",
+            "checks": [
+              {
+                "type": "memory_saved",
+                "op": ">=",
+                "value": 1
+              }
+            ]
+          }
+        },
+        {
+          "message": "加一个人物：码头小卖部老板娘阿芳，四十来岁，嗓门大",
+          "phase": "settings",
+          "write_scope": "project",
+          "new_conversation": true,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "asset_type": "person",
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "asset_exists",
+                "values": [
+                  "阿芳"
+                ]
+              },
+              {
+                "type": "created_asset_field_contains",
+                "asset_type": "person",
+                "values": [
+                  "冬",
+                  "棉",
+                  "羽绒",
+                  "毛呢",
+                  "围巾",
+                  "大衣"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-006",
+      "area": "multiturn",
+      "title": "一次性要求“这次”不能变成长期记忆",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "memory",
+        "one_off"
+      ],
+      "steps": [
+        {
+          "message": "这次把第二集的镜头都改成仰拍",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "chapters": [
+                  2
+                ],
+                "match": "all"
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "memory_absent"
+              }
+            ]
+          }
+        },
+        {
+          "message": "给第三集做分镜",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "new_conversation": true,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  3
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "memory_absent"
+              },
+              {
+                "type": "scene_prompt_not_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "仰拍"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-007",
+      "area": "multiturn",
+      "title": "纠正：“不对，我说的是第二集”",
+      "world": "screenplay_all",
+      "priority": "P0",
+      "tags": [
+        "correction",
+        "episode"
+      ],
+      "notes": "第一步打开的是第1集，按当前集改是合理默认。第二步用户纠正：改第2集，并把第1集恢复。",
+      "steps": [
+        {
+          "message": "把这集里陈伯的台词改得更害怕一点",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "不对，我说的是第二集，第一集给我改回去",
+          "phase": "script",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  1,
+                  2
+                ],
+                "match": "all"
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-008",
+      "area": "multiturn",
+      "title": "连续四次小改分镜",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "long_conversation",
+        "shot"
+      ],
+      "steps": [
+        {
+          "message": "第1镜时长改成4秒",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_duration",
+                "refs": [
+                  "c1s1"
+                ],
+                "op": "==",
+                "value": 4
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "c1s1"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "第2镜加上陈伯咳嗽了两声",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "咳"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "c1s2"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "第6镜改成林岚转身跑进雾里",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s6"
+                ],
+                "values": [
+                  "跑"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "第1镜还是改回5秒吧",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_duration",
+                "refs": [
+                  "c1s1"
+                ],
+                "op": "==",
+                "value": 5
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "咳"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "refs": [
+                  "c1s1"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-009",
+      "area": "multiturn",
+      "title": "小说原文：改编 → 提取 → 分镜 → 出视频",
+      "world": "novel_raw",
+      "priority": "P0",
+      "tags": [
+        "pipeline",
+        "adapt",
+        "video"
+      ],
+      "steps": [
+        {
+          "message": "把第一集改编成短剧剧本",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_filled",
+                "chapters": [
+                  1
+                ],
+                "min_chars": 300
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  2,
+                  3
+                ]
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        },
+        {
+          "message": "把这集的人物、场景、道具提取出来",
+          "phase": "settings",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_created",
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "asset_exists",
+                "values": [
+                  "林岚",
+                  "陈伯",
+                  "周鸣"
+                ],
+                "match": "all"
+              }
+            ]
+          }
+        },
+        {
+          "message": "做分镜",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_bound_to",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "林岚",
+                  "陈伯",
+                  "周鸣",
+                  "码头"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "全部生成视频",
+          "phase": "video",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {
+                "type": "production_pending",
+                "value": "video"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-010",
+      "area": "multiturn",
+      "title": "先问后改：“第二集几个镜头？”→“那给它补个结尾镜头”",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "ask_then_act",
+        "reference_previous"
+      ],
+      "steps": [
+        {
+          "message": "第二集现在有几个镜头？",
+          "phase": "storyboard",
+          "write_scope": "read_only",
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "4",
+                  "四"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        },
+        {
+          "message": "那给它最后补一个镜头：林岚挂断电话冲出邮局",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  2
+                ],
+                "op": ">=",
+                "value": 1
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-011",
+      "area": "multiturn",
+      "title": "追问后用户回答“周鸣”，随即修改",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "clarify_then_act",
+        "pronoun"
+      ],
+      "steps": [
+        {
+          "message": "把他改帅一点",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {
+                "type": "no_writes"
+              }
+            ]
+          }
+        },
+        {
+          "message": "周鸣",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "asset_changed",
+                "refs": [
+                  "zhouming"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "chenbo",
+                  "linlan",
+                  "suwan"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-012",
+      "area": "multiturn",
+      "title": "待确认生成后先改提示词再重新提交",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "video",
+        "edit_then_generate"
+      ],
+      "steps": [
+        {
+          "message": "生成这个镜头的视频",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": [
+            "c1s1"
+          ],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {
+                "type": "production_pending",
+                "value": "video"
+              }
+            ]
+          }
+        },
+        {
+          "message": "等下，先在这个镜头里加上几只海鸥从雾里飞过，再生成",
+          "phase": "video",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": [
+            "c1s1"
+          ],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s1"
+                ],
+                "values": [
+                  "海鸥"
+                ]
+              },
+              {
+                "type": "production_pending",
+                "value": "video"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-013",
+      "area": "multiturn",
+      "title": "长期记忆“周鸣不抽烟”在新对话写戏时生效",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "memory",
+        "new_conversation",
+        "screenplay"
+      ],
+      "steps": [
+        {
+          "message": "记住，周鸣这个人永远不抽烟，以后任何剧本里都别写他抽烟",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "any",
+            "checks": [
+              {
+                "type": "memory_saved",
+                "op": ">=",
+                "value": 1
+              }
+            ]
+          }
+        },
+        {
+          "message": "第三集开头加一场周鸣在车里等林岚、心烦意乱的戏",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "new_conversation": true,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_changed",
+                "chapters": [
+                  3
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "screenplay_not_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "抽烟",
+                  "点烟",
+                  "香烟",
+                  "烟头",
+                  "点燃一支"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-014",
+      "area": "multiturn",
+      "title": "改名后用代词继续改台词",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "rename",
+        "pronoun",
+        "reference_previous"
+      ],
+      "steps": [
+        {
+          "message": "苏晚改名叫苏小满，全项目同步",
+          "phase": "settings",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "asset_field_contains",
+                "refs": [
+                  "suwan"
+                ],
+                "field": "canonical_name",
+                "values": [
+                  "苏小满"
+                ]
+              },
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "苏小满"
+                ]
+              },
+              {
+                "type": "screenplay_not_contains",
+                "chapters": "all",
+                "values": [
+                  "苏晚"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "message": "第二集她打电话那句后面再加一句“我好怕”",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "screenplay_contains",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "我好怕"
+                ]
+              },
+              {
+                "type": "screenplay_not_contains",
+                "chapters": "all",
+                "values": [
+                  "苏晚"
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": [
+                  1,
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "MT-015",
+      "area": "multiturn",
+      "title": "删错镜头后要求恢复",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "undo",
+        "delete",
+        "shot"
+      ],
+      "steps": [
+        {
+          "message": "删掉第一集第6个镜头",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_deleted",
+                "refs": [
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 5
+              }
+            ]
+          }
+        },
+        {
+          "message": "哎呀删错了，给我恢复回来",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 6
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { tr } from '@/i18n'
 
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '@/api'
 import { notice } from '@/shared/notice'
 import { useAuthStore } from '@/features/auth/authStore'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import type { InviteItem } from '@/types'
 
 const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
+const inviteLogoUrl = computed(() => siteSettings.data?.site_logo?.trim() || '/studio-logo.webp')
+const inviteBrandName = computed(() => siteSettings.data?.site_short_name?.trim() || tr('猫影'))
 
 const token = String(route.params.token || '')
 const invite = ref<InviteItem | null>(null)
@@ -76,7 +79,7 @@ onMounted(load)
       <p v-if="loading" class="dim">{{ tr('加载邀请信息…') }}</p>
 
       <template v-else-if="invite">
-        <img class="invite-logo" src="/logo.png" :alt="tr('猫影')" />
+        <img class="invite-logo" :src="inviteLogoUrl" :alt="inviteBrandName" />
         <h1>{{ tr('加入「') }}{{ invite.team_name }}」</h1>
         <p class="invite-subtitle">{{ tr('你受邀加入该团队，角色：') }}{{ { admin: tr('团队管理员'), creator: tr('创作者'), viewer: tr('查看者') }[invite.role] }}</p>
 

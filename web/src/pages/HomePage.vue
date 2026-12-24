@@ -16,10 +16,15 @@ import { toGroupedSelectOption } from '@/shared/groupedModelOptions'
 import { maxVideoDuration, modelDuration } from '@/shared/videoDuration'
 import AgentActivity from '@/features/creation-agent/AgentActivity.vue'
 import { useAuthStore } from '@/features/auth/authStore'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import { clipApi, type ClipSummary } from '@/features/creation-agent/clipApi'
 import type { ImageGenerationModel, VideoGenerationModel, VideoReferenceMedia, ShowcaseWork } from '@/types'
 
 const route = useRoute(), router = useRouter(), auth = useAuthStore()
+const homeEyebrow = computed(() => {
+  const custom = siteSettings.data?.site_short_name?.trim()
+  return custom ? tr('猫影 · 你的 AI 创作片场').replace(/^猫影/, custom) : tr('猫影 · 你的 AI 创作片场')
+})
 const taskType = ref<'video' | 'image'>('video')
 const mode = ref<'direct' | 'agent'>('direct')
 const prompt = ref(''), modelId = ref(''), ratio = ref(''), resolution = ref(''), duration = ref('5')
@@ -302,7 +307,7 @@ async function create() {
       </section>
       <div v-else key="home" class="home-content">
         <header class="home-heading">
-          <span class="home-eyebrow"><Sparkles :size="14" aria-hidden="true" />{{ tr('猫影 · 你的 AI 创作片场') }}</span>
+          <span class="home-eyebrow"><Sparkles :size="14" aria-hidden="true" />{{ homeEyebrow }}</span>
           <h1>{{ tr('具现想象') }} <span>{{ tr('一镜成片') }}</span></h1>
           <p>{{ tr('从灵感到画面，让每一个好故事都有自己的镜头。') }}</p>
         </header>

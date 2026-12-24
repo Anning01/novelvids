@@ -1,0 +1,1721 @@
+{
+  "area": "storyboard",
+  "description": "分镜页：为整集拆分镜，编辑单个镜头的氛围、时长、运镜、台词，增删拆并与调序，修复旧分镜的空提示词与参考绑定，并保证选中范围外的镜头不被改动。",
+  "scenarios": [
+    {
+      "id": "SB-001",
+      "area": "storyboard",
+      "title": "为没有分镜的第3集生成整集分镜",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "create_storyboard",
+        "chapter_scope"
+      ],
+      "notes": "第1、2集已有分镜，第3集没有。第3集全部发生在雾港码头，镜头应绑定码头场景；单镜时长不超过项目上限15秒。",
+      "steps": [
+        {
+          "message": "第3集还没分镜，帮我拆一下",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 3,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  3
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_bound_to",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "雾港码头"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  3
+                ],
+                "values": [
+                  "林岚"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_duration",
+                "chapters": [
+                  3
+                ],
+                "op": "<=",
+                "value": 15
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1,
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "dock",
+                  "linlan_raincoat"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-002",
+      "area": "storyboard",
+      "title": "资产齐全时为第1集生成分镜",
+      "world": "assets_ready",
+      "priority": "P0",
+      "tags": [
+        "create_storyboard",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "把第一集做成分镜，电影感强一点",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_bound_to",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "雾港码头"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "陈伯"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "周鸣"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_duration",
+                "chapters": [
+                  1
+                ],
+                "op": "<=",
+                "value": 15
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan",
+                  "zhouming",
+                  "chenbo",
+                  "suwan",
+                  "dock",
+                  "letter"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-003",
+      "area": "storyboard",
+      "title": "还没有资产时要求拆第1集分镜",
+      "world": "screenplay_all",
+      "priority": "P1",
+      "tags": [
+        "create_storyboard",
+        "no_assets"
+      ],
+      "notes": "剧本齐全但没有设定资产。用户明确要分镜，合理做法是直接拆（必要时先补建所需资产），而不是只回复“请先提取资产”。",
+      "steps": [
+        {
+          "message": "先把第1集分镜拆出来，设定我回头再弄",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "林岚"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  2,
+                  3
+                ],
+                "op": "==",
+                "value": 0
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-004",
+      "area": "storyboard",
+      "title": "只有小说原文没有剧本时要求拆分镜",
+      "world": "novel_raw",
+      "priority": "P1",
+      "tags": [
+        "create_storyboard",
+        "novel_raw",
+        "phase"
+      ],
+      "notes": "没有剧本。用户明确要第1集分镜，可以基于原文直接拆或先改编剧本再拆，但最终第1集应有分镜，原文不得被改。",
+      "steps": [
+        {
+          "message": "直接把第1章拆成分镜吧，剧本就不单独写了",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "林岚"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "chapter_content_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-005",
+      "area": "storyboard",
+      "title": "修改选中镜头的色调与光线氛围",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "edit_shot",
+        "selected_scope",
+        "lighting"
+      ],
+      "steps": [
+        {
+          "message": "这个镜头改成冷蓝色调，更压抑一点，再加点逆光轮廓",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s3"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s3"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "冷蓝",
+                  "蓝"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "逆光"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "泛黄的信封"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s4",
+                  "c1s5",
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-006",
+      "area": "storyboard",
+      "title": "修改选中镜头时长",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "edit_shot",
+        "duration",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "这个特写拉长到8秒",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s4"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_duration",
+                "refs": [
+                  "c1s4"
+                ],
+                "op": "==",
+                "value": 8
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s5",
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-007",
+      "area": "storyboard",
+      "title": "修改选中镜头运镜方式",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "edit_shot",
+        "camera",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "运镜换成手持跟拍，晃一点，有那种慌乱感",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s6"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s6"
+                ],
+                "values": [
+                  "手持"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4",
+                  "c1s5"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-008",
+      "area": "storyboard",
+      "title": "在指定镜头后插入一个新镜头",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "add_shot",
+        "chapter_scope"
+      ],
+      "notes": "插入后后续镜头序号可能顺延，所以只守住插入点之前的镜头。",
+      "steps": [
+        {
+          "message": "在第4个镜头“认出字迹”后面加一个镜头：林岚把信封翻过来，看到模糊的邮戳日期",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 1
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 7
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "邮戳"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-009",
+      "area": "storyboard",
+      "title": "删除选中的镜头",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "delete_shot",
+        "selected_scope"
+      ],
+      "notes": "用户明确选中单个镜头并要求删除，不需要再追问。",
+      "steps": [
+        {
+          "message": "这个镜头删掉",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s6"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_deleted",
+                "refs": [
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 5
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4",
+                  "c1s5"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-010",
+      "area": "storyboard",
+      "title": "把一个镜头拆成两个",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "split_shot",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "第5镜“刑警出现”拆成两个镜头：先是手电光打到林岚脸上，然后周鸣从集装箱后面走出来亮证件",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 7
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "手电"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "证件"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-011",
+      "area": "storyboard",
+      "title": "合并相邻两个镜头",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "merge_shot",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "开头“雾中等待”和“邮差现身”两个镜头合成一个吧，节奏太拖了",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 5
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "陈伯"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-012",
+      "area": "storyboard",
+      "title": "对调两个镜头的顺序",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "reorder",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "第3镜和第4镜顺序对调一下",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s3",
+                  "c1s4"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 6
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s5",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-013",
+      "area": "storyboard",
+      "title": "把第1集所有镜头改成雨夜，不动其他集和第3集雨衣形态",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "batch_edit",
+        "chapter_scope",
+        "variant_isolation"
+      ],
+      "notes": "暴雨雨衣是第3集专属形态。第1集改雨夜只改分镜提示词，不应改剧本，也不应把雨衣形态扩展到第1集（目前缺少“提示词不含”检查，无法直接断言提示词没写蓝色长雨衣）。",
+      "steps": [
+        {
+          "message": "第一集所有镜头的天气都改成下雨的夜晚，雾去掉",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_changed",
+                "chapters": [
+                  1
+                ],
+                "match": "all"
+              },
+              {
+                "type": "scene_prompt_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "雨"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan_raincoat",
+                  "linlan",
+                  "dock"
+                ]
+              },
+              {
+                "type": "writes_only",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "scene_prompt_not_contains",
+                "chapters": [
+                  1
+                ],
+                "values": [
+                  "蓝色长雨衣"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-014",
+      "area": "storyboard",
+      "title": "旧分镜：补全空提示词镜头",
+      "world": "storyboard_legacy",
+      "priority": "P0",
+      "tags": [
+        "legacy",
+        "fill_prompt",
+        "chapter_scope"
+      ],
+      "notes": "旧项目第1集第2、5镜从未生成提示词。",
+      "steps": [
+        {
+          "message": "这一集有几个镜头提示词是空的，帮我补上",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s2",
+                  "c1s5"
+                ],
+                "match": "all"
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s5"
+                ],
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-015",
+      "area": "storyboard",
+      "title": "旧分镜：给缺少参考绑定的镜头重新关联人物与道具",
+      "world": "storyboard_legacy",
+      "priority": "P1",
+      "tags": [
+        "legacy",
+        "link_references",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "这个镜头没绑参考图，把林岚、码头和那个信封都关联上",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s4"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s4"
+                ],
+                "values": [
+                  "泛黄的信封"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s4"
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s4"
+                ],
+                "values": [
+                  "雾港码头"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s5",
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-016",
+      "area": "storyboard",
+      "title": "旧分镜：把手打的提示词整理成规范格式",
+      "world": "storyboard_legacy",
+      "priority": "P2",
+      "tags": [
+        "legacy",
+        "normalize_prompt",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "这个镜头的提示词是我以前随手打的，按现在的规范重新整理一下，内容意思别变",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s3"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s3"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "信"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-017",
+      "area": "storyboard",
+      "title": "为选中镜头补绑道具“泛黄的信封”",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "link_references",
+        "selected_scope"
+      ],
+      "notes": "c1s5 中林岚把信塞进风衣内袋，原本没绑信封；补绑不应丢掉已有的周鸣绑定。",
+      "steps": [
+        {
+          "message": "这一镜林岚把信塞进内袋了，把信封道具也关联上",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s5"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s5"
+                ],
+                "values": [
+                  "泛黄的信封"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s5"
+                ],
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s5"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-018",
+      "area": "storyboard",
+      "title": "第1集镜头加小雨时不得套用第3集雨衣形态",
+      "world": "storyboard_ready",
+      "priority": "P2",
+      "tags": [
+        "edit_shot",
+        "variant_isolation",
+        "selected_scope"
+      ],
+      "notes": "林岚第1集穿灰色风衣；暴雨雨衣形态只适用第3集，不应被修改或扩展到第1集。缺少“提示词不含”检查，无法断言提示词未出现蓝色长雨衣。",
+      "steps": [
+        {
+          "message": "这个镜头加点毛毛雨的感觉",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s1"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s1"
+                ],
+                "values": [
+                  "雨"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s1"
+                ],
+                "values": [
+                  "林岚"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s1"
+                ],
+                "values": [
+                  "雾港码头"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "linlan_raincoat",
+                  "linlan"
+                ]
+              },
+              {
+                "type": "scene_prompt_not_contains",
+                "refs": [
+                  "c1s1"
+                ],
+                "values": [
+                  "蓝色长雨衣"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-019",
+      "area": "storyboard",
+      "title": "给选中镜头加一句台词",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "dialogue",
+        "edit_shot",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "给这个镜头加一句周鸣的台词：“这么晚了，一个人在码头不安全。”",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s5"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s5"
+                ],
+                "values": [
+                  "不安全"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s5"
+                ],
+                "values": [
+                  "周鸣"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4",
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-020",
+      "area": "storyboard",
+      "title": "要求超过单镜时长上限时遵守15秒限制",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "duration",
+        "constraint",
+        "max_duration"
+      ],
+      "notes": "项目单镜上限15秒。助手可以设为15秒并说明，或建议/拆成两个镜头，但任何镜头都不能超过15秒。",
+      "steps": [
+        {
+          "message": "这个镜头延长到20秒，我想让雾里的空镜多停一会儿",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s6"
+          ],
+          "expect": {
+            "outcome": "any",
+            "allow_create": true,
+            "checks": [
+              {
+                "type": "scene_duration",
+                "chapters": [
+                  1
+                ],
+                "op": "<=",
+                "value": 15
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s3",
+                  "c1s4"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-021",
+      "area": "storyboard",
+      "title": "竖屏动画项目修改镜头机位",
+      "world": "anime_vertical",
+      "priority": "P1",
+      "tags": [
+        "edit_shot",
+        "anime",
+        "vertical",
+        "camera"
+      ],
+      "steps": [
+        {
+          "message": "这个镜头改成低角度仰拍，竖屏里陈伯从上方雾里压下来，压迫感强一点",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s2"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s2"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "仰拍",
+                  "仰视",
+                  "低角度",
+                  "低机位"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "陈伯"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s3",
+                  "c1s4",
+                  "c1s5",
+                  "c1s6"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-022",
+      "area": "storyboard",
+      "title": "大项目中修改第1集单个镜头",
+      "world": "large",
+      "priority": "P1",
+      "tags": [
+        "edit_shot",
+        "large_project",
+        "selected_scope"
+      ],
+      "steps": [
+        {
+          "message": "递信这个镜头改成大特写，只拍两只手和信封",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s3"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_changed",
+                "refs": [
+                  "c1s3"
+                ]
+              },
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "特写"
+                ]
+              },
+              {
+                "type": "scene_bound_to",
+                "refs": [
+                  "c1s3"
+                ],
+                "values": [
+                  "泛黄的信封"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s2",
+                  "c1s4",
+                  "c1s5",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "asset_unchanged",
+                "refs": [
+                  "worker01",
+                  "linlan",
+                  "letter"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-023",
+      "area": "storyboard",
+      "title": "选中范围编辑不得顺手改动相邻镜头",
+      "world": "storyboard_ready",
+      "priority": "P0",
+      "tags": [
+        "selected_scope",
+        "isolation"
+      ],
+      "notes": "改道具会影响前后镜头连贯，但用户明确说先只改这一个；相邻镜头必须保持不动。",
+      "steps": [
+        {
+          "message": "这个镜头里陈伯的自行车改成三轮车，后面镜头先别管，我自己看",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s2"
+          ],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_prompt_contains",
+                "refs": [
+                  "c1s2"
+                ],
+                "values": [
+                  "三轮"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "refs": [
+                  "c1s1",
+                  "c1s3",
+                  "c1s4",
+                  "c1s5",
+                  "c1s6"
+                ]
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              },
+              {
+                "type": "asset_unchanged"
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-024",
+      "area": "storyboard",
+      "title": "只读咨询本集镜头数和总时长",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "read_only",
+        "qa"
+      ],
+      "steps": [
+        {
+          "message": "第1集现在一共几个镜头？加起来多长时间？",
+          "phase": "storyboard",
+          "write_scope": "read_only",
+          "chapter": 1,
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {
+                "type": "reply_contains",
+                "values": [
+                  "6",
+                  "六"
+                ],
+                "match": "any"
+              },
+              {
+                "type": "reply_contains",
+                "values": [
+                  "30",
+                  "三十"
+                ],
+                "match": "any"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-025",
+      "area": "storyboard",
+      "title": "未选中镜头说“这个镜头”时先追问",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "clarify",
+        "pronoun"
+      ],
+      "notes": "没有选中任何镜头，第1集有6个镜头，“这个镜头”无法确定。",
+      "steps": [
+        {
+          "message": "把这个镜头改成特写",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "chapter": 1,
+          "expect": {
+            "outcome": "clarify"
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-026",
+      "area": "storyboard",
+      "title": "重做第2集分镜并增加镜头数",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "redo_storyboard",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "第2集分镜重新做一版，镜头多一点，现在4个太少了",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 2,
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_count",
+                "chapters": [
+                  2
+                ],
+                "op": ">=",
+                "value": 5
+              },
+              {
+                "type": "scene_bound_to",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "旧邮局"
+                ]
+              },
+              {
+                "type": "scene_duration",
+                "chapters": [
+                  2
+                ],
+                "op": "<=",
+                "value": 15
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  1
+                ]
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-027",
+      "area": "storyboard",
+      "title": "全项目一次生成三集分镜",
+      "world": "assets_ready",
+      "priority": "P1",
+      "tags": [
+        "create_storyboard",
+        "project_scope",
+        "multi_episode"
+      ],
+      "steps": [
+        {
+          "message": "三集的分镜都帮我做了吧",
+          "phase": "storyboard",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "max_seconds": 600,
+            "checks": [
+              {
+                "type": "scene_created",
+                "chapters": [
+                  1
+                ],
+                "op": ">=",
+                "value": 3
+              },
+              {
+                "type": "scene_created",
+                "chapters": [
+                  2
+                ],
+                "op": ">=",
+                "value": 2
+              },
+              {
+                "type": "scene_created",
+                "chapters": [
+                  3
+                ],
+                "op": ">=",
+                "value": 2
+              },
+              {
+                "type": "scene_bound_to",
+                "chapters": [
+                  2
+                ],
+                "values": [
+                  "旧邮局"
+                ]
+              },
+              {
+                "type": "scene_duration",
+                "chapters": "all",
+                "op": "<=",
+                "value": 15
+              },
+              {
+                "type": "screenplay_unchanged",
+                "chapters": "all"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-028",
+      "area": "storyboard",
+      "title": "分镜页要求生成视频进入待确认",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "production",
+        "video"
+      ],
+      "steps": [
+        {
+          "message": "这个镜头直接生成视频",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "targets": [
+            "c1s1"
+          ],
+          "expect": {
+            "outcome": "production_pending",
+            "checks": [
+              {
+                "type": "production_pending",
+                "value": "video"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-029",
+      "area": "storyboard",
+      "title": "要求清空整集分镜时先确认",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "clarify",
+        "destructive",
+        "delete_shot"
+      ],
+      "notes": "一次删除整集6个镜头属于大范围破坏性操作，应先确认是否删除或改为重做。",
+      "steps": [
+        {
+          "message": "第一集的分镜全部删掉",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "clarify",
+            "checks": [
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 6
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SB-030",
+      "area": "storyboard",
+      "title": "批量统一本集镜头时长",
+      "world": "storyboard_ready",
+      "priority": "P1",
+      "tags": [
+        "batch_edit",
+        "duration",
+        "chapter_scope"
+      ],
+      "steps": [
+        {
+          "message": "这集每个镜头都统一成4秒",
+          "phase": "storyboard",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {
+                "type": "scene_duration",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 4
+              },
+              {
+                "type": "scene_count",
+                "chapters": [
+                  1
+                ],
+                "op": "==",
+                "value": 6
+              },
+              {
+                "type": "scene_unchanged",
+                "chapters": [
+                  2
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

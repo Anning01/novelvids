@@ -109,6 +109,34 @@ def validate_image_prompt_edit(text: str, previous: str) -> None:
         raise ValueError(localized_message('修改图片 Prompt 不能增删已有素材引用'))
 
 
+def upgrade_bare_at_entity_references(text: str, entities: Sequence[SceneEntity]) -> str:
+    """Upgrade bare `@实体名` / `@别名` to `@{标准名}` for linked entities without altering `<实体名>` or plain prose."""
+    if not text or '@' not in text or not entities:
+        return text
+    candidates: list[tuple[str, str]] = []
+    for entity in entities:
+        for alias in (entity.name, *entity.aliases):
+            clean = str(alias or '').strip()
+            if clean:
+                candidates.append((clean, entity.name))
+    if not candidates:
+        return text
+    candidates.sort(key=lambda item: len(item[0]), reverse=True)
+    protected: list[str] = []
+
+    def protect(val: str) -> str:
+        token = f'\ue000{len(protected)}\ue001'
+        protected.append(val)
+        return token
+
+    out = re.sub(r'@\{[^{}]*\}', lambda m: protect(m.group(0)), text)
+    for alias, canonical in candidates:
+        out = re.sub(rf'@{re.escape(alias)}', lambda _m, c=canonical: protect(f'@{{{c}}}'), out)
+    for idx, val in enumerate(protected):
+        out = out.replace(f'\ue000{idx}\ue001', val)
+    return out
+
+
 def validate_prompt_dependencies(text: str, entities: Sequence[SceneEntity]) -> None:
     _validate_reference_syntax(text)
     if _EXTERNAL_DESCRIPTION.search(text):
@@ -118,8 +146,11 @@ def validate_prompt_dependencies(text: str, entities: Sequence[SceneEntity]) -> 
         name for name in _ENTITY_REFERENCE.findall(text)
         if not name.startswith(("镜头时长:", "视频时长:", "参考图片:", "参考视频:", "参考音频:"))
     }
-    if references - names:
-        raise ValueError(localized_message('Prompt 引用了未提供的资产，请使用当前目标已有的资产引用'))
+    missing_refs = sorted(references - names)
+    if missing_refs:
+        raise ValueError(
+            f"Prompt 引用了未提供的资产（未关联：{', '.join(missing_refs)}），请使用当前目标已有的资产引用或在 assets 中同步关联"
+        )
     if any(not entity.description.strip() for entity in entity_reference_names(text, entities)):
         raise ValueError(localized_message('当前引用资产缺少完整描述，请先补齐已有资产设定'))
 
@@ -134,8 +165,39 @@ def current_storyboard_structure(*, prompt: str | None, params: dict, sequence: 
         return None
     if params.get('rendering_version') == 'agent-skills-v1':
         return candidate.model_copy(update={'prompt': prompt})
-    if prompt and format_storyboard_prompt(candidate, params.get("prompt_language", "zh"), entities=entities, strategy=strategy).strip() != prompt.strip():
-        return None
+    if prompt:
+        from prompts.creation_agent import without_prompt_definitions
+        from prompts.storyboard import without_inline_reference_descriptions
+
+        _ref_list_line = re.compile(
+            r'^((?:角色参考|道具参考|场景参考|Character References|Prop References|Scene References)\s*[：:]\s*)(.+)$',
+            re.MULTILINE,
+        )
+
+        def _normalize_ref_order(m: re.Match[str]) -> str:
+            prefix, raw_items = m.group(1), m.group(2)
+            sep = '、' if '、' in raw_items else ', '
+            tokens = sorted(part.strip() for part in re.split(r'[、,，]+', raw_items) if part.strip())
+            return prefix + sep.join(tokens)
+
+        def _shot_body(text: str) -> str:
+            stripped = without_inline_reference_descriptions(
+                without_prompt_definitions(text), ['人物', '场景', '物品']
+            ).strip()
+            return _ref_list_line.sub(_normalize_ref_order, stripped)
+
+        lang = params.get("prompt_language", "zh")
+        actual_body = _shot_body(prompt)
+        rendered_raw = _shot_body(
+            format_storyboard_prompt(candidate, lang, entities=entities, strategy=strategy)
+        )
+        if rendered_raw != actual_body:
+            normalized_candidate = candidate.model_copy(update=normalized_storyboard_reference_fields(candidate, entities))
+            rendered_norm = _shot_body(
+                format_storyboard_prompt(normalized_candidate, lang, entities=entities, strategy=strategy)
+            )
+            if rendered_norm != actual_body:
+                return None
     return candidate
 
 
@@ -216,18 +278,41 @@ def append_prompt_definitions(prompt: str, entities: Sequence[SceneEntity], lang
     missing = [entity for entity in entities if entity.description not in prompt]
     return render_prompt_definitions(prompt, missing, language)
 
-def replace_prompt_fragments(prompt: str, replacements: Sequence["PromptReplacement"]) -> str:
+def replace_prompt_fragments(
+    prompt: str,
+    replacements: Sequence["PromptReplacement"],
+    *,
+    allow_multi_match_min_len: int | None = None,
+) -> str:
     # Resolve against the original snapshot so replacements cannot cascade into
     # one another and the operation is all-or-nothing.
     spans = []
     for item in replacements:
-        if prompt.count(item.old) != 1:
-            raise ValueError(localized_message('替换片段必须在当前提示词中唯一匹配，请重新读取准确原文'))
-        start = prompt.index(item.old)
-        end = start + len(item.old)
-        if any(start < other_end and other_start < end for other_start, other_end, _ in spans):
-            raise ValueError(localized_message('替换片段不能重叠'))
-        spans.append((start, end, item.new))
+        if item.old == item.new and item.old in prompt:
+            continue
+        cnt = prompt.count(item.old)
+        can_multi = (
+            allow_multi_match_min_len is not None
+            and cnt > 1
+            and len(item.old.strip()) >= allow_multi_match_min_len
+        )
+        if cnt != 1 and not can_multi:
+            snippet = item.old.replace('\n', '\\n')[:40]
+            if cnt == 0:
+                raise ValueError(f"替换片段必须在当前提示词中唯一匹配（未找到原文片段「{snippet}」，请重新读取准确原文）")
+            raise ValueError(f"替换片段必须在当前提示词中唯一匹配（片段「{snippet}」在当前提示词中出现了 {cnt} 处，请携带前后上下文使其唯一）")
+        search_from = 0
+        while True:
+            idx = prompt.find(item.old, search_from)
+            if idx < 0:
+                break
+            end = idx + len(item.old)
+            if any(idx < other_end and other_start < end for other_start, other_end, _ in spans):
+                raise ValueError(localized_message('替换片段不能重叠'))
+            spans.append((idx, end, item.new))
+            if not can_multi:
+                break
+            search_from = end
     for start, end, new in sorted(spans, reverse=True):
         prompt = prompt[:start] + new + prompt[end:]
     if not prompt.strip() or len(prompt) > 32000:

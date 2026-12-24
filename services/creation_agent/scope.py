@@ -4,6 +4,7 @@ from utils.messages import localized_message
 
 from models.asset import Asset
 from models.asset_variant import AssetVariant
+from models.novel import Novel
 from models.scene import Scene
 from models.chapter import Chapter
 from schemas.creation_agent import AgentRunRequest
@@ -21,11 +22,30 @@ class CreationWriteScope:
         if self.request.write_scope == 'read_only':
             raise ValueError(localized_message('本轮为只读查询，不能写入'))
 
+    def can_manage_project(self):
+        self.writable()
+        if self.selected or self.request.write_scope == 'selected':
+            raise ValueError(localized_message('当前为指定对象范围；新建分集或修改全项目设定请切换到「全项目」范围'))
+        if self.request.write_scope != 'project' and self.request.chapter_id is not None:
+            raise ValueError(localized_message('新建其他分集或修改全项目设定请将操作范围切换为「全项目」'))
+
+    def bind_created_chapter(self, chapter_id: int) -> None:
+        if self.request.chapter_id is None:
+            self.request.chapter_id = chapter_id
+
+    async def missing_chapter_message(self, *, plural: bool = False) -> str:
+        head = localized_message('请指定不重复的适用章节') if plural else localized_message('请先指定要操作的章节')
+        rows = await Chapter.filter(novel_id=self.novel_id).order_by('number', 'id').values('id', 'number', 'name')
+        if not rows:
+            return f"{head}（当前项目尚无分集，请先调用 create_episode 新建分集）"
+        hint = '、'.join(f"第{row['number']}集（{row['name']}，chapter_id={row['id']}）" for row in rows[:20])
+        return f"{head}（当前项目可选分集：{hint}）"
+
     async def chapter(self, chapter_id: int | None):
         self.writable()
         chapter_id = chapter_id or self.request.chapter_id
         if chapter_id is None:
-            raise ValueError(localized_message('请先指定要操作的章节'))
+            raise ValueError(await self.missing_chapter_message(plural=False))
         chapter = await CreationObjects(self.novel_id).chapter(chapter_id)
         if self.request.write_scope != 'project' and chapter.id != self.request.chapter_id:
             raise ValueError(localized_message('目标章节超出本轮授权范围'))
@@ -34,6 +54,9 @@ class CreationWriteScope:
     async def target(self, kind: str, target, *, new: bool = False):
         self.writable()
         if new:
+            return
+        if isinstance(target, Novel):
+            self.can_manage_project()
             return
         if self.selected:
             if (kind, target.id) not in self.selected:
@@ -59,7 +82,7 @@ class CreationWriteScope:
             if not is_focused:
                 other_uses = await Scene.filter(assets__id=target.id).exclude(chapter_id=chapter.id).exists()
                 if target.is_global or other_uses or set(target.source_chapters or []) - {chapter.number}:
-                    raise ValueError(localized_message('这是跨章共享设定；本章外观变化请创建或编辑本章形态。修改基础设定请明确指定该设定。'))
+                    raise ValueError(localized_message('这是跨章共享设定，当前「当前章」范围禁止修改其全局名称或基础设定（请勿重复重试 update_setting；如需全剧统一修改请告知用户切换到「全项目」范围，若仅改本章外观请创建或编辑本章形态）'))
         elif isinstance(target, AssetVariant):
             if ('variant', target.id) in self.focused:
                 if target.chapter_numbers and chapter.number not in target.chapter_numbers:
@@ -72,6 +95,17 @@ class CreationWriteScope:
         for chapter_id in chapter_ids:
             await self.chapter(chapter_id)
         if self.selected or self.request.write_scope == 'selected':
-            allowed = ('asset', parent_id) in self.selected if kind == 'variant' else ('scene', anchor_id) in self.selected if kind == 'scene' else False
+            if kind == 'variant':
+                allowed = ('asset', parent_id) in self.selected
+            elif kind == 'scene':
+                if ('scene', anchor_id) in self.selected:
+                    allowed = True
+                elif anchor_id == 0 and chapter_ids:
+                    first_scene = await Scene.filter(chapter_id=chapter_ids[0]).order_by('sequence', 'id').only('id').first()
+                    allowed = bool(first_scene and ('scene', first_scene.id) in self.selected)
+                else:
+                    allowed = False
+            else:
+                allowed = False
             if not allowed:
                 raise ValueError(localized_message('新增对象超出指定对象范围；请使用本章范围，或为指定角色创建形态、在指定分镜后插入'))

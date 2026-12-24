@@ -1,68 +1,116 @@
 """Run the production conversation with Deep Agents and the existing task/event services."""
 
-import posixpath
-from pathlib import Path
-from scripts.export_skill import LINK
 from functools import partial
+from pathlib import Path
+import posixpath
+import re
+import yaml
 
 from deepagents.backends.utils import create_file_data
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from config import settings
-from utils.enums import TaskStatusEnum
 from models.creation_agent import AgentMessage
-from prompts.deep_agent import PROFESSIONAL_SKILLS, instructions, user_request, summary_instructions
-from prompts.skill_pack import FILES
+from prompts.deep_agent import instructions, summary_instructions, user_request
 from services.creation_agent.deep_model import RecordedChatModel, working_context_tokens
 from services.creation_agent.deep_runtime import create_runtime, public_events
 from services.creation_agent.deep_tools import business_tools
 from services.creation_agent.project_facts import CATALOG_PATH, load_project_facts
+from utils.enums import TaskStatusEnum
+from utils.skill_package import entry_metadata
+
+_VALID_SKILL_SLUG_RE = re.compile(r'^[a-z0-9]+(?:-[a-z0-9]+)*$')
 
 
-def skill_files(snapshot):
-    resources = {path: snapshot.contents[key] for key, path in FILES.items() if key in snapshot.contents}
-    files = {}
-    for stage in PROFESSIONAL_SKILLS:
-        package = f'novelvids-{stage}'
-        entry = f'{package}/SKILL.md'
-        if entry not in resources:
-            continue
-        def include(match):
-            source = posixpath.normpath(posixpath.join(package, match[2]))
-            relative = '/'.join(source.split('/')[-2:])
-            if source not in resources:
-                raise ValueError(f'Missing skill reference: {source}')
-            if source in resources:
-                files[f'/skills/{package}/{relative}'] = create_file_data(resources[source])
-            return f'{match[1]}{relative}{match[3]}'
-        files['/skills/' + entry] = create_file_data(LINK.sub(include, resources[entry]))
+def _align_frontmatter_name(content: str, expected_slug: str, fallback_description: str = '') -> str:
+    try:
+        meta, body = entry_metadata(content)
+    except Exception:
+        meta, body = {}, content
+    updated = dict(meta)
+    updated['name'] = expected_slug
+    if not str(updated.get('description') or '').strip():
+        updated['description'] = fallback_description or expected_slug
+    header = yaml.safe_dump(updated, allow_unicode=True, sort_keys=False)
+    return f'---\n{header}---\n\n{body.lstrip()}'
+
+
+def skill_files(snapshot=None) -> dict:
+    """Mount all core builtin creative skills under /skills/<name>/SKILL.md for Codex-style discovery."""
+    del snapshot
+    from prompts.skill_packages import builtin_package
+
+    builtin_specs = (
+        ('story', 'novelvids-story', 'novelvids-story'),
+        ('screenplay', None, 'novelvids-screenplay'),
+        ('assets', None, 'novelvids-assets'),
+        ('storyboard', None, 'novelvids-storyboard'),
+        ('storyboard', 'storyboard-presets/novelvids-storyboard-v15', 'novelvids-storyboard-v15'),
+        ('image', None, 'novelvids-image'),
+        ('video', None, 'novelvids-video'),
+    )
+    files: dict = {}
+    for task, folder_override, mount_slug in builtin_specs:
+        pkg = builtin_package(task, folder_override=folder_override)
+        for file in pkg.files:
+            if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
+                content = file['content']
+                if file['path'] == 'SKILL.md':
+                    content = _align_frontmatter_name(content, mount_slug)
+                files[f"/skills/{mount_slug}/{file['path']}"] = create_file_data(content)
     return files
 
 
-async def runtime_extra_skill_files(user_id: int) -> dict:
+async def runtime_extra_skill_files(user_id: int, reserved_paths: set[str] | None = None) -> dict:
+    """Mount builtin video optimizers and active user/GitHub skills cleanly for auto-triggering."""
     from models.user_skill import UserSkill
     from prompts.skill_packages import builtin_package, legacy_package
     from prompts.text_tasks import VIDEO_BUILTIN_PRESETS
 
-    extra = {}
-    v15_pkg = builtin_package('storyboard', folder_override='storyboard-presets/novelvids-storyboard-v15')
-    for file in v15_pkg.files:
-        if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
-            extra[f"/skills/novelvids-storyboard-v15/{file['path']}"] = create_file_data(file['content'])
+    extra: dict = {}
+    occupied = set(reserved_paths or ())
     for preset in VIDEO_BUILTIN_PRESETS:
         if preset['id'] == 0:
             continue
         v_pkg = builtin_package('video', folder_override=preset['package_folder'])
+        mount_slug = posixpath.basename(preset['package_folder'])
         for file in v_pkg.files:
             if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
-                extra[f"/skills/video-preset-{abs(preset['id'])}/{file['path']}"] = create_file_data(file['content'])
+                content = file['content']
+                if file['path'] == 'SKILL.md':
+                    content = _align_frontmatter_name(content, mount_slug, preset.get('description') or '')
+                vpath = f"/skills/{mount_slug}/{file['path']}"
+                extra[vpath] = create_file_data(content)
+                occupied.add(vpath)
+
     for row in await UserSkill.filter(owner_id=user_id, is_active=True):
         pkg_files = row.files or legacy_package(row.task, row.instructions, row.references, row.description).files
+        entry_file = next((f for f in pkg_files if f.get('path') == 'SKILL.md' and isinstance(f.get('content'), str)), None)
+        candidate_slug = ''
+        if entry_file is not None:
+            try:
+                meta, _ = entry_metadata(entry_file['content'])
+                raw_name = str(meta.get('name') or '').strip().lower()
+                if _VALID_SKILL_SLUG_RE.fullmatch(raw_name):
+                    candidate_slug = raw_name
+            except Exception:
+                candidate_slug = ''
+        if not candidate_slug or f'/skills/{candidate_slug}/SKILL.md' in occupied:
+            candidate_slug = f'custom-skill-{row.id}'
+
         for file in pkg_files:
             if file.get('encoding') == 'utf-8' and isinstance(file.get('content'), str):
-                extra[f"/skills/user-skill-{row.id}/{file['path']}"] = create_file_data(file['content'])
-                extra[f"/user_skills/skill-{row.id}/{file['path']}"] = create_file_data(file['content'])
+                raw_content = file['content']
+                extra[f"/user_skills/skill-{row.id}/{file['path']}"] = create_file_data(raw_content)
+                mounted_content = (
+                    _align_frontmatter_name(raw_content, candidate_slug, row.description or row.name)
+                    if file['path'] == 'SKILL.md'
+                    else raw_content
+                )
+                vpath = f"/skills/{candidate_slug}/{file['path']}"
+                extra[vpath] = create_file_data(mounted_content)
+                occupied.add(vpath)
     return extra
 
 
@@ -75,42 +123,45 @@ _PHASE_TO_TASK = {
 
 
 async def resolve_active_step_skill(user_id: int, ws_phase: str | None, request) -> tuple[dict | None, dict]:
-    """Load and mount the active step's selected/default Skill so the agent applies it automatically."""
+    """Resolve a Skill ONLY when the user explicitly specified `request.skill_id` for this turn.
+
+    When `request.skill_id` is None, no skill is force-injected; the agent relies on
+    Codex-style keyword/intent auto-triggering over `/skills/*/SKILL.md`.
+    """
     from fastapi import HTTPException
     from models.user_skill import UserSkill
     from services import user_skills
 
     explicit_id = getattr(request, 'skill_id', None)
-    step_task = _PHASE_TO_TASK.get(ws_phase or '')
-    if explicit_id is not None and explicit_id > 0:
+    if explicit_id is None:
+        return None, {}
+
+    step_task = getattr(request, 'skill_task', None)
+    if not step_task and explicit_id > 0:
         row = await UserSkill.filter(id=explicit_id, owner_id=user_id, is_active=True).only('id', 'task').first()
         if row is not None:
             step_task = row.task
     if not step_task:
+        step_task = _PHASE_TO_TASK.get(ws_phase or '')
+    if not step_task:
         targets = list(request.targets) or list(getattr(request, 'focus_targets', ()))
-        if targets:
-            step_task = 'storyboard' if targets[0].kind == 'scene' else 'assets'
-        else:
-            return None, {}
+        step_task = ('storyboard' if targets[0].kind == 'scene' else 'assets') if targets else 'screenplay'
 
     try:
         method = await user_skills.snapshot_method(user_id, step_task, explicit_id)
     except HTTPException:
-        try:
-            method = await user_skills.snapshot_method(user_id, step_task, None)
-        except HTTPException:
-            return None, {}
+        return None, {}
 
     mounted = {}
     instructions_text = method.get('instructions') or ''
     if instructions_text:
-        mounted['/skills/active-step-skill/SKILL.md'] = create_file_data(instructions_text)
+        mounted['/pinned_skill/SKILL.md'] = create_file_data(instructions_text)
     ref_paths: list[str] = []
     for ref in method.get('references') or []:
         ref_name = ref.get('name')
         ref_content = ref.get('content')
         if isinstance(ref_name, str) and isinstance(ref_content, str):
-            vpath = f'/skills/active-step-skill/{ref_name}'
+            vpath = f'/pinned_skill/{ref_name}'
             mounted[vpath] = create_file_data(ref_content)
             ref_paths.append(vpath)
 
@@ -120,7 +171,8 @@ async def resolve_active_step_skill(user_id: int, ws_phase: str | None, request)
         'name': method.get('name'),
         'description': method.get('description'),
         'builtin': bool(method.get('builtin')),
-        'entry_path': '/skills/active-step-skill/SKILL.md',
+        'explicitly_selected': True,
+        'entry_path': '/pinned_skill/SKILL.md',
         'instructions': instructions_text[:12000],
         'instructions_truncated': len(instructions_text) > 12000,
         'reference_paths': ref_paths,
@@ -167,7 +219,7 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
         'recent_run_states': lifecycle}
     async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
         graph = create_runtime(model=model, tools=tools, instructions=instructions(execution.language, context),
-            checkpointer=saver, summarization={
+            checkpointer=saver, repair_tracker=getattr(recorded, 'repair_tracker', None), summarization={
                 'summary_prompt': summary_instructions(execution.language),
                 'token_counter': partial(working_context_tokens, token_budget=deps.limits.working_input_tokens, character_limit=recorded.max_characters),
                 'trim_tokens_to_summarize': int(deps.limits.working_input_tokens * deps.limits.compaction_trigger_ratio),
@@ -181,9 +233,10 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
             previous = await AgentMessage.filter(conversation_id=conversation.id, id__lt=assistant.id).exclude(task_id=assistant.task_id).order_by('id')
             history = [(HumanMessage if item.role == 'user' else AIMessage)(content=item.content)
                        for item in previous if item.content and not (item.run_input or {}).get('internal_production_step')]
-        extra_skills = await runtime_extra_skill_files(user_id)
+        base_skills = skill_files(execution.snapshot)
+        extra_skills = await runtime_extra_skill_files(user_id, reserved_paths=set(base_skills))
         inputs = {'messages': [*history, HumanMessage(content=user_request(request.message, scope))],
-                  'files': {**skill_files(execution.snapshot), **extra_skills, **active_skill_mounted,
+                  'files': {**base_skills, **extra_skills, **active_skill_mounted,
                     **{f'/skills/{optimizer["skill"]}/{name}': create_file_data(content) for name, content in optimizer.get('files', {}).items()}, CATALOG_PATH: create_file_data(manifest)}}
         try:
             async for event in public_events(graph, inputs, thread_id=thread_id, run_id=str(assistant.task_id)):

@@ -2,30 +2,71 @@ import { reactive } from 'vue'
 import { API_BASE } from '@/api'
 import type { PublicSystemSettings } from '@/types'
 
+export const SITE_SETTINGS_CACHE_KEY = 'novelvids_public_site_settings'
+
+export function readCachedSiteSettings(): PublicSystemSettings | null {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(SITE_SETTINGS_CACHE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as PublicSystemSettings
+    }
+  } catch {
+    // Ignore invalid or inaccessible storage
+  }
+  return null
+}
+
+function writeCachedSiteSettings(data: PublicSystemSettings) {
+  if (typeof localStorage === 'undefined') return
+  try {
+    localStorage.setItem(SITE_SETTINGS_CACHE_KEY, JSON.stringify(data))
+  } catch {
+    // Fallback if site_logo is a large data URL that exceeds storage quota
+    try {
+      const { site_logo: _ignored, ...compact } = data
+      localStorage.setItem(SITE_SETTINGS_CACHE_KEY, JSON.stringify(compact))
+    } catch {
+      // Ignore storage quota or privacy-mode errors
+    }
+  }
+}
+
+const initialCachedSettings = readCachedSiteSettings()
+
 export const siteSettings = reactive<{
   loaded: boolean
   data: PublicSystemSettings | null
 }>({
   loaded: false,
-  data: null,
+  data: initialCachedSettings,
 })
 
 let inflight: Promise<void> | null = null
 
 export function applySiteBrandingToDocument(data: PublicSystemSettings | null) {
   if (!data || typeof document === 'undefined') return
-  if (data.page_title?.trim()) {
-    document.title = data.page_title.trim()
+  const customTitle = data.page_title?.trim() || ''
+  if (customTitle) {
+    document.title = customTitle
+    document.documentElement.dataset.customPageTitle = customTitle
+  } else {
+    delete document.documentElement.dataset.customPageTitle
   }
-  if (data.site_logo?.trim()) {
-    let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
-    if (!iconLink) {
-      iconLink = document.createElement('link')
-      iconLink.rel = 'icon'
-      document.head.appendChild(iconLink)
-    }
-    iconLink.href = data.site_logo.trim()
+  const iconHref = data.site_logo?.trim() || '/favicon.ico'
+  let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!iconLink) {
+    iconLink = document.createElement('link')
+    iconLink.rel = 'icon'
+    document.head.appendChild(iconLink)
   }
+  iconLink.href = iconHref
+}
+
+if (initialCachedSettings) {
+  applySiteBrandingToDocument(initialCachedSettings)
 }
 
 export async function refreshPublicSiteSettings(force = false): Promise<PublicSystemSettings | null> {
@@ -43,6 +84,7 @@ export async function refreshPublicSiteSettings(force = false): Promise<PublicSy
       if (payload?.code === 0 && payload.data) {
         siteSettings.data = payload.data
         siteSettings.loaded = true
+        writeCachedSiteSettings(payload.data)
         applySiteBrandingToDocument(payload.data)
       }
     } catch {

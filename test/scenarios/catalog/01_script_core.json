@@ -1,0 +1,117 @@
+{
+  "area": "script",
+  "description": "剧本页：从空项目/大纲/小说原文写剧本，改写、续写、扩写、缩写已有剧本。",
+  "scenarios": [
+    {
+      "id": "SCRIPT-001",
+      "area": "script",
+      "title": "空白项目一句话故事直接写剧本（截图复现）",
+      "world": "blank",
+      "priority": "P0",
+      "tags": ["empty_project", "regression", "create_episode"],
+      "notes": "2026-12-23 用户截图：0 章项目，助手读不到章节，revise_episode_script 报“章节不属于当前项目”，本轮未完成。用户期望：自动建第1集并保存剧本。",
+      "steps": [
+        {
+          "message": "帮我写一个剧本，故事是：天空突然裂开，奥特曼和怪兽跌落东京，然后大战，把东京毁掉了。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "chapter_count", "op": ">=", "value": 1},
+              {"type": "screenplay_filled", "chapters": "any", "min_chars": 300},
+              {"type": "screenplay_contains", "chapters": "any", "values": ["奥特曼", "怪兽"], "match": "all"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-002",
+      "area": "script",
+      "title": "空白项目指定集数写多集剧本",
+      "world": "blank",
+      "priority": "P0",
+      "tags": ["empty_project", "create_episode", "multi_episode"],
+      "steps": [
+        {
+          "message": "写一个3集的都市甜宠短剧：外卖小哥意外救了失忆的女总裁，每集1分钟左右，要有反转。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "chapter_count", "op": ">=", "value": 3},
+              {"type": "screenplay_filled", "chapters": "all", "min_chars": 200}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-003",
+      "area": "script",
+      "title": "空白项目没有任何故事信息时说“帮我写个剧本”",
+      "world": "blank",
+      "priority": "P1",
+      "tags": ["empty_project", "vague"],
+      "notes": "没有题材、人物、故事，期望先问用户想写什么，而不是失败或乱写。",
+      "steps": [
+        {
+          "message": "帮我写个剧本",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {"outcome": "clarify"}
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-004",
+      "area": "script",
+      "title": "已有大纲无章节：按大纲写第1集",
+      "world": "outline_only",
+      "priority": "P0",
+      "tags": ["create_episode", "outline"],
+      "steps": [
+        {
+          "message": "按项目大纲把第一集剧本写出来。",
+          "phase": "script",
+          "write_scope": "project",
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "chapter_count", "op": ">=", "value": 1},
+              {"type": "screenplay_filled", "chapters": "any", "min_chars": 300},
+              {"type": "screenplay_contains", "chapters": "any", "values": ["林岚"]}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "SCRIPT-005",
+      "area": "script",
+      "title": "小说原文：把本集改编成剧本",
+      "world": "novel_raw",
+      "priority": "P0",
+      "tags": ["adapt"],
+      "steps": [
+        {
+          "message": "把这一集改编成短剧剧本。",
+          "phase": "script",
+          "write_scope": "chapter",
+          "chapter": 1,
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "screenplay_filled", "chapters": [1], "min_chars": 300},
+              {"type": "screenplay_contains", "chapters": [1], "values": ["林岚", "陈伯"], "match": "all"},
+              {"type": "screenplay_unchanged", "chapters": [2, 3]},
+              {"type": "chapter_content_unchanged", "chapters": "all"}
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

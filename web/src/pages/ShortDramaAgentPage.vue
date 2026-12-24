@@ -60,6 +60,7 @@ import type {
   ProjectAnalysisDraft,
 } from '@/shared/projectAnalysisEditor'
 import type { AiTask, Asset, AudioReference, Chapter, Novel, RemakeCapabilities, StoryboardStrategy } from '@/types'
+import type { AgentChange } from '@/features/creation-agent/types'
 
 const MIN_SHOT_DURATION_SECONDS = 1
 const MAX_SHOT_DURATION_SECONDS = 45
@@ -683,15 +684,33 @@ async function saveEdits() {
   }
 }
 
-async function refreshAgentEpisodes() {
+async function refreshAgentEpisodes(changes?: AgentChange[]) {
   ++memoryRefreshKey.value
   if (editing.value) {
     notice.info(tr('助手修改已保存，当前编辑草稿已保留'))
     return
   }
+  const activeChapterChanges = (changes ?? [])
+    .filter(change => !change.reverted_at)
+    .flatMap(change => change.changes)
+    .filter(item => item.kind === 'chapter' && item.operation !== 'delete' && item.target_id > 0)
+  const latestCreatedChapter = [...activeChapterChanges].reverse().find(item => item.operation === 'create')
+  const preferredChapterId = latestCreatedChapter?.target_id
+    ?? selectedEpisodeBrief.value?.id
+    ?? activeChapterChanges[activeChapterChanges.length - 1]?.target_id
   chapterDetails.value = {}
-  await loadChapters(selectedEpisodeBrief.value?.id)
-  if (selectedEpisodeBrief.value) await loadChapterContent(selectedEpisodeBrief.value)
+  await Promise.all([
+    loadProject(),
+    loadChapters(preferredChapterId),
+  ])
+  if (selectedEpisodeBrief.value) {
+    if (String(route.query.chapter || '') !== String(selectedEpisodeBrief.value.id)) {
+      void router.replace({ query: { ...route.query, chapter: String(selectedEpisodeBrief.value.id) } })
+    }
+    await loadChapterContent(selectedEpisodeBrief.value)
+  } else if (route.query.chapter) {
+    void router.replace({ query: { ...route.query, chapter: undefined } })
+  }
 }
 
 async function addEpisode() {

@@ -28,6 +28,39 @@ class UsagePreservingResponsesStream(OpenAIResponsesStreamedResponse):
         return preserve_responses_usage(super()._map_usage(response), response.usage)
 
     async def _get_event_iterator(self):
+        from openai.types import responses
+
+        original_response = self._response
+
+        async def _checked_chunks():
+            async for chunk in original_response:
+                chunk_type = getattr(chunk, 'type', None)
+                if chunk_type in {'response.queued', 'response.audio.done'}:
+                    continue
+                if isinstance(chunk, responses.ResponseErrorEvent):
+                    detail = (chunk.message or chunk.code or 'Upstream stream error').strip()
+                    raise RuntimeError(f'Upstream response stream error: {detail}')
+                if isinstance(chunk, responses.ResponseFailedEvent):
+                    self._usage += self._map_usage(chunk.response)
+                    err = getattr(chunk.response, 'error', None)
+                    code = getattr(err, 'code', None) or ''
+                    detail = (getattr(err, 'message', None) or code or 'Upstream response failed').strip()
+                    raise RuntimeError(f'Upstream response failed ({code}): {detail}')
+                if isinstance(chunk, responses.ResponseIncompleteEvent):
+                    self._usage += self._map_usage(chunk.response)
+                    reason = getattr(getattr(chunk.response, 'incomplete_details', None), 'reason', None) or 'incomplete'
+                    if 'max_output_tokens' in reason or 'length' in reason:
+                        self.provider_details = {**(self.provider_details or {}), 'finish_reason': reason}
+                        self.finish_reason = 'length'
+                        continue
+                    if 'content_filter' in reason:
+                        self.provider_details = {**(self.provider_details or {}), 'finish_reason': reason}
+                        self.finish_reason = 'content_filter'
+                        continue
+                    raise RuntimeError(f'Upstream response stream was interrupted ({reason})')
+                yield chunk
+
+        self._response = _checked_chunks()
         async for event in super()._get_event_iterator():
             # The SDK stores emitted reasoning_text separately from summaries.
             # Project its plaintext for live display without changing native history.
@@ -42,6 +75,8 @@ class UsagePreservingResponsesStream(OpenAIResponsesStreamedResponse):
                 if text:
                     event = replace(event, delta=replace(event.delta, content_delta=text))
             yield event
+        if self.finish_reason is None and not getattr(self, '_refusal_text', None):
+            raise RuntimeError('Upstream response stream was interrupted before completion')
 
 
 class UsagePreservingResponsesModel(OpenAIResponsesModel):

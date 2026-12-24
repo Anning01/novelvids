@@ -133,6 +133,7 @@ class AgentRunRequest(BaseModel):
     chapter_id: int | None = Field(None, gt=0)
     model_config_id: int | None = Field(None, gt=0)
     skill_id: int | None = Field(None, ge=-10)
+    skill_task: Literal["story", "screenplay", "assets", "storyboard", "image", "video"] | None = None
     targets: list[AgentTarget] = Field(default_factory=list, max_length=100)
     focus_targets: list[AgentTarget] = Field(default_factory=list, max_length=20)
     workspace_context: WorkspaceContext | None = None
@@ -165,7 +166,7 @@ class AgentConversationOut(BaseModel):
 
 class PromptChangeItemOut(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["asset", "variant", "scene", "chapter"]
+    kind: Literal["asset", "variant", "scene", "chapter", "project"]
     operation: Literal['create', 'update', 'delete'] = 'update'
     target_id: int
     asset_id: int | None = None
@@ -355,8 +356,23 @@ class StoryboardVisualChanges(BaseModel):
     @model_validator(mode='before')
     @classmethod
     def reject_explicit_null(cls, values):
-        if isinstance(values, dict) and any(value is None for value in values.values()):
-            raise ValueError(localized_message('未修改的字段请省略，不接受 null 字段'))
+        if isinstance(values, dict):
+            if any(value is None for value in values.values()):
+                raise ValueError(localized_message('未修改的字段请省略，不接受 null 字段'))
+            from schemas.scene_normalization import coerce_string_list
+            coerced = dict(values)
+            for key, split_semi, drop_empty in (
+                ('effect_restrictions', True, True),
+                ('allowed_effects', True, True),
+                ('actions', False, False),
+            ):
+                if key in coerced and isinstance(coerced[key], str):
+                    coerced[key] = coerce_string_list(
+                        coerced[key],
+                        split_semicolons=split_semi,
+                        drop_placeholders=drop_empty,
+                    )
+            return coerced
         return values
 
     @model_validator(mode="after")

@@ -126,7 +126,7 @@ class CreationCatalog:
                 archived_matches = [{'kind': 'asset', 'id': row['id'], 'name': row['canonical_name'], 'state': 'archived'} for row in rows]
         return {'items': items, 'total': total, 'page': request.page, 'archived_matches': archived_matches,
                 'next_page': request.page + 1 if request.page * request.page_size < total else None,
-                'chapter_id': chapter_id, 'read_only': True}
+                'chapter_id': chapter_id}
 
     async def references(self, kind: str, object_id: int, *, page: int = 1, page_size: int = 20) -> dict:
         target = await self.objects.get(kind, object_id)
