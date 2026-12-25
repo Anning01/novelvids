@@ -73,12 +73,13 @@ class PromptOptimizationHandler(BaseTaskHandler):
             from services.storyboard.prompt_batch import run_batch
             return await run_batch(params)
         optimizer = params["video_optimizer"]
-        from prompts.video_optimizer import validate_asset_markers
+        from prompts.video_optimizer import strip_skill_self_update_notice, validate_asset_markers
         async def validate(draft):
-            validate_asset_markers(draft.prompt, params['prompt_inputs']['generic_prompt'])
+            validate_asset_markers(strip_skill_self_update_notice(draft.prompt), params['prompt_inputs']['generic_prompt'])
         draft = await current_execution.get().generate("video", params["prompt_inputs"], CompletePrompt,
             additional_instructions=optimizer_instructions(optimizer), output_validator=validate)
-        await validate(draft)
-        if not draft.prompt.strip():
+        cleaned_prompt = strip_skill_self_update_notice(draft.prompt)
+        validate_asset_markers(cleaned_prompt, params['prompt_inputs']['generic_prompt'])
+        if not cleaned_prompt:
             raise ValueError(localized_message("模型未返回提示词"))
-        return {"scene_id": params["scene_id"], "model_type": optimizer["model_type"], "prompt": draft.prompt}
+        return {"scene_id": params["scene_id"], "model_type": optimizer["model_type"], "prompt": cleaned_prompt}
