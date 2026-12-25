@@ -2,6 +2,7 @@
 import { modelDuration } from '@/shared/videoDuration'
 import { provide } from 'vue'
 import { useCreationAgentStore } from '@/features/creation-agent/store'
+import { skillsApi } from '@/features/creation-agent/skillsApi'
 import ImageModelSelect from '@/components/ImageModelSelect.vue'
 import StoryboardGeneratePanel, { type StoryboardGenerateConfirmPayload } from '@/components/StoryboardGeneratePanel.vue'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
@@ -319,6 +320,8 @@ const uploadingReferenceSceneIds = ref<Set<number>>(new Set())
 const savingCanvasIdentity = ref(false)
 const chapterDetailOpen = ref(false)
 const savingChapterDetails = ref(false)
+const regeneratingChapterScreenplay = ref(false)
+const chapterScreenplayAbort = new AbortController()
 const batchGeneratingVideos = ref(false)
 let batchMonitor: AbortController | null = null
 const batchVideoDialogOpen = ref(false)
@@ -2087,6 +2090,7 @@ async function confirmStoryboardGenerate(payload: StoryboardGenerateConfirmPaylo
 
 async function loadChapter(chapterId: number) {
   cancelPromptOptimizations()
+  chapterScreenplayAbort.abort()
   batchMonitor?.abort()
   blockingMapsController?.abort()
   batchGeneratingVideos.value = false
@@ -3138,11 +3142,16 @@ function openChapterDetails() {
   if (activeChapter.value) chapterDetailOpen.value = true
 }
 
-async function saveChapterDetails(value: { name: string; content: string }) {
-  if (!activeChapter.value || savingChapterDetails.value) return
+async function saveChapterDetails(value: { name: string; content: string; screenplay?: string }) {
+  if (!activeChapter.value || savingChapterDetails.value || regeneratingChapterScreenplay.value) return
   savingChapterDetails.value = true
   try {
-    const updated = (await api.updateChapter(activeChapter.value.id, value)).data
+    const patch = {
+      name: value.name,
+      content: value.content,
+      ...(value.screenplay !== undefined ? { screenplay: value.screenplay } : {}),
+    }
+    const updated = (await api.updateChapter(activeChapter.value.id, patch)).data
     activeChapter.value = updated
     chapters.value = chapters.value.map(chapter => chapter.id === updated.id ? updated : chapter)
     chapterDetailOpen.value = false
@@ -3151,6 +3160,49 @@ async function saveChapterDetails(value: { name: string; content: string }) {
     notice.error(error instanceof Error ? error.message : tr('章节详情保存失败'))
   } finally {
     savingChapterDetails.value = false
+  }
+}
+
+async function regenerateChapterScreenplayFromDrawer(value: { name: string; content: string }) {
+  const target = activeChapter.value
+  if (!target || savingChapterDetails.value || regeneratingChapterScreenplay.value || !value.content.trim()) return
+  const previousScreenplay = target.screenplay
+  if (previousScreenplay && !await appConfirm({
+    title: tr('重新生成本集剧本'),
+    message: tr('将根据本集原文重新改编，成功后替换当前导演剧本。'),
+    confirmLabel: tr('重新生成'),
+  })) return
+
+  regeneratingChapterScreenplay.value = true
+  try {
+    const models = (await skillsApi.models()).data
+    const chosenModel = models.find(item => item.is_default) ?? models[0]
+    if (!chosenModel) {
+      throw new Error(tr('暂无可用的剧本改编模型，请先在设置中启用支持 JSON Schema 严格输出的文本模型'))
+    }
+    let current = target
+    if (value.name !== stripChapterOrdinal(target.name) || value.content !== (target.content || '').trim()) {
+      current = (await api.updateChapter(target.id, { name: value.name, content: value.content })).data
+      activeChapter.value = current
+      chapters.value = chapters.value.map(chapter => chapter.id === current.id ? current : chapter)
+    }
+    const taskId = (await api.generateScreenplay(current.id, current.screenplay || undefined, chosenModel.id)).data.id
+    const task = await pollUntilTerminal<AiTask>(async signal => (await api.task(taskId, signal)).data, {
+      signal: chapterScreenplayAbort.signal,
+      intervalMs: 1200,
+      terminalStatuses: new Set([TaskStatusEnum.COMPLETED, TaskStatusEnum.FAILED, TaskStatusEnum.CANCELLED]),
+    })
+    if (task.status !== TaskStatusEnum.COMPLETED) {
+      throw new Error(task.error_message || tr('剧本生成未完成'))
+    }
+    const refreshed = (await api.chapter(current.id)).data
+    activeChapter.value = refreshed
+    chapters.value = chapters.value.map(chapter => chapter.id === refreshed.id ? refreshed : chapter)
+    notice.success(tr('导演剧本已重新生成'))
+  } catch (error) {
+    notice.error(error instanceof Error ? error.message : tr('剧本生成未完成'))
+  } finally {
+    regeneratingChapterScreenplay.value = false
   }
 }
 
@@ -3165,6 +3217,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   cancelPromptOptimizations()
+  chapterScreenplayAbort.abort()
   batchMonitor?.abort()
   blockingMapsController?.abort()
   void flushPendingSceneSaves()
@@ -3490,10 +3543,14 @@ onBeforeUnmount(() => {
         :open="chapterDetailOpen"
         :chapter-number="activeChapter?.number || 0"
         :title="activeChapter ? stripChapterOrdinal(activeChapter.name) : ''"
-        :content="activeChapter?.screenplay || activeChapter?.content || ''"
+        :content="activeChapter?.content || ''"
+        :screenplay="activeChapter?.screenplay ?? ''"
+        :can-regenerate-screenplay="true"
         :saving="savingChapterDetails"
+        :regenerating="regeneratingChapterScreenplay"
         @close="chapterDetailOpen = false"
         @save="saveChapterDetails"
+        @regenerate="regenerateChapterScreenplayFromDrawer"
       />
       </div>
     </ShortDramaWorkspaceShell>

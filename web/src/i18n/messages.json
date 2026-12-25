@@ -6701,6 +6701,17 @@
     "模型密钥无效或已过期，请检查模型配置": "Model API key is invalid or expired. Check model configuration",
     "当前模型配置的密钥或授权未能通过校验，请在设置中检查模型配置后再试。": "The configured API key or authorization failed validation. Check model settings and try again.",
     "图片生成失败，请检查提示词或模型参数后重试": "Image generation failed. Check the prompt or model parameters and try again",
-    "故事版": "Storyboard sheet"
+    "故事版": "Storyboard sheet",
+    "编辑原文": "Edit source text",
+    "编辑剧本": "Edit screenplay",
+    "保存并重新生成剧本": "Save & regenerate screenplay",
+    "保存并生成本集剧本": "Save & generate screenplay",
+    "本集原文已修改，可基于最新原文重新生成导演剧本。": "Source text has been updated. You can regenerate the director screenplay from the latest text.",
+    "本集原文已保存，可基于最新原文生成导演剧本。": "Source text saved. You can generate the director screenplay from the latest text.",
+    "重新生成导演剧本": "Regenerate director screenplay",
+    "生成导演剧本": "Generate director screenplay",
+    "导演剧本已重新生成": "Director screenplay regenerated",
+    "请输入导演剧本": "Enter director screenplay",
+    "暂无可用的剧本改编模型，请先在设置中启用支持 JSON Schema 严格输出的文本模型": "No screenplay adaptation model is available. Enable a text model with strict JSON Schema output in Settings first."
   }
 }
