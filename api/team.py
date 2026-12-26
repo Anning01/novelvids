@@ -107,7 +107,7 @@ async def deduct_balance(payload: BalanceDeductIn, ctx: AuthContext = _SUPER):
 
 @router.post(
     "/balance/recharge",
-    summary="创建团队充值订单（微信支付 Native 扫码）",
+    summary="创建团队充值订单（微信支付或支付宝）",
     response_model=ResponseSchema[RechargeOrderOut],
 )
 async def create_recharge_order(
@@ -157,6 +157,7 @@ async def get_recharge_order_status(
             out_trade_no=order.out_trade_no,
             team_id=order.team_id,
             amount=order.amount,
+            payable_amount=order.payable_amount,
             status=order.status,
             payment_method=order.payment_method,
             code_url=order.code_url,
@@ -194,6 +195,7 @@ async def mock_pay_recharge_order(
             out_trade_no=order.out_trade_no,
             team_id=order.team_id,
             amount=order.amount,
+            payable_amount=order.payable_amount,
             status=order.status,
             payment_method=order.payment_method,
             code_url=order.code_url,
@@ -205,6 +207,15 @@ async def mock_pay_recharge_order(
             balance_after=balance_after,
         )
     )
+
+
+@router.get("/balance/recharge/mapay/notify", response_class=PlainTextResponse)
+@router.post("/balance/recharge/mapay/notify", response_class=PlainTextResponse)
+async def mapay_recharge_notify(request: Request):
+    params = request.query_params if request.method == "GET" else await request.form()
+    if len(params.multi_items()) != len(params) or any(not isinstance(v, str) for v in params.values()):
+        return "fail"
+    return await team_controller.handle_mapay_notify(dict(params))
 
 
 @router.post(
@@ -293,6 +304,7 @@ async def refund_recharge_order(
             username=user.username if user else "",
             nickname=user.nickname if user else "",
             amount=order.amount,
+            payable_amount=order.payable_amount,
             status=order.status,
             payment_method=order.payment_method,
             code_url=order.code_url,
