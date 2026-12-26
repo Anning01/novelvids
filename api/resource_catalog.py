@@ -28,10 +28,35 @@ async def capabilities(team:int|None=Depends(library_team)):
 
 @router.get('/projects')
 async def projects(team:int|None=Depends(library_team),page:int=Query(1,ge=1)):
+    from collections import Counter
+    from models.asset import Asset
+    from models.chapter import Chapter
     from models.novel import Novel
     query=Novel.all() if team is None else Novel.filter(team_id=team or None)
     total=await query.count()
-    rows=await query.order_by('-updated_at').offset((page-1)*100).limit(100).values('id','name','created_at','updated_at')
+    rows=await query.order_by('-updated_at').offset((page-1)*100).limit(100).values(
+        'id','name','author','workflow_kind','aspect_ratio','resolution','total_chapters','created_at','updated_at',
+    )
+    novel_ids=[int(row['id']) for row in rows]
+    chapter_counts:Counter[int]=Counter()
+    asset_counts:dict[int,Counter[int]]={}
+    if novel_ids:
+        for novel_id in await Chapter.filter(novel_id__in=novel_ids).values_list('novel_id',flat=True):
+            chapter_counts[int(novel_id)]+=1
+        for novel_id,asset_type in await Asset.filter(novel_id__in=novel_ids).values_list('novel_id','asset_type'):
+            bucket=asset_counts.setdefault(int(novel_id),Counter())
+            bucket[int(asset_type)]+=1
+    for row in rows:
+        nid=int(row['id'])
+        by_type=asset_counts.get(nid,Counter())
+        char_cnt=by_type.get(1,0)
+        scene_cnt=by_type.get(2,0)
+        prop_cnt=by_type.get(3,0)
+        row['chapter_count']=chapter_counts.get(nid,0)
+        row['character_count']=char_cnt
+        row['scene_count']=scene_cnt
+        row['prop_count']=prop_cnt
+        row['asset_count']=char_cnt+scene_cnt+prop_cnt
     return ResponseSchema(data={'items':rows,'pagination':{'total':total,'page':page,'page_size':100,'pages':(total+99)//100}})
 
 

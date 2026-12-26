@@ -302,13 +302,58 @@
   border-color: var(--app-accent);
   box-shadow: 0 0 0 2px rgb(184 167 255 / 26%), var(--app-shadow);
 }
+:root[data-app-theme='dark'] .manual-page .asset-card.is-batch-checked {
+  border-color: var(--creation-danger);
+  box-shadow: 0 0 0 2px rgb(224 138 146 / 28%), var(--app-shadow);
+}
 :root[data-app-theme='dark'] .manual-page .asset-search-bar {
   border-color: var(--app-border);
   background: var(--app-surface);
 }
+:root[data-app-theme='dark'] .manual-page .asset-search-bar.is-batch-mode {
+  border-color: rgb(224 138 146 / 32%);
+}
 :root[data-app-theme='dark'] .manual-page .asset-search-bar:focus-within {
   border-color: #796b9b;
   box-shadow: 0 0 0 3px rgb(169 149 255 / 10%);
+}
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .app-button--ghost {
+  color: var(--app-text-secondary);
+  background: transparent;
+}
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .app-button--ghost:hover:not(:disabled) {
+  color: var(--app-accent);
+  background: var(--app-surface-hover);
+}
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .asset-batch-toggle.app-button--ghost:hover:not(:disabled),
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .asset-batch-toggle.app-button--ghost:focus-visible {
+  color: var(--creation-danger);
+  background: rgb(190 73 85 / 14%);
+}
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .app-button--danger {
+  color: #f0a097;
+  background: rgb(174 67 58 / 14%);
+  box-shadow: inset 0 0 0 1px rgb(213 112 100 / 20%);
+}
+:root[data-app-theme='dark'] .manual-page .asset-search-bar .app-button--danger:hover:not(:disabled) {
+  color: #ffd0ca;
+  background: rgb(190 73 63 / 24%);
+  box-shadow: inset 0 0 0 1px rgb(225 124 113 / 32%);
+}
+:root[data-app-theme='dark'] .assets-page .project-batch-toggle.app-button--ghost:hover:not(:disabled),
+:root[data-app-theme='dark'] .assets-page .project-batch-toggle.app-button--ghost:focus-visible {
+  color: var(--creation-danger);
+  background: rgb(190 73 85 / 14%);
+}
+:root[data-app-theme='dark'] .assets-page .app-button--danger {
+  color: #f0a097;
+  background: rgb(174 67 58 / 14%);
+  box-shadow: inset 0 0 0 1px rgb(213 112 100 / 20%);
+}
+:root[data-app-theme='dark'] .assets-page .app-button--danger:hover:not(:disabled) {
+  color: #ffd0ca;
+  background: rgb(190 73 63 / 24%);
+  box-shadow: inset 0 0 0 1px rgb(225 124 113 / 32%);
 }
 :root[data-app-theme='dark'] .manual-page .asset-visual { color: #b8afa7; background: var(--app-surface-muted); }
 :root[data-app-theme='dark'] .manual-page .empty-state .empty-icon {

@@ -4,6 +4,13 @@ import type { SingleResponse, PaginationResponse, AudioReference, DigitalHuman, 
 import type { ResourceFolder } from './types'
 export type MediaKind = 'video' | 'image' | 'bgm' | 'sound' | 'sticker'
 export type CatalogKind = MediaKind | 'voice' | 'character'
+export interface CatalogProjectItem extends Novel {
+  chapter_count?: number
+  asset_count?: number
+  character_count?: number
+  scene_count?: number
+  prop_count?: number
+}
 export interface CatalogResource {
   key: string; catalog: 'media' | 'voice' | 'human' | 'asset'; id: number; kind: CatalogKind
   name: string; url: string; storage_ref?: string; poster_url?: string; origin: 'team' | 'system' | 'personal'
@@ -24,7 +31,7 @@ export interface CatalogCapabilities {
 const root='/resource-library/catalog'
 const json=(method:string,data:unknown)=>({method,body:JSON.stringify(data)})
 export const catalogApi={
-  projects:()=>requestAllPages<Novel>(page=>`${root}/projects?page=${page}`),
+  projects:()=>requestAllPages<CatalogProjectItem>(page=>`${root}/projects?page=${page}`),
   projectAssets:(novelId:number,assetType:number)=>requestAllPages<import('@/types').Asset>((page,size)=>`/asset?novel_id=${novelId}&asset_type=${assetType}&page=${page}&page_size=${size}`),
   projectCharacters:(novelId:number)=>requestAllPages<import('@/types').Asset>((page,size)=>`/asset?novel_id=${novelId}&asset_type=1&page=${page}&page_size=${size}`),
   list: (query: CatalogQuery={})=>{

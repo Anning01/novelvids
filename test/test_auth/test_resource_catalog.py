@@ -208,3 +208,33 @@ async def test_existing_public_seed_data_survives_repeated_startup(client):
         assert {row['key'] for row in response['data']['items']} == {f'voice:{voice.id}', f'human:{human.id}'}
     assert await AudioReference.all().count() == await DigitalHuman.all().count() == 1
     assert (await AudioReference.get(id=voice.id)).audio_url == '/original.wav'
+
+
+@pytest.mark.asyncio
+async def test_catalog_projects_returns_episode_and_asset_category_counts(client):
+    from models.asset import Asset
+    from models.chapter import Chapter
+    from models.novel import Novel
+    from services.creation_objects import CreationObjects
+
+    _, headers = await _super_headers(client)
+    team = await Team.create(name='Project hierarchy counts')
+    novel = await Novel.create(name='全球高武', team_id=team.id, workflow_kind='script')
+    await Chapter.create(novel=novel, number=1, name='第一集', content='正文')
+    await Chapter.create(novel=novel, number=2, name='第二集', content='正文')
+    await Asset.create(novel=novel, asset_type=1, canonical_name='方平')
+    archived = await Asset.create(novel=novel, asset_type=1, canonical_name='已归档角色')
+    await Asset.create(novel=novel, asset_type=2, canonical_name='阳城一中')
+    await Asset.create(novel=novel, asset_type=3, canonical_name='气血丹')
+    await CreationObjects(novel.id).archive('asset', archived.id)
+
+    scoped = {**headers, 'X-Team-Id': str(team.id)}
+    response = (await client.get('/api/resource-library/catalog/projects', headers=scoped)).json()
+    assert response['code'] == 0, response
+    item = next(row for row in response['data']['items'] if row['id'] == novel.id)
+    assert item['workflow_kind'] == 'script'
+    assert item['chapter_count'] == 2
+    assert item['character_count'] == 1
+    assert item['scene_count'] == 1
+    assert item['prop_count'] == 1
+    assert item['asset_count'] == 3
