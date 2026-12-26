@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Sparkles, X } from 'lucide-vue-next'
 import { tr } from '@/i18n'
+import { refreshPublicSiteSettings, useAssistantBranding } from '@/features/system/siteSettingsStore'
 
 const ORB_SIZE = 56
 const EDGE_MARGIN = 16
@@ -40,6 +41,7 @@ const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth || 1
 const viewportHeight = ref(typeof window !== 'undefined' ? window.innerHeight || 800 : 800)
 const dragging = ref(false)
 const resizing = ref(false)
+const { hasCustomLogo, assistantLogoUrl, handleLogoError } = useAssistantBranding()
 
 let activePointerId: number | null = null
 let longPressTimer: ReturnType<typeof setTimeout> | null = null
@@ -305,6 +307,7 @@ function focusTrigger() {
 defineExpose({ focusTrigger })
 
 onMounted(() => {
+  void refreshPublicSiteSettings()
   handleResize()
   readStoredPosition()
   readStoredSize()
@@ -399,14 +402,16 @@ onBeforeUnmount(() => {
       <span v-if="working && !open" class="floating-assistant-orb__ripple" aria-hidden="true" />
       <span v-if="working" class="floating-assistant-orb__aurora" aria-hidden="true" />
 
-      <span class="floating-assistant-orb__core">
+      <span class="floating-assistant-orb__core" :class="{ 'has-custom-logo': hasCustomLogo && !open }">
         <X v-if="open" class="floating-assistant-orb__close-icon" :size="20" aria-hidden="true" />
         <img
           v-else
-          src="/logo.png"
+          :src="assistantLogoUrl"
           alt=""
           draggable="false"
           class="floating-assistant-orb__mascot"
+          :class="{ 'is-custom-logo': hasCustomLogo }"
+          @error="handleLogoError"
         />
       </span>
 
@@ -712,6 +717,15 @@ onBeforeUnmount(() => {
     transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.floating-assistant-orb__core.has-custom-logo {
+  overflow: hidden;
+  background: var(--app-surface-raised);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--app-accent) 24%, transparent),
+    inset 0 0 0 1px var(--app-border),
+    0 14px 30px rgb(12 15 28 / 26%);
+}
+
 .floating-assistant-orb.is-open .floating-assistant-orb__core {
   color: var(--app-text);
   background: var(--app-surface-raised);
@@ -759,8 +773,20 @@ onBeforeUnmount(() => {
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.floating-assistant-orb__mascot.is-custom-logo {
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  object-fit: cover;
+  filter: none;
+}
+
 .floating-assistant-orb:hover:not(.is-dragging) .floating-assistant-orb__mascot {
   transform: scale(1.1) translateY(-1px);
+}
+
+.floating-assistant-orb:hover:not(.is-dragging) .floating-assistant-orb__mascot.is-custom-logo {
+  transform: scale(1.04);
 }
 
 .floating-assistant-orb.is-working:not(.is-open) .floating-assistant-orb__mascot {

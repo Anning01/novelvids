@@ -13,6 +13,7 @@ import { Bot, RefreshCw, X, BookOpenText, ChevronsUpDown, Blocks, Globe, Eye } f
 import { api } from '@/api'
 import type { VideoGenerationOptions } from '@/types'
 import AppButton from '@/components/AppButton.vue'
+import { useAssistantBranding } from '@/features/system/siteSettingsStore'
 import { notice } from '@/shared/notice'
 import { useCreationAgentStore } from './store'
 import { agentApi } from './api'
@@ -42,6 +43,7 @@ const workspace = useCreationAgentWorkspace()
 workspace.enterProject(props.projectId)
 const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
 const messageList = ref<BubbleListInstance | null>(null)
+const { hasCustomLogo, assistantLogoUrl, handleLogoError } = useAssistantBranding()
 const modelId = computed({ get: () => workspace.modelId || String(store.capabilities?.models[0]?.id ?? ''), set: value => { workspace.modelId = value } })
 const draftKey = computed(() => store.conversationId ? `conversation:${store.conversationId}` : 'new')
 const draft = computed({ get: () => workspace.drafts[draftKey.value] ?? '', set: value => { workspace.drafts[draftKey.value] = value } })
@@ -501,7 +503,10 @@ onMounted(() => {
     </AgentConversationMenu>
     <AgentSetupState v-if="(store.loading && !visibleMessages.length) || (!store.loading && !ready)" :capabilities="store.capabilities" :loading="store.loading" :error="store.error" @retry="store.open(projectId)" />
     <div v-else-if="!visibleMessages.length" class="creation-agent-panel__welcome">
-      <span class="creation-agent-panel__welcome-icon"><Bot :size="27" /></span>
+      <span class="creation-agent-panel__welcome-icon" :class="{ 'has-custom-logo': hasCustomLogo }">
+        <img v-if="hasCustomLogo" :src="assistantLogoUrl" alt="" class="creation-agent-panel__welcome-logo" @error="handleLogoError" />
+        <Bot v-else :size="27" />
+      </span>
       <strong>{{ targets.length ? tr('想让画面怎样变化？') : tr('一起把故事变成画面') }}</strong>
       <p>{{ welcomeHint }}</p>
       <button v-for="suggestion in suggestions" :key="suggestion" type="button" class="creation-agent-panel__suggestion" @click="selectSuggestion(suggestion)">{{ suggestion }}</button>
@@ -511,7 +516,7 @@ onMounted(() => {
     <BubbleList v-if="visibleMessages.length" ref="messageList" class="creation-agent-panel__messages" :list="bubbles" :virtual="false" :auto-scroll="true" :show-back-button="true" max-height="100%">
       <template #content="{ item }">
         <AgentDisclosure class="creation-agent-panel__message-group" :class="{ 'is-assistant': item.role === 'assistant', 'is-user': item.role === 'user' }" :title="item.role === 'user' ? tr('你') : tr('创作助手')" :summary="item.preview" :open="messageIsOpen(item)" @update:open="toggleMessage(item.id, $event)">
-        <template v-if="item.role === 'assistant'" #icon><img src="/logo.png" alt="" class="creation-agent-panel__msg-avatar" /></template>
+        <template v-if="item.role === 'assistant'" #icon><img :src="assistantLogoUrl" alt="" class="creation-agent-panel__msg-avatar" :class="{ 'is-custom-logo': hasCustomLogo }" @error="handleLogoError" /></template>
         <AgentRunActivity v-if="item.role === 'assistant' && ([1, 2, 6].includes(item.activityStatus) || item.activity?.length || item.started_at || item.singleProductionResult)" :status="item.activityStatus" :waiting-text="item.snapshotUnavailable ? tr('正在恢复最新任务状态') : item.waitingForMemory && item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) + ' · ' + tr('等待故事记忆') : item.storyReview?.stage === 'needs_review' && item.activityStatus === 2 ? tr('等待确认故事记忆') : undefined" :operation-label="item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) : undefined" :steps="item.activity" :started-at="item.started_at || item.created_at" :finished-at="item.finished_at" :status-text="store.currentRun?.task_id === item.task_id && [1, 2, 6].includes(item.status) ? store.statusText : undefined" @stream-update="messageList?.scrollToBottom(false)" />
         <div v-if="item.storyReview?.story_review_progress" class="creation-agent-panel__story-progress">
           <progress :value="item.storyReview.story_review_progress.completed" :max="item.storyReview.story_review_progress.total" :aria-label="tr('故事复核进度')" />
@@ -775,7 +780,10 @@ onMounted(() => {
 .creation-agent-panel__production li + li { margin-top: 3px; }
 .creation-agent-panel__story-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-block: 6px; color: var(--app-text-secondary); font-size: 12px; }
 .creation-agent-panel__story-progress progress { max-inline-size: 100%; inline-size: 8rem; accent-color: var(--app-accent); }
+.creation-agent-panel__welcome-icon.has-custom-logo { overflow: hidden; padding: 0; }
+.creation-agent-panel__welcome-logo { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
 .creation-agent-panel__msg-avatar { width: 15px; height: 15px; object-fit: contain; flex: none; opacity: 0.85; }
+.creation-agent-panel__msg-avatar.is-custom-logo { border-radius: 4px; object-fit: cover; opacity: 1; }
 .creation-agent-panel__message-group.is-assistant.is-open > :deep(.agent-disclosure__heading) { display: none; }
 .creation-agent-panel__message-group.is-assistant :deep(.agent-disclosure__toggle) { width: fit-content; flex: none; gap: 6px; padding: 2px 6px 2px 3px; border-radius: 8px; font-size: 12px; }
 .creation-agent-panel__message-group.is-assistant :deep(.agent-disclosure__title) { color: var(--app-text-secondary); font-weight: 560; }
