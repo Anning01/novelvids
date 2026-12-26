@@ -100,8 +100,115 @@ async def _upload_generated_file(key: str, path: Path, content_type: str) -> Non
             await oss.put_bytes(key, source.read(), content_type)
 
 
+_PARALLEL_RANGE_THRESHOLD_BYTES = 2 * 1024 * 1024
+_PARALLEL_RANGE_SLICE_BYTES = 1024 * 1024
+_PARALLEL_RANGE_MAX_SLICES = 64
+_PARALLEL_RANGE_CONCURRENCY = 8
+_PARALLEL_RANGE_SLICE_RETRIES = 3
+_DOWNLOAD_CHUNK_BYTES = 256 * 1024
+
+
+class _RangeUnsupportedError(Exception):
+    """Raised when an origin ignores Range requests instead of returning 206."""
+
+
+async def _fetch_range_segment_to_file(
+    client: httpx.AsyncClient,
+    url: str,
+    start: int,
+    end: int,
+    destination: Path,
+    semaphore: asyncio.Semaphore,
+) -> int:
+    expected = end - start + 1
+    async with semaphore:
+        for attempt in range(_PARALLEL_RANGE_SLICE_RETRIES):
+            written = 0
+            buffer = bytearray()
+            try:
+                async with client.stream("GET", url, headers={"Range": f"bytes={start}-{end}"}) as resp:
+                    if resp.status_code != 206:
+                        raise _RangeUnsupportedError(f"Expected 206 for range, got {resp.status_code}")
+                    handle = await asyncio.to_thread(destination.open, "wb")
+                    try:
+                        async for chunk in resp.aiter_bytes():
+                            if not chunk:
+                                continue
+                            buffer.extend(chunk)
+                            written += len(chunk)
+                            if len(buffer) >= _DOWNLOAD_CHUNK_BYTES:
+                                await asyncio.to_thread(handle.write, bytes(buffer))
+                                buffer.clear()
+                        if buffer:
+                            await asyncio.to_thread(handle.write, bytes(buffer))
+                    finally:
+                        await asyncio.to_thread(handle.close)
+                if written != expected:
+                    raise httpx.RemoteProtocolError(
+                        f"Incomplete video range {start}-{end}: got {written}, expected {expected}"
+                    )
+                return written
+            except (httpx.TransportError, TimeoutError):
+                destination.unlink(missing_ok=True)
+                if attempt + 1 >= _PARALLEL_RANGE_SLICE_RETRIES:
+                    raise
+    raise ValueError(f"Failed video range {start}-{end}")
+
+
+def _append_segment_files(target_path: Path, segment_paths: list[Path]) -> None:
+    with target_path.open("ab") as out:
+        for seg in segment_paths:
+            with seg.open("rb") as src:
+                while buf := src.read(1024 * 1024):
+                    out.write(buf)
+
+
+async def _download_parallel_ranges(
+    client: httpx.AsyncClient,
+    final_url: str,
+    expected_total: int,
+    part_path: Path,
+    video_dir: str,
+    video_id: int,
+) -> None:
+    step = max(
+        _PARALLEL_RANGE_SLICE_BYTES,
+        (expected_total + _PARALLEL_RANGE_MAX_SLICES - 1) // _PARALLEL_RANGE_MAX_SLICES,
+    )
+    ranges: list[tuple[int, int]] = []
+    pos = 0
+    while pos < expected_total:
+        end = min(expected_total - 1, pos + step - 1)
+        ranges.append((pos, end))
+        pos = end + 1
+
+    semaphore = asyncio.Semaphore(_PARALLEL_RANGE_CONCURRENCY)
+    # Probe slice 0 first to confirm 206 Range support before spawning sibling slices.
+    await _fetch_range_segment_to_file(
+        client, final_url, ranges[0][0], ranges[0][1], part_path, semaphore
+    )
+    seg_paths = [
+        Path(video_dir) / f".{video_id}.mp4.part.{idx}"
+        for idx in range(1, len(ranges))
+    ]
+    try:
+        if seg_paths:
+            await asyncio.gather(
+                *(
+                    _fetch_range_segment_to_file(client, final_url, start, end, seg_path, semaphore)
+                    for (start, end), seg_path in zip(ranges[1:], seg_paths, strict=True)
+                )
+            )
+            await asyncio.to_thread(_append_segment_files, part_path, seg_paths)
+    finally:
+        for seg_path in seg_paths:
+            seg_path.unlink(missing_ok=True)
+    if part_path.stat().st_size != expected_total:
+        raise ValueError("Incomplete parallel video download")
+
+
 async def _download_video(remote_url: str, video_id: int, *, keep_local=False, download_headers=None) -> tuple[str, dict[str, str | float]]:
-    """将远程视频支持断点续传地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
+    """将远程视频支持断点续传与并发分片地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
     video_dir = os.path.join(settings.MEDIA_PATH, "videos")
     os.makedirs(video_dir, exist_ok=True)
 
@@ -114,8 +221,9 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False, d
     stream_timeout = httpx.Timeout(connect=30.0, read=90.0, write=30.0, pool=30.0)
     keep_partial = False
     wrote_valid_chunk = existing_bytes > 0
+    allow_parallel = existing_bytes == 0 and not download_headers
     try:
-        async with httpx.AsyncClient(timeout=stream_timeout) as client:
+        async with httpx.AsyncClient(timeout=stream_timeout, follow_redirects=True) as client:
             for attempt_range in (True, False):
                 req_headers = (
                     {"Range": f"bytes={existing_bytes}-"}
@@ -123,47 +231,80 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False, d
                     else {}
                 )
                 req_headers.update(download_headers or {})
-                async with client.stream("GET", remote_url, headers=req_headers) as resp:
-                    if resp.status_code == 416 and existing_bytes > 0 and attempt_range:
-                        part_path.unlink(missing_ok=True)
-                        existing_bytes = 0
-                        wrote_valid_chunk = False
-                        continue
-                    resp.raise_for_status()
-                    content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
-                    if content_type and content_type not in {"video/mp4", "video/webm", "video/quicktime", "application/octet-stream"}:
-                        raise ValueError("Video download returned a non-video response")
-                    is_partial = resp.status_code == 206 and existing_bytes > 0
-                    mode = "ab" if is_partial else "wb"
-                    start_offset = existing_bytes if is_partial else 0
-                    expected_total: int | None = None
-                    if is_partial:
-                        content_range = resp.headers.get("content-range", "")
-                        if "/" in content_range:
-                            total_token = content_range.rsplit("/", 1)[-1].strip()
-                            if total_token.isdigit():
-                                expected_total = int(total_token)
-                    if expected_total is None:
-                        cl = resp.headers.get("content-length")
-                        if cl and cl.isdigit() and resp.headers.get("content-encoding", "identity").lower() == "identity":
-                            expected_total = start_offset + int(cl)
-                    written = start_offset
-                    with part_path.open(mode) as target:
-                        async for chunk in resp.aiter_bytes():
-                            target.write(chunk)
-                            written += len(chunk)
-                            if chunk:
-                                wrote_valid_chunk = True
-                    if written <= 0:
-                        raise ValueError("Empty video")
-                    if expected_total is not None and written != expected_total:
-                        raise ValueError("Incomplete video download")
+                try:
+                    parallel_target: tuple[str, int] | None = None
+                    async with client.stream("GET", remote_url, headers=req_headers) as resp:
+                        status_code = getattr(resp, "status_code", 200)
+                        if status_code == 416 and existing_bytes > 0 and attempt_range:
+                            part_path.unlink(missing_ok=True)
+                            existing_bytes = 0
+                            wrote_valid_chunk = False
+                            continue
+                        resp.raise_for_status()
+                        content_type = resp.headers.get("content-type", "").partition(";")[0].strip().lower()
+                        if content_type and content_type not in {"video/mp4", "video/webm", "video/quicktime", "application/octet-stream"}:
+                            raise ValueError("Video download returned a non-video response")
+                        is_partial = status_code == 206 and existing_bytes > 0
+                        mode = "ab" if is_partial else "wb"
+                        start_offset = existing_bytes if is_partial else 0
+                        expected_total: int | None = None
+                        if is_partial:
+                            content_range = resp.headers.get("content-range", "")
+                            if "/" in content_range:
+                                total_token = content_range.rsplit("/", 1)[-1].strip()
+                                if total_token.isdigit():
+                                    expected_total = int(total_token)
+                        if expected_total is None:
+                            cl = resp.headers.get("content-length")
+                            if cl and cl.isdigit() and resp.headers.get("content-encoding", "identity").lower() == "identity":
+                                expected_total = start_offset + int(cl)
+
+                        can_parallel = (
+                            allow_parallel
+                            and not is_partial
+                            and status_code == 200
+                            and expected_total is not None
+                            and expected_total >= _PARALLEL_RANGE_THRESHOLD_BYTES
+                            and resp.headers.get("accept-ranges", "").strip().lower() != "none"
+                            and resp.headers.get("content-encoding", "identity").lower() == "identity"
+                        )
+                        if can_parallel and expected_total is not None:
+                            parallel_target = (str(resp.url), expected_total)
+                        else:
+                            written = start_offset
+                            with part_path.open(mode) as target:
+                                async for chunk in resp.aiter_bytes():
+                                    target.write(chunk)
+                                    written += len(chunk)
+                                    if chunk:
+                                        wrote_valid_chunk = True
+                            if written <= 0:
+                                raise ValueError("Empty video")
+                            if expected_total is not None and written != expected_total:
+                                raise ValueError("Incomplete video download")
+
+                    if parallel_target is not None:
+                        await _download_parallel_ranges(
+                            client,
+                            parallel_target[0],
+                            parallel_target[1],
+                            part_path,
+                            video_dir,
+                            video_id,
+                        )
+                        wrote_valid_chunk = True
                     break
+                except _RangeUnsupportedError:
+                    allow_parallel = False
+                    part_path.unlink(missing_ok=True)
+                    existing_bytes = 0
+                    wrote_valid_chunk = False
+                    continue
         from services.video.duration import measure_video_duration
         duration_seconds = await asyncio.to_thread(measure_video_duration, part_path)
         part_path.replace(local_path)
     except (TimeoutError, asyncio.CancelledError, httpx.TransportError):
-        keep_partial = wrote_valid_chunk and part_path.is_file() and part_path.stat().st_size > 0
+        keep_partial = part_path.is_file() and part_path.stat().st_size > 0
         raise
     finally:
         if not keep_partial:
@@ -203,7 +344,7 @@ async def _download_last_frame(remote_url: str, video_id: int, *, keep_local=Fal
     temporary = directory / f".last-frame-{video_id}.downloading"
     size_bytes = 0
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
             async with client.stream("GET", remote_url) as response:
                 response.raise_for_status()
                 with temporary.open("wb") as target:
@@ -1128,7 +1269,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 video.status = TaskStatusEnum.running.value
                 video.metadata = {**metadata, "download_retry_pending": True, "sync_state": "pending",
                                   "sync_error_type": type(e).__name__, "error": localized_message("云端已生成，正在重试同步原视频，请勿重新生成。")}
-                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in {401, 403, 404, 410}:
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in {301, 302, 303, 307, 308, 401, 403, 404, 410}:
                     video.metadata["result_refresh_required"] = True
                 await Video.filter(id=video.id, metadata=metadata_revision, status__in=recovery.ACTIVE_STATUSES).update(
                     status=video.status, metadata=video.metadata, updated_at=datetime.now(timezone.utc))
