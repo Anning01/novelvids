@@ -5,6 +5,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { ElPopover } from 'element-plus'
 import { Check, ChevronDown, History, MessageSquare, MessageSquarePlus, RotateCcw, Search, Trash2, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
+import { useAssistantBranding } from '@/features/system/siteSettingsStore'
 import type { AgentConversation } from './types'
 
 const props = defineProps<{
@@ -21,6 +22,7 @@ const search = ref('')
 const confirming = ref<number | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
 const searchInput = ref<HTMLInputElement | null>(null)
+const { hasCustomLogo, assistantLogoUrl, handleLogoError } = useAssistantBranding()
 const current = computed(() => props.conversations.find(item => item.id === props.currentId))
 const title = (item?: AgentConversation) => item?.title?.trim() || tr('新会话')
 const rows = computed(() => (deleted.value ? props.deletedConversations : props.conversations)
@@ -69,8 +71,8 @@ watch(() => props.conversations.map(item => item.id).join(','), () => { confirmi
           aria-haspopup="dialog"
           :aria-expanded="open"
         >
-          <span class="agent-conversations__mark" aria-hidden="true">
-            <img src="/logo.png" alt="" />
+          <span class="agent-conversations__mark" :class="{ 'has-custom-logo': hasCustomLogo }" aria-hidden="true">
+            <img :src="assistantLogoUrl" alt="" @error="handleLogoError" />
           </span>
           <span class="agent-conversations__current" :title="title(current)">{{ title(current) }}</span>
           <ChevronDown :size="14" class="agent-conversations__chevron" aria-hidden="true" />
@@ -166,10 +168,21 @@ watch(() => props.conversations.map(item => item.id).join(','), () => { confirmi
   border-radius: 9px;
   background: color-mix(in srgb, var(--app-accent) 16%, var(--app-surface));
 }
+.agent-conversations__mark.has-custom-logo {
+  overflow: hidden;
+  background: var(--app-surface);
+  box-shadow: inset 0 0 0 1px var(--app-border);
+}
 .agent-conversations__mark img {
   width: 20px;
   height: 20px;
   object-fit: contain;
+}
+.agent-conversations__mark.has-custom-logo img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: cover;
 }
 .agent-conversations__chevron {
   flex-shrink: 0;

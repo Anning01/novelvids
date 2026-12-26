@@ -1,8 +1,9 @@
-import { reactive } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { API_BASE } from '@/api'
 import type { PublicSystemSettings } from '@/types'
 
 export const SITE_SETTINGS_CACHE_KEY = 'novelvids_public_site_settings'
+export const DEFAULT_ASSISTANT_LOGO = '/logo.png'
 
 export function readCachedSiteSettings(): PublicSystemSettings | null {
   if (typeof localStorage === 'undefined') return null
@@ -95,4 +96,22 @@ export async function refreshPublicSiteSettings(force = false): Promise<PublicSy
   })()
   await inflight
   return siteSettings.data
+}
+
+export function useAssistantBranding(defaultLogo = DEFAULT_ASSISTANT_LOGO) {
+  const customLogo = computed(() => siteSettings.data?.site_logo?.trim() || '')
+  const customLogoFailed = ref(false)
+  watch(customLogo, () => {
+    customLogoFailed.value = false
+  })
+  const hasCustomLogo = computed(() => Boolean(customLogo.value && !customLogoFailed.value))
+  const assistantLogoUrl = computed(() => (hasCustomLogo.value ? customLogo.value : defaultLogo))
+  function handleLogoError() {
+    if (customLogo.value) customLogoFailed.value = true
+  }
+  return {
+    hasCustomLogo,
+    assistantLogoUrl,
+    handleLogoError,
+  }
 }

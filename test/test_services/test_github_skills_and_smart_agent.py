@@ -42,7 +42,17 @@ def _github_zip(files: dict[str, str], top_folder: str = 'repo-main') -> bytes:
     return buf.getvalue()
 
 
-def test_all_six_step_skills_and_video_optimizers_are_chinese_and_free_of_npx_commands():
+def test_official_video_and_audio_optimizer_skills_remain_unmodified_upstream_packages():
+    from prompts.deep_agent import instructions as deep_agent_instructions
+    from prompts.skill_pack import ROOT, read_skill
+    from prompts.text_tasks import render_text_task
+    from prompts.video_optimizer import (
+        fuse_storyboard_method_with_optimizer,
+        normalize_fused_model_prompt,
+        render_optimizer_instructions,
+        strip_skill_self_update_notice,
+    )
+
     for task in ('story', 'screenplay', 'assets', 'storyboard', 'image', 'video'):
         pkg = builtin_package(task)
         assert pkg.by_path['SKILL.md']['content'].startswith('---')
@@ -54,15 +64,53 @@ def test_all_six_step_skills_and_video_optimizers_are_chinese_and_free_of_npx_co
     for preset in VIDEO_BUILTIN_PRESETS:
         pkg = builtin_package('video', folder_override=preset['package_folder'])
         pkg.linked_paths()
-        for file in pkg.files:
-            if file['encoding'] == 'utf-8':
-                assert 'npx --yes skills@latest' not in file['content']
 
+    # Official MiniMax H3 skill must stay untouched in English so H3 prompts render in English
     h3_pkg = builtin_package('video', folder_override='video-optimizers/h3-prompt-writing')
+    assert set(h3_pkg.by_path) == {'SKILL.md', 'references/base-en.txt', 'references/ref-en.txt'}
+    h3_skill = h3_pkg.by_path['SKILL.md']['content']
     h3_text = '\n'.join(f['content'] for f in h3_pkg.files if f['encoding'] == 'utf-8')
-    assert '英文自然散文' not in h3_text
-    assert '始终使用英文' not in h3_text
-    assert '当前任务语言' in h3_text
+    assert '# H3 Prompt Writing' in h3_skill
+    assert 'Write rewrite sections in English; preserve dialogue, lyrics, and visible scene text in their original language.' in h3_skill
+    assert '当前任务语言' not in h3_text
+    assert len(h3_pkg.by_path['references/base-en.txt']['content'].splitlines()) > 200
+    assert len(h3_pkg.by_path['references/ref-en.txt']['content'].splitlines()) > 300
+
+    # Official Wan 3.0, Seedance 2.0 / 2.5, and SeedAudio skills remain unmodified upstream packages
+    wan_pkg = builtin_package('video', folder_override='video-optimizers/wan3-pe')
+    assert '# Wan 3.0 Prompt Optimization' in wan_pkg.by_path['SKILL.md']['content']
+    assert '[Core Task]' in wan_pkg.by_path['SKILL.md']['content']
+    sd2_pkg = builtin_package('video', folder_override='video-optimizers/sd2-pe')
+    assert '# Seedance 2.0 Prompt Optimizer\n' in sd2_pkg.by_path['SKILL.md']['content']
+    sd25_pkg = builtin_package('video', folder_override='video-optimizers/sd25-pe')
+    assert '# Seedance 2.5 Prompt Optimizer\n' in sd25_pkg.by_path['SKILL.md']['content']
+    seed_audio_md = (ROOT / 'audio-optimizers/seed-audio-1-5-pe/SKILL.md').read_text(encoding='utf-8')
+    assert '# SeedAudio 提示词优化 skill\n' in seed_audio_md
+
+    # Host language & contract rules must honor official optimizer language requirements even when language='zh'
+    assert '专项稿用英文描述画面和声音，台词、歌词和可见文字保留原语言' in read_skill('model_optimization')
+    opt_instr = render_optimizer_instructions(
+        'h3-prompt-writing',
+        {f['path']: f['content'] for f in h3_pkg.files if f['encoding'] == 'utf-8'},
+    )
+    assert 'Follow the output language rules specified by the official reference package itself' in opt_instr
+    assert 'Write rewrite sections in English' in opt_instr
+    assert '遵循当前任务语言' not in opt_instr
+
+    fused = fuse_storyboard_method_with_optimizer(
+        {'instructions': '分镜规范', 'references': []},
+        {'mode': 'optimize', 'model_type': 'minimax_h3', 'skill': 'h3-prompt-writing', 'files': {'SKILL.md': h3_skill}},
+    )
+    assert '即使项目 `language=zh`，`model_prompt` 描述正文也必须按官方技能使用英文撰写' in fused['instructions']
+
+    sys_zh, _ = render_text_task(language='zh', skill=fused, context={'input': {}})
+    assert '除 creative_method 明确规定了特定输出语种' in sys_zh
+    assert 'h3-prompt-writing' in deep_agent_instructions('zh', {})
+
+    # Unmodified official self-update notices are stripped cleanly by host post-processing
+    noisy = '本次未能自动升级 sd25-pe，将按当前本地版本继续。\n\nintegrated_multimodal_description:\n[Shot 1] @{苏玄} stands.'
+    assert strip_skill_self_update_notice(noisy) == 'integrated_multimodal_description:\n[Shot 1] @{苏玄} stands.'
+    assert normalize_fused_model_prompt(noisy, '@{苏玄}站立') == 'integrated_multimodal_description:\n[Shot 1] @{苏玄} stands.'
 
 
 @pytest.mark.asyncio

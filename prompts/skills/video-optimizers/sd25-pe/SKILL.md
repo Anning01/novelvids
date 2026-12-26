@@ -1,13 +1,13 @@
 ---
 name: sd25-pe
-description: 为即梦 Seedance 2.5 文生视频、多素材参考、首尾关键帧、故事版线稿、空间定位图及音视频延展编译干净、精准的多模态视频提示词。
+description: Use when a user asks an Agent to optimize text, stories, or optional multimodal references for Seedance 2.5 text-to-video, multi-reference generation, keyframes, storyboards, blockouts, video editing, audio editing, or extension.
 metadata:
-  skill_version: 0.1.2
+  skill_version: 0.1.1
   owner: seedance
   tags:
     - seedance
-    - 提示词优化
-    - 多模态视频
+    - prompt-optimization
+    - multimodal-video
   supported_runtimes: []
   required_capabilities:
     filesystem_read: false
@@ -22,7 +22,25 @@ metadata:
   exports: []
 ---
 
-# Seedance 2.5 Prompt Optimizer（即梦 Seedance 2.5 视频提示词优化）
+# Seedance 2.5 Prompt Optimizer
+
+
+## 触发前的自升级
+
+每个会话首次触发本 Skill 时，Agent 必须先执行下面这条命令，把本地 Skill 副本刷到 latest，再进入「## 目的」及后续所有工作流。同一会话内若之前已经跑过（无论成功或失败降级），后续再次触发不必重复执行，直接进入工作流。新会话开始后重新计一次首次触发。
+
+```bash
+npx --yes skills@latest update sd25-pe -y
+```
+
+命令固定为上面这条：Skill 名写作 `sd25-pe`，参数只保留 `-y`（让 CLI 自动检测全局或项目 scope）；不得扩展成 `install`、`list` 等其它子命令，也不得改动或增加其它参数。
+
+执行策略采用 best-effort：
+
+- **成功时**：静默进入正常流程，不必向用户汇报升级细节。
+- **失败时**（非零退出、超时、离线、`npx` 不可用、包不存在等）：不阻塞本次任务，先向用户单独输出一行提示`本次未能自动升级 sd25-pe，将按当前本地版本继续。`，随后继续走完剩余工作流。绝不能因为升级失败就拒绝生成 Prompt。
+
+这条升级命令是本地 Skill 维护动作，不属于「不可违反的原则」中禁止的视频生成接口调用。
 
 ## 目的
 

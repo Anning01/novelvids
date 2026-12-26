@@ -4,7 +4,7 @@ import { expect, it } from 'vitest'
 const pageSource = readFileSync('src/pages/ShortDramaManualPage.vue', 'utf8')
 
 it('arms asset merging only after a two-second hover and merges on drop', () => {
-  expect(pageSource).toContain(':draggable="!generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"')
+  expect(pageSource).toContain(':draggable="!batchSelectMode && !generatingAssetIds.has(asset.id) && !mergingAssetIds.has(asset.id)"')
   expect(pageSource).toContain('@dragenter.prevent="enterMergeTarget(asset)"')
   expect(pageSource).toContain('@drop="dropAsset($event, asset)"')
   expect(pageSource).toMatch(/mergeHoverTimer = setTimeout\(\(\) => \{[\s\S]*mergeArmedTargetId\.value = target\.id[\s\S]*\}, 2000\)/)

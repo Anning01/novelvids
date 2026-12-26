@@ -198,7 +198,7 @@ it('shows extracted person assets in the selected chapter footer instead of stal
     global: {
       plugins: [pinia],
       components: { AppButton },
-      stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      stubs: { RouterLink: { template: '<a><slot /></a>' }, CreationAgentPanel: true },
     },
   })
   await flushPromises()
@@ -232,7 +232,7 @@ it('查看者在分析任务缺失时直接预览已上传章节且不会触发�
     global: {
       plugins: [pinia],
       components: { AppButton },
-      stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      stubs: { RouterLink: { template: '<a><slot /></a>' }, CreationAgentPanel: true },
     },
   })
   await flushPromises()
@@ -321,7 +321,7 @@ it('sends only changed fields via patch when saving edits', async () => {
     global: {
       plugins: [pinia],
       components: { AppButton },
-      stubs: { RouterLink: { template: '<a><slot /></a>' } },
+      stubs: { RouterLink: { template: '<a><slot /></a>' }, CreationAgentPanel: true },
     },
   })
   await flushPromises()
@@ -647,6 +647,78 @@ it.each(['light', 'dark'])('generates a cover separately and updates the action 
     expect(api.generateNovelCover).toHaveBeenCalledExactlyOnceWith(9, 23)
     expect(api.analyzeNovel).not.toHaveBeenCalled()
     expect(action.findAll('button')[1]!.text()).toBe('重新生成封面')
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it.each(['light', 'dark'])('allows saving edited source text and regenerating the director screenplay via inline button or post-save banner (%s)', async theme => {
+  document.documentElement.dataset.appTheme = theme
+  const { appConfirmState, resolveAppConfirm } = await import('@/shared/confirmDialog')
+  const initialChapter = { ...chapter, content: '旧原文：宫平站在屋檐下。', screenplay: '1-1 屋檐下 外 夜\n△ 宫平站立。' }
+  const updatedSourceChapter = { ...initialChapter, content: '新原文：宫平冲进暴雨中的古庙。' }
+  const regeneratedChapter = {
+    ...updatedSourceChapter,
+    screenplay: '# 第一集 厄运之手\n**1-1　暴雨古庙　外　夜**\n出场：宫平\n△ 宫平冲进古庙。',
+  }
+
+  vi.mocked(api.chapter)
+    .mockResolvedValueOnce({ code: 0, message: '', data: initialChapter })
+    .mockResolvedValue({ code: 0, message: '', data: regeneratedChapter })
+  vi.mocked(api.updateChapter).mockResolvedValue({ code: 0, message: 'ok', data: updatedSourceChapter })
+  vi.mocked(api.generateScreenplay).mockResolvedValue({
+    code: 0,
+    message: '',
+    data: { id: 'regen-1', task_type: 10, status: TaskStatusEnum.PROCESSING, created_at: '' },
+  })
+  vi.mocked(api.task).mockResolvedValue({
+    code: 0,
+    message: '',
+    data: { id: 'regen-1', task_type: 10, status: TaskStatusEnum.COMPLETED, created_at: '' },
+  })
+
+  const wrapper = mount(ShortDramaAgentPage, {
+    global: {
+      plugins: [pinia],
+      components: { AppButton },
+      stubs: { RouterLink: { template: '<a><slot /></a>' }, CreationAgentPanel: true },
+    },
+  })
+  try {
+    await flushPromises()
+    // Switch to source tab and click inline "编辑原文"
+    await wrapper.get('.episode-doc-tabs button').trigger('click')
+    const inlineEdit = wrapper.get('.episode-inline-edit')
+    expect(inlineEdit.text()).toBe('编辑原文')
+    await inlineEdit.trigger('click')
+
+    const editor = wrapper.get('textarea[aria-label="章节内容"]')
+    await editor.setValue(updatedSourceChapter.content)
+    // While editing modified source text, toolbar button becomes "保存并重新生成剧本" and is enabled!
+    const toolbarGenBtn = wrapper.get('.episode-adaptation-controls .generate-screenplay')
+    expect(toolbarGenBtn.text()).toBe('保存并重新生成剧本')
+    expect(toolbarGenBtn.attributes('disabled')).toBeUndefined()
+
+    // Save source text via inline "保存修改" button first -> shows post-save banner with "重新生成导演剧本" CTA
+    await wrapper.get('.episode-inline-save').trigger('click')
+    await flushPromises()
+    expect(api.updateChapter).toHaveBeenCalledExactlyOnceWith(chapter.id, { content: updatedSourceChapter.content })
+
+    const banner = wrapper.get('.episode-source-updated-banner')
+    expect(banner.text()).toContain('本集原文已修改，可基于最新原文重新生成导演剧本。')
+    const bannerBtn = banner.get('.regenerate-after-source-edit')
+    expect(bannerBtn.text()).toBe('重新生成导演剧本')
+
+    await bannerBtn.trigger('click')
+    expect(appConfirmState.open).toBe(true)
+    resolveAppConfirm(true)
+    await flushPromises()
+
+    expect(api.generateScreenplay).toHaveBeenCalledExactlyOnceWith(chapter.id, initialChapter.screenplay, 11, undefined)
+    expect(wrapper.find('.episode-source-updated-banner').exists()).toBe(false)
+    expect(wrapper.get('.episode-doc-tabs [aria-pressed="true"]').text()).toBe('导演剧本')
+    expect(wrapper.text()).toContain('1-1　暴雨古庙　外　夜')
   } finally {
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme

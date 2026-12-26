@@ -197,6 +197,7 @@ const episodeViews = ref<Record<number, EpisodeView>>({})
 const episodeView = computed(() => selectedEpisode.value &&
   (episodeViews.value[selectedEpisode.value.id] ?? (selectedEpisode.value.screenplay || !selectedEpisode.value.content?.trim() ? 'screenplay' : 'source')))
 const generatingScripts = ref<Record<number, boolean>>({})
+const sourceUpdatedEpisodes = ref<Record<number, boolean>>({})
 const scriptRequests = new AbortController()
 const adapting = computed(() => Object.keys(generatingScripts.value).length > 0)
 
@@ -209,7 +210,7 @@ async function saveEpisodePacing(id: number, pacing: EpisodePacing) {
 }
 
 async function generateScreenplay(id: number, existingTask = sessionStorage.getItem(taskKey(id))) {
-  if (generatingScripts.value[id] || (!existingTask && (!canEdit.value || editing.value || !analysisModelId.value))) return
+  if (generatingScripts.value[id] || (!existingTask && (!canEdit.value || savingEdits.value || editing.value || !analysisModelId.value))) return
   const previous = chapterDetails.value[id]?.screenplay
   if (!existingTask && previous && !await appConfirm({
     title: tr('重新生成本集剧本'),
@@ -229,6 +230,7 @@ async function generateScreenplay(id: number, existingTask = sessionStorage.getI
     const chapter = (await api.chapter(id)).data
     if (!chapter.screenplay) throw new Error(tr('未读取到本集导演剧本'))
     chapterDetails.value[id] = chapter
+    delete sourceUpdatedEpisodes.value[id]
     episodeViews.value[id] = 'screenplay'
     ++memoryRefreshKey.value
   } catch (error) {
@@ -238,10 +240,34 @@ async function generateScreenplay(id: number, existingTask = sessionStorage.getI
   }
 }
 
+async function handleGenerateScreenplayClick(id: number, options?: { autoSelectModel?: boolean }) {
+  if (generatingScripts.value[id] || !canEdit.value || savingEdits.value) return
+  if (options?.autoSelectModel && !analysisModelId.value && analysisModels.value.length > 0) {
+    analysisModelId.value = String(analysisModels.value[0]!.value)
+  }
+  if (!analysisModelId.value) return
+  if (editing.value) {
+    const saved = await saveEdits({ silentNoChange: true })
+    if (!saved) return
+  }
+  await generateScreenplay(id)
+}
+
 const selectedEpisodeDraft = computed(() => {
   const chapter = selectedEpisode.value
   return chapter ? chapterDrafts.value[chapter.id] : undefined
 })
+const effectiveEpisodeSource = computed(() => (
+  editing.value && selectedEpisodeDraft.value
+    ? (selectedEpisodeDraft.value.content ?? '')
+    : (selectedEpisode.value?.content ?? '')
+))
+const episodeSourceDraftDirty = computed(() => Boolean(
+  editing.value
+  && selectedEpisode.value
+  && selectedEpisodeDraft.value
+  && selectedEpisodeDraft.value.content !== (selectedEpisode.value.content ?? ''),
+))
 const selectedEpisodeLoading = computed(() => {
   const chapter = selectedEpisodeBrief.value
   return Boolean(chapter && loadingChapterId.value === chapter.id && !chapterDetails.value[chapter.id])
@@ -428,6 +454,10 @@ async function loadAnalysisModels() {
   try {
     const { data } = await skillsApi.models()
     analysisModels.value = data.map(model => toGroupedSelectOption(model))
+    if (!analysisModelId.value) {
+      const preferred = data.find(model => model.is_default)
+      if (preferred) analysisModelId.value = String(preferred.id)
+    }
   } catch (error) {
     analysisModelsError.value = (error as Error).message
   } finally {
@@ -606,21 +636,21 @@ async function commitDuration(event: Event) {
   }
 }
 
-async function saveEdits() {
-  if (!novel.value || !projectDraft.value || savingEdits.value) return
+async function saveEdits(options?: { silentNoChange?: boolean }): Promise<boolean> {
+  if (!novel.value || !projectDraft.value || savingEdits.value) return false
   if (projectDraft.value.styleKey === 'custom' && !projectDraft.value.customStyle?.trim()) {
     notice.error(tr('自定义风格不能为空'))
-    return
+    return false
   }
   const shotDurationMax = projectDraft.value.shotDurationMax
   if (shotDurationMax === undefined || !Number.isInteger(shotDurationMax) || shotDurationMax < MIN_SHOT_DURATION_SECONDS || shotDurationMax > MAX_SHOT_DURATION_SECONDS) {
     notice.error(tr('单分镜最长时长须为 {p0}–{p1} 秒', {p0: MIN_SHOT_DURATION_SECONDS, p1: MAX_SHOT_DURATION_SECONDS}))
-    return
+    return false
   }
   const projectPatch = projectPatchFromDraft(projectDraft.value, initialProjectDraft.value)
   if ('name' in projectPatch && !projectPatch.name) {
     notice.error(tr('小说昵称不能为空'))
-    return
+    return false
   }
 
   const changedChapterDrafts = Object.values(chapterDrafts.value).filter((draft) => {
@@ -629,7 +659,7 @@ async function saveEdits() {
   })
   if (changedChapterDrafts.some(draft => !draft.name.trim())) {
     notice.error(tr('章节标题不能为空'))
-    return
+    return false
   }
 
   const hasProjectChanges = Object.keys(projectPatch).length > 0
@@ -637,9 +667,16 @@ async function saveEdits() {
 
   if (!hasProjectChanges && !hasChapterChanges) {
     cancelEditing(false)
-    notice.info(tr('未检测到任何修改'))
-    return
+    if (!options?.silentNoChange) notice.info(tr('未检测到任何修改'))
+    return true
   }
+
+  const contentModifiedIds = changedChapterDrafts
+    .filter(draft => draft.content !== (chapterDetails.value[draft.id]?.content ?? '') && Boolean(draft.content.trim()))
+    .map(draft => draft.id)
+  const screenplayModifiedIds = changedChapterDrafts
+    .filter(draft => (draft.screenplay ?? '') !== (chapterDetails.value[draft.id]?.screenplay ?? ''))
+    .map(draft => draft.id)
 
   savingEdits.value = true
   try {
@@ -674,11 +711,23 @@ async function saveEdits() {
         ? { ...chapter, name: updated.name }
         : chapter)
     }
+    if (contentModifiedIds.length || screenplayModifiedIds.length) {
+      const nextUpdated = { ...sourceUpdatedEpisodes.value }
+      for (const id of contentModifiedIds) {
+        if (!screenplayModifiedIds.includes(id)) nextUpdated[id] = true
+      }
+      for (const id of screenplayModifiedIds) {
+        delete nextUpdated[id]
+      }
+      sourceUpdatedEpisodes.value = nextUpdated
+    }
     cancelEditing(false)
     ++memoryRefreshKey.value
     notice.success(tr('修改已保存{p0}', { p0: changedChapterDrafts.length ? `，同步更新 ${changedChapterDrafts.length} 个章节` : '' }))
+    return true
   } catch (error) {
     notice.error((error as Error).message)
+    return false
   } finally {
     savingEdits.value = false
   }
@@ -868,7 +917,7 @@ onBeforeUnmount(() => {
           </div>
           <template v-if="editing">
             <AppButton variant="ghost" size="sm" type="button" :disabled="savingEdits" @click="cancelEditing"><X :size="15" />{{ tr('取消') }}</AppButton>
-            <AppButton variant="primary" size="sm" type="button" :loading="savingEdits" @click="saveEdits"><Save :size="15" />{{ tr('保存修改') }}</AppButton>
+            <AppButton variant="primary" size="sm" type="button" :loading="savingEdits" @click="saveEdits()"><Save :size="15" />{{ tr('保存修改') }}</AppButton>
           </template>
           <template v-else>
             <div v-if="canEdit && novel" class="cover-generation-actions">
@@ -998,25 +1047,43 @@ onBeforeUnmount(() => {
                 <button type="button" :aria-pressed="episodeView === 'source'" @click="episodeViews[selectedEpisode.id] = 'source'">{{ tr('原文') }}</button>
                 <button type="button" :aria-pressed="episodeView === 'screenplay'" @click="episodeViews[selectedEpisode.id] = 'screenplay'">{{ tr('导演剧本') }}</button>
               </div>
+              <AppButton v-if="canEdit && novel && !editing" class="episode-inline-edit" variant="secondary" size="sm" type="button"
+                :disabled="savingStoryboard || savingDuration || adapting || selectedEpisodeLoading"
+                @click="beginEditing"><Pencil :size="14" />{{ episodeView === 'source' ? tr('编辑原文') : tr('编辑剧本') }}</AppButton>
               <EpisodePacingDialog v-if="canEdit" :key="selectedEpisode.id"
                 :pacing="selectedEpisode.episode_pacing" :episode="episodeDisplayLabel(selectedEpisode)"
                 :disabled="editing || selectedEpisodeLoading || generatingScripts[selectedEpisode.id]"
                 :save="(pacing) => saveEpisodePacing(selectedEpisode!.id, pacing)" />
               <TaskSkillPicker v-if="canEdit" v-model="screenplaySkillId" task="screenplay" class="episode-skill-picker"
-                :disabled="editing || adapting" />
+                :disabled="adapting || savingEdits" />
               <div v-if="canEdit" class="episode-adaptation-controls">
                 <AppSelect v-model="analysisModelId" density="compact" :ariaLabel="tr('剧情分析模型')"
                   :options="[{ value: '', label: loadingAnalysisModels ? tr('正在读取模型…') : analysisModels.length ? tr('选择分析模型') : tr('暂无 JSON Schema 输出模型') }, ...analysisModels]"
-                  :disabled="!analysisModels.length || analysisRunning || startingAnalysis || adapting || editing" />
+                  :disabled="!analysisModels.length || analysisRunning || startingAnalysis || adapting || savingEdits" />
                 <small v-if="analysisModelsError" class="cover-generation-error" role="alert">{{ analysisModelsError }}</small>
                 <AppButton v-if="analysisModelsError" variant="ghost" size="xs" @click="loadAnalysisModels">{{ tr('重试') }}</AppButton>
-                <AppButton v-if="canEdit && selectedEpisode.content?.trim()" class="generate-screenplay" variant="primary" size="sm"
-                  :disabled="editing || !analysisModelId" :title="editing ? tr('请先保存或取消编辑') : undefined" :loading="generatingScripts[selectedEpisode.id]" @click="generateScreenplay(selectedEpisode.id)">
-                  {{ generatingScripts[selectedEpisode.id] ? tr('正在改编…') : selectedEpisode.screenplay ? tr('重新生成本集剧本') : tr('生成本集剧本') }}
-                </AppButton>
+                <template v-if="editing">
+                  <AppButton class="episode-inline-cancel" variant="ghost" size="sm" type="button" :disabled="savingEdits" @click="cancelEditing"><X :size="14" />{{ tr('取消') }}</AppButton>
+                  <AppButton class="episode-inline-save" variant="secondary" size="sm" type="button" :loading="savingEdits" @click="saveEdits()"><Save :size="14" />{{ tr('保存修改') }}</AppButton>
+                </template>
+                <AppButton v-if="canEdit && effectiveEpisodeSource.trim()" class="generate-screenplay" variant="primary" size="sm"
+                  :disabled="savingEdits || (!editing && !analysisModelId) || (editing && !analysisModelId && !analysisModels.length)"
+                  :loading="generatingScripts[selectedEpisode.id]"
+                  @click="handleGenerateScreenplayClick(selectedEpisode.id, { autoSelectModel: editing })"><RefreshCw v-if="!generatingScripts[selectedEpisode.id] && Boolean(selectedEpisode.screenplay)" :size="14" />{{ generatingScripts[selectedEpisode.id] ? tr('正在改编…') : editing && episodeSourceDraftDirty ? (selectedEpisode.screenplay ? tr('保存并重新生成剧本') : tr('保存并生成本集剧本')) : (selectedEpisode.screenplay ? tr('重新生成本集剧本') : tr('生成本集剧本')) }}</AppButton>
               </div>
             </div>
           </header>
+          <div v-if="canEdit && !editing && sourceUpdatedEpisodes[selectedEpisode.id] && selectedEpisode.content?.trim()"
+            class="episode-source-updated-banner" role="status">
+            <div class="episode-source-updated-banner__copy">
+              <Sparkles :size="15" aria-hidden="true" />
+              <span>{{ selectedEpisode.screenplay ? tr('本集原文已修改，可基于最新原文重新生成导演剧本。') : tr('本集原文已保存，可基于最新原文生成导演剧本。') }}</span>
+            </div>
+            <AppButton class="regenerate-after-source-edit" variant="primary" size="sm" type="button"
+              :loading="generatingScripts[selectedEpisode.id]"
+              :disabled="!analysisModelId && !analysisModels.length"
+              @click="handleGenerateScreenplayClick(selectedEpisode.id, { autoSelectModel: true })"><RefreshCw v-if="!generatingScripts[selectedEpisode.id]" :size="14" />{{ generatingScripts[selectedEpisode.id] ? tr('正在改编…') : selectedEpisode.screenplay ? tr('重新生成导演剧本') : tr('生成导演剧本') }}</AppButton>
+          </div>
           <div :key="`${selectedEpisode.id}:${episodeView}:${selectedEpisodeLoading}`" class="episode-document"
             :class="{ 'is-ready': !selectedEpisodeLoading }">
             <p v-if="selectedEpisodeLoading" class="episode-content-state">{{ tr('正在加载章节正文…') }}</p>
@@ -1062,6 +1129,17 @@ onBeforeUnmount(() => {
 .episode-doc-tabs button[aria-pressed="true"] { background:var(--app-surface); color:var(--app-accent); box-shadow:0 1px 3px #0002; }
 .episode-doc-tabs button:hover { color:var(--app-accent); }
 .episode-doc-tabs button:focus-visible { outline:2px solid var(--app-accent); }
+.episode-source-updated-banner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+  margin: 10px var(--reading-inset) 0; padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 32%, var(--app-border));
+  border-radius: 10px; background: var(--app-accent-soft); color: var(--app-text);
+}
+.episode-source-updated-banner__copy {
+  display: inline-flex; min-width: 0; align-items: center; gap: 8px;
+  color: var(--app-text); font-size: 13px; font-weight: 560; line-height: 1.5;
+}
+.episode-source-updated-banner__copy svg { flex: none; color: var(--app-accent); }
 
 .episode-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .creation-cover-notice p { margin: 0; overflow-wrap: anywhere; }
