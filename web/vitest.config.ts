@@ -13,5 +13,10 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
     restoreMocks: true,
+    server: {
+      deps: {
+        inline: ['vue-element-plus-x'],
+      },
+    },
   },
 })
