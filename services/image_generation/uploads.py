@@ -26,7 +26,7 @@ async def image_uploads(
             except (binascii.Error, ValueError) as exc:
                 raise ValueError("参考图片必须是有效的 base64 图片") from exc
         else:
-            response = await client.get(source)
+            response = await client.get(source, follow_redirects=True)
             response.raise_for_status()
             content = response.content
 

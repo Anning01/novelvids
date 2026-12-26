@@ -501,3 +501,78 @@ async def test_only_unacknowledged_requests_stop_after_repeated_missing_task(mon
         assert result.status == 4 and result.metadata["provider_terminal"] and result.metadata["error"]
         assert (await video_controller.query_status(video.id)).status == 4
     assert methods == ["GET", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_download_video_follows_302_redirect_and_parallel_ranges_large_r2_files(monkeypatch, tmp_path):
+    from controllers.video import _download_video
+
+    full_payload = b"ftypisom" + bytes((idx % 251 for idx in range(4 * 1024 * 1024 + 321)))
+    monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr("services.video.duration.measure_video_duration", lambda _path: 15.0)
+    monkeypatch.setattr(
+        "controllers.video.video_poster_service.extract_file_and_store",
+        AsyncMock(return_value={"poster_url": "/media/videos/posters/269-preview.webp"}),
+    )
+
+    real_client = httpx.AsyncClient
+    seen_requests: list[tuple[str, str | None]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        range_header = request.headers.get("Range")
+        seen_requests.append((str(request.url), range_header))
+        if request.url.host == "shortdramas.example":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://cdn.catcdn.example/catapi-generated/269.mp4", "content-type": "text/html"},
+                content=b'<a href="https://cdn.catcdn.example/catapi-generated/269.mp4">Found</a>',
+            )
+        if range_header and range_header.startswith("bytes="):
+            start_s, end_s = range_header.removeprefix("bytes=").split("-", 1)
+            start = int(start_s)
+            end = int(end_s) if end_s else len(full_payload) - 1
+            body = full_payload[start : end + 1]
+            return httpx.Response(
+                206,
+                content=body,
+                headers={
+                    "content-type": "video/mp4",
+                    "accept-ranges": "bytes",
+                    "content-length": str(len(body)),
+                    "content-range": f"bytes {start}-{end}/{len(full_payload)}",
+                },
+            )
+        return httpx.Response(
+            200,
+            content=full_payload,
+            headers={
+                "content-type": "video/mp4",
+                "accept-ranges": "bytes",
+                "content-length": str(len(full_payload)),
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: real_client(**options, transport=httpx.MockTransport(respond)),
+    )
+
+    url, posters = await _download_video("https://shortdramas.example/v1/videos/269/file?token=abc", 269, keep_local=True)
+    saved_file = tmp_path / "videos" / "269.mp4"
+    assert url == "/media/videos/269.mp4"
+    assert posters["duration_seconds"] == 15.0
+    assert saved_file.read_bytes() == full_payload
+    range_calls = [rng for host_url, rng in seen_requests if "cdn.catcdn.example" in host_url and rng]
+    assert len(range_calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_download_retry_pending_uses_short_initial_backoff():
+    now = datetime.now(timezone.utc)
+    video = await accepted(metadata={"download_retry_pending": True})
+    await Video.filter(id=video.id).update(created_at=now - timedelta(minutes=25))
+    await video.refresh_from_db()
+    assert recovery.retry_delay(video, now, errors=0) == 10
+    assert recovery.retry_delay(video, now, errors=1) == 20
+    assert recovery.retry_delay(video, now, errors=2) == 40

@@ -181,7 +181,7 @@ async def _persist_generated_image(image, asset_id: int, suffix: str) -> str:
 async def _fetch_image_bytes(remote_url: str) -> bytes:
     import httpx
 
-    async with httpx.AsyncClient(timeout=120) as client:
+    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
         response = await client.get(remote_url)
         response.raise_for_status()
         return response.content

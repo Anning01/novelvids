@@ -55,6 +55,8 @@ async def missing_request_expired(video: Video) -> bool:
 
 
 def retry_delay(video: Video, now: datetime, errors: int = 0) -> int:
+    if (video.metadata or {}).get("download_retry_pending") and errors <= 2:
+        return 10 * (2 ** max(0, errors))
     age = (now - video.created_at).total_seconds()
     interval = 30 if age < 600 else 60 if age < 3600 else 300 if age < 86400 else 3600
     return max(interval, min(3600, 30 * 2 ** min(errors, 7)))
