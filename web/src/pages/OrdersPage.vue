@@ -92,16 +92,17 @@ const minRechargeAmount = computed(() => Number(siteSettings.data?.payment_min_a
 const maxRechargeAmount = computed(() => Number(siteSettings.data?.payment_max_amount ?? 50000) || 50000)
 
 function isAlipayMethod(method?: string | null) {
-  return String(method || '').startsWith('alipay')
+  return String(method || '').replace(/^mapay_/, '').startsWith('alipay')
 }
 
-function isAlipayPageRedirect(order?: Pick<RechargeOrderItem, 'payment_method' | 'code_url'> | null) {
+function isPageRedirect(order?: Pick<RechargeOrderItem, 'payment_method' | 'code_url'> | null) {
   if (!order) return false
-  return order.payment_method === 'alipay_page' && Boolean(order.code_url && !order.code_url.includes('mock_'))
+  return ['alipay_page', 'mapay_wxpay_page', 'mapay_alipay_page'].includes(order.payment_method) && Boolean(order.code_url && !order.code_url.includes('mock_'))
 }
 
 function formatPaymentMethodLabel(method?: string | null, detailed = false) {
   const m = String(method || 'wechat_native')
+  if (m.startsWith('mapay_')) return isAlipayMethod(m) ? tr('码支付 · 支付宝') : tr('码支付 · 微信支付')
   if (m === 'alipay_page') return detailed ? tr('支付宝网页收银台') : tr('支付宝')
   if (m.startsWith('alipay')) return detailed ? tr('支付宝当面付扫码') : tr('支付宝')
   return detailed ? tr('微信支付 Native 扫码') : tr('微信支付')
@@ -461,7 +462,7 @@ async function submitNewRecharge() {
       nickname: auth.user?.nickname ?? '',
       note: '',
     }
-    if (isAlipayPageRedirect(createdItem) && createdItem.code_url) {
+    if (isPageRedirect(createdItem) && createdItem.code_url) {
       window.open(createdItem.code_url, '_blank', 'noopener,noreferrer')
     }
     await openPayModal(createdItem)
@@ -510,7 +511,7 @@ async function openPayModal(order: RechargeOrderItem) {
     remainingSeconds.value = 900
   }
 
-  if (order.code_url) {
+  if (order.code_url && !isPageRedirect(order)) {
     try {
       const QRCode = (await import('qrcode')).default
       qrCodeDataUrl.value = await QRCode.toDataURL(order.code_url, {
@@ -894,7 +895,7 @@ onUnmounted(() => {
                   size="sm"
                   class="sync-btn"
                   :loading="syncingOrderNo === order.out_trade_no"
-                  :title="tr('主动向微信商户平台查询支付状态')"
+                  :title="tr('刷新支付状态')"
                   @click="handleSync(order)"
                 >
                   <RefreshCw :size="13" aria-hidden="true" />
@@ -902,7 +903,7 @@ onUnmounted(() => {
                 </AppButton>
 
                 <AppButton
-                  v-if="auth.isSuperAdmin && ['paid', 'refunding'].includes(order.status)"
+                  v-if="auth.isSuperAdmin && !order.payment_method.startsWith('mapay_') && ['paid', 'refunding'].includes(order.status)"
                   variant="ghost"
                   size="sm"
                   class="refund-btn"
@@ -1147,9 +1148,9 @@ onUnmounted(() => {
         </div>
 
         <div v-else class="qrcode-wrapper">
-          <template v-if="isAlipayPageRedirect(payingOrder)">
+          <template v-if="isPageRedirect(payingOrder)">
             <div class="alipay-redirect-box">
-              <p>{{ tr('已为您生成支付宝收银台支付链接，请在新标签页完成付款：') }}</p>
+              <p>{{ tr('请在收银台完成付款') }}</p>
               <a
                 v-if="payingOrder?.code_url"
                 :href="payingOrder.code_url"
@@ -1158,7 +1159,7 @@ onUnmounted(() => {
                 class="alipay-open-link"
               >
                 <ExternalLink :size="14" aria-hidden="true" />
-                {{ tr('前往支付宝收银台支付') }}
+                {{ payingOrder.payment_method === 'alipay_page' ? tr('前往支付宝收银台支付') : tr('前往码支付收银台') }}
               </a>
             </div>
           </template>
@@ -1167,14 +1168,14 @@ onUnmounted(() => {
               <LoaderCircle class="is-spinning" :size="28" aria-hidden="true" />
               <span>{{ tr('正在加载二维码…') }}</span>
             </div>
-            <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('微信支付二维码')" class="qrcode-img" />
+            <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('支付二维码')" class="qrcode-img" />
             <div v-else class="qrcode-fail">
               <p>{{ tr('未获取到二维码，请点击同步或重新下单') }}</p>
             </div>
           </template>
 
           <div class="qrcode-instructions">
-            <p class="qrcode-tip">
+            <p v-if="!isPageRedirect(payingOrder)" class="qrcode-tip">
               <QrCode :size="15" aria-hidden="true" />
               {{ isAlipayMethod(payingOrder?.payment_method) ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
             </p>

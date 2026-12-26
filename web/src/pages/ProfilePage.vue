@@ -367,7 +367,7 @@ async function handleTopUpSubmit() {
     const order = res.data
     currentOrder.value = order
     topUpStep.value = 'qrcode'
-    if (order.payment_method === 'alipay_page' && order.code_url && !order.code_url.includes('mock_')) {
+    if (order.payment_method.endsWith('_page') && order.code_url && !order.code_url.includes('mock_')) {
       window.open(order.code_url, '_blank', 'noopener,noreferrer')
     } else if (order.code_url) {
       await generateQrCode(order.code_url)
@@ -990,7 +990,13 @@ onMounted(load)
             <span class="profile-qrcode-order-no">{{ tr('订单号：{p0}', { p0: currentOrder?.out_trade_no }) }}</span>
           </div>
 
-          <div class="profile-qrcode-container">
+          <a
+            v-if="currentOrder?.payment_method.endsWith('_page') && currentOrder.code_url"
+            :href="currentOrder.code_url" target="_blank" rel="noopener noreferrer"
+          >
+            {{ currentOrder.payment_method === 'alipay_page' ? tr('前往支付宝收银台支付') : tr('前往码支付收银台') }}
+          </a>
+          <div v-else class="profile-qrcode-container">
             <div v-if="qrCodeLoading" class="profile-qrcode-loading">
               <LoaderCircle class="is-spinning" :size="30" aria-hidden="true" />
               <span>{{ tr('正在生成支付二维码…') }}</span>
@@ -1002,9 +1008,9 @@ onMounted(load)
           </div>
 
           <div class="profile-qrcode-footer">
-            <p class="profile-qrcode-tip">
+            <p v-if="!currentOrder?.payment_method.endsWith('_page')" class="profile-qrcode-tip">
               <QrCode :size="15" aria-hidden="true" />
-              {{ String(currentOrder?.payment_method || '').startsWith('alipay') ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
+              {{ String(currentOrder?.payment_method || '').includes('alipay') ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
             </p>
             <p class="profile-qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭窗口') }}</p>
           </div>

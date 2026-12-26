@@ -19,6 +19,7 @@ from auth.models import RechargeOrder, Team, TeamMember, User
 from config import settings
 from services import balance, invites
 from services.alipay import AlipayError, alipay_pay_service
+from services.mapay import MaPay, MaPayError
 from services.team_lifecycle import ARCHIVED_TEAM_STATUS, archive_team, require_unarchived
 from services.team_provisioning import create_owned_team
 from services.wechat_pay import WeChatPayError, wechat_pay_service
@@ -158,11 +159,13 @@ class TeamController:
 
         timeout_minutes = max(1, min(int(raw_cfg.get("payment_order_timeout_minutes") or 15), 1440))
         want_alipay = str(payment_method or "wxpay").lower().startswith("alipay")
-        if want_alipay:
+        channel = "alipay" if want_alipay else "wxpay"
+        use_mapay = raw_cfg.get(f"mapay_{channel}_enabled")
+        if want_alipay and not use_mapay:
             if not raw_cfg.get("alipay_enabled"):
                 raise HTTPException(400, "支付宝充值通道暂未启用")
             alipay_pay_service.configure_from_raw(raw_cfg)
-        else:
+        elif not use_mapay:
             if not raw_cfg.get("wxpay_enabled"):
                 raise HTTPException(400, "微信支付充值通道暂未启用")
             wechat_pay_service.configure_from_raw(raw_cfg)
@@ -182,7 +185,14 @@ class TeamController:
         description = f"团队充值 - {clean_team_name}" if clean_team_name else "团队充值"
         attach = json.dumps({"team_id": team_id, "user_id": user_id}, ensure_ascii=False)
 
-        if want_alipay:
+        if use_mapay:
+            try:
+                res = await MaPay.from_settings(raw_cfg).create_order(out_trade_no, amount, channel)
+            except MaPayError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            stored_method = res["payment_method"]
+            default_note = "码支付 · 支付宝充值" if want_alipay else "码支付 · 微信支付充值"
+        elif want_alipay:
             try:
                 res = await alipay_pay_service.create_order(
                     out_trade_no=out_trade_no,
@@ -215,6 +225,7 @@ class TeamController:
             amount=amount,
             status="pending",
             payment_method=stored_method,
+            transaction_id=res["transaction_id"] if use_mapay else None,
             code_url=code_url,
             expires_at=now + timedelta(minutes=timeout_minutes),
             note=note or default_note,
@@ -242,7 +253,12 @@ class TeamController:
         if order.status in {"pending", "expired"}:
             is_alipay = str(order.payment_method or "").startswith("alipay")
             try:
-                if is_alipay:
+                if order.payment_method.startswith("mapay_"):
+                    # V1 查单要求在 URL 中传商户密钥。只通过验签通知入账，前端轮询本地状态。
+                    if _is_order_expired(order):
+                        await RechargeOrder.filter(id=order.id, status="pending").update(status="expired")
+                    await order.refresh_from_db()
+                elif is_alipay:
                     ali_res = await alipay_pay_service.query_order(out_trade_no)
                     trade_state = ali_res.get("trade_state")
                     if trade_state == "SUCCESS":
@@ -479,6 +495,8 @@ class TeamController:
 
             is_alipay = str(locked.payment_method or "").startswith("alipay")
             channel_label = "支付宝充值" if is_alipay else "微信支付充值"
+            if locked.payment_method.startswith("mapay_"):
+                channel_label = "码支付 · 支付宝充值" if locked.payment_method.startswith("mapay_alipay") else "码支付 · 微信支付充值"
             locked.status = "paid"
             locked.transaction_id = transaction_id or f"TXN_{locked.out_trade_no}"
             locked.paid_at = tz_now()
@@ -533,10 +551,27 @@ class TeamController:
             if membership is None:
                 raise HTTPException(403, localized_message("无权操作该充值订单"))
 
+        if order.payment_method.startswith("mapay_"):
+            raise HTTPException(400, "码支付订单不支持模拟支付")
         await self._finish_recharge(order, f"MOCK_TXN_{uuid.uuid4().hex[:10]}")
         await order.refresh_from_db()
         current_balance = await balance.get_balance(order.team_id)
         return order, current_balance
+
+    async def handle_mapay_notify(self, params: dict[str, str]) -> str:
+        from services.system_settings import load_raw_system_settings
+
+        try:
+            gateway = MaPay.from_settings(await load_raw_system_settings())
+        except MaPayError:
+            return "fail"
+        if not gateway.verified_success(params):
+            return "fail"
+        order = await RechargeOrder.get_or_none(out_trade_no=params["out_trade_no"])
+        if not order or not gateway.matches_order(params, order):
+            return "fail"
+        await self._finish_recharge(order, params["trade_no"])
+        return "success"
 
     async def handle_wechat_notify(
         self, body_bytes: bytes, headers: Any = None
@@ -587,6 +622,8 @@ class TeamController:
         if out_trade_no and trade_state == "SUCCESS":
             order = await RechargeOrder.get_or_none(out_trade_no=out_trade_no).prefetch_related("team")
             if order:
+                if order.payment_method.startswith("mapay_"):
+                    return {"code": "FAIL", "message": "支付渠道不匹配"}
                 try:
                     wechat_pay_service.validate_payment(decrypted, order.out_trade_no, order.amount)
                 except WeChatPayError:
@@ -613,6 +650,8 @@ class TeamController:
         if out_trade_no and trade_status in ("TRADE_SUCCESS", "TRADE_FINISHED"):
             order = await RechargeOrder.get_or_none(out_trade_no=out_trade_no).prefetch_related("team")
             if order:
+                if order.payment_method.startswith("mapay_"):
+                    return "fail"
                 try:
                     alipay_pay_service.validate_payment(form_params, order.out_trade_no, order.amount)
                 except AlipayError:

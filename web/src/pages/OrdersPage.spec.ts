@@ -207,6 +207,21 @@ describe('OrdersPage', () => {
     expect(wrapper.text()).toContain('已支付')
   })
 
+  it('identifies MaPay orders and hides direct refunds even for an administrator', async () => {
+    vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
+      data: {
+        items: [{ ...mockOrders[1], payment_method: 'mapay_alipay_page' }],
+        pagination: { total: 1, page: 1, page_size: 20, pages: 1 },
+      },
+    } as never)
+    const pinia = createPinia()
+    useAuthStore(pinia).user = { id: 1, is_super_admin: true } as never
+    const wrapper = mountPage(pinia)
+    await flushPromises()
+    expect(wrapper.text()).toContain('码支付 · 支付宝')
+    expect(wrapper.find('.refund-btn').exists()).toBe(false)
+  })
+
   it('shows refund button for super admin on paid orders and submits refund', async () => {
     vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
       data: {

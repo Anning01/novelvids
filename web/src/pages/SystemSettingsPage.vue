@@ -136,6 +136,11 @@ const form = ref({
   wxpay_public_key_id: '',
   wxpay_notify_url: '',
 
+  mapay_wxpay_enabled: false,
+  mapay_alipay_enabled: false,
+  mapay_pid: '',
+  mapay_key: '',
+  mapay_notify_url: '',
   alipay_enabled: false,
   alipay_mode: 'precreate',
   alipay_app_id: '',
@@ -415,7 +420,7 @@ function resolvedApiBaseOrigin(): string {
   return 'http://localhost:9000'
 }
 
-function generateAndCopyUrl(targetField: 'wechat_redirect_url' | 'linuxdo_redirect_url' | 'github_redirect_url' | 'google_redirect_url' | 'wxpay_notify_url' | 'alipay_notify_url' | 'alipay_return_url', pathSuffix: string, useSiteOrigin = false) {
+function generateAndCopyUrl(targetField: 'wechat_redirect_url' | 'linuxdo_redirect_url' | 'github_redirect_url' | 'google_redirect_url' | 'wxpay_notify_url' | 'alipay_notify_url' | 'alipay_return_url' | 'mapay_notify_url', pathSuffix: string, useSiteOrigin = false) {
   const base = useSiteOrigin
     ? (form.value.site_url.trim().replace(/\/+$/, '') || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'))
     : resolvedApiBaseOrigin()
@@ -1291,6 +1296,41 @@ onMounted(() => {
               <span>{{ tr('快捷充值金额档位（元，逗号分隔）') }}</span>
               <input v-model="quickAmountsText" type="text" placeholder="10, 50, 100, 300, 500, 1000" />
             </label>
+          </div>
+        </section>
+
+        <section class="sys-card">
+          <header class="sys-card__header">
+            <div>
+              <h2>{{ tr('码支付（MaPay）') }}</h2>
+              <p>{{ tr('开启后，新订单优先走码支付。关闭后恢复对应的官方渠道。码支付订单需在商户端处理退款。') }}</p>
+            </div>
+          </header>
+          <div class="sys-grid-2">
+            <AppSwitch v-model="form.mapay_wxpay_enabled" :label="tr('码支付 · 微信支付')" :aria-label="tr('码支付 · 微信支付')" />
+            <AppSwitch v-model="form.mapay_alipay_enabled" :label="tr('码支付 · 支付宝')" :aria-label="tr('码支付 · 支付宝')" />
+            <div class="sys-field">
+              <span>{{ tr('码支付商户 ID（PID）') }}</span>
+              <AppSecretField v-model="form.mapay_pid" :aria-label="tr('码支付商户 ID（PID）')" />
+            </div>
+            <div class="sys-field">
+              <span>{{ tr('码支付商户密钥（KEY）') }}</span>
+              <AppSecretField
+                v-model="form.mapay_key"
+                :aria-label="tr('码支付商户密钥（KEY）')"
+                :configured="Boolean(secretConfigured.mapay_key)"
+                :reveal-fetcher="() => revealSecret('mapay_key')"
+              />
+            </div>
+            <div class="sys-field is-span-2">
+              <span>{{ tr('码支付异步通知地址') }}</span>
+              <div class="sys-url-gen-row">
+                <input v-model="form.mapay_notify_url" type="url" class="is-mono" :aria-label="tr('码支付异步通知地址')" />
+                <AppButton variant="secondary" size="sm" type="button" @click="generateAndCopyUrl('mapay_notify_url', '/api/team/balance/recharge/mapay/notify')">
+                  {{ copiedKey === 'mapay_notify_url' ? tr('已复制') : tr('生成并复制') }}
+                </AppButton>
+              </div>
+            </div>
           </div>
         </section>
 

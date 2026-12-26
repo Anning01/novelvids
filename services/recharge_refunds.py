@@ -26,6 +26,8 @@ class RechargeRefundService:
             order = await RechargeOrder.filter(out_trade_no=out_trade_no).select_for_update().first()
             if order is None:
                 raise HTTPException(404, "充值订单不存在")
+            if order.payment_method.startswith("mapay_"):
+                raise HTTPException(400, "码支付订单不支持站内原路退款，请联系商户处理")
             if order.status == "refunded":
                 raise HTTPException(400, "该订单已完成退款，不可重复退款")
             if order.status not in {"paid", "refunding"}:
