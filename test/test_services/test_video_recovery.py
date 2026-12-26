@@ -507,7 +507,7 @@ async def test_only_unacknowledged_requests_stop_after_repeated_missing_task(mon
 async def test_download_video_follows_302_redirect_and_parallel_ranges_large_r2_files(monkeypatch, tmp_path):
     from controllers.video import _download_video
 
-    full_payload = b"ftypisom" + bytes((idx % 251 for idx in range(4 * 1024 * 1024 + 321)))
+    full_payload = b"ftypisom" + bytes((idx % 251 for idx in range(2 * 1024 * 1024 + 321)))
     monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
     monkeypatch.setattr("services.video.duration.measure_video_duration", lambda _path: 15.0)
     monkeypatch.setattr(
@@ -517,37 +517,49 @@ async def test_download_video_follows_302_redirect_and_parallel_ranges_large_r2_
 
     real_client = httpx.AsyncClient
     seen_requests: list[tuple[str, str | None]] = []
+    injected_drop = False
 
     def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal injected_drop
         range_header = request.headers.get("Range")
         seen_requests.append((str(request.url), range_header))
         if request.url.host == "shortdramas.example":
             return httpx.Response(
                 302,
-                headers={"Location": "https://cdn.catcdn.example/catapi-generated/269.mp4", "content-type": "text/html"},
-                content=b'<a href="https://cdn.catcdn.example/catapi-generated/269.mp4">Found</a>',
+                headers={"Location": "https://cdn.xiazq.example/catapi-generated/269.mp4", "content-type": "text/html"},
+                content=b'<a href="https://cdn.xiazq.example/catapi-generated/269.mp4">Found</a>',
             )
         if range_header and range_header.startswith("bytes="):
             start_s, end_s = range_header.removeprefix("bytes=").split("-", 1)
             start = int(start_s)
             end = int(end_s) if end_s else len(full_payload) - 1
             body = full_payload[start : end + 1]
+            if start > 0 and not injected_drop:
+                injected_drop = True
+                return httpx.Response(
+                    206,
+                    content=body[:512],
+                    headers={
+                        "content-type": "video/mp4",
+                        "content-length": str(len(body)),
+                        "content-range": f"bytes {start}-{end}/{len(full_payload)}",
+                    },
+                )
             return httpx.Response(
                 206,
                 content=body,
                 headers={
                     "content-type": "video/mp4",
-                    "accept-ranges": "bytes",
                     "content-length": str(len(body)),
                     "content-range": f"bytes {start}-{end}/{len(full_payload)}",
                 },
             )
+        # Simulate Tengine CDN omitting Accept-Ranges on initial 200 MISS response.
         return httpx.Response(
             200,
             content=full_payload,
             headers={
                 "content-type": "video/mp4",
-                "accept-ranges": "bytes",
                 "content-length": str(len(full_payload)),
             },
         )
@@ -563,8 +575,48 @@ async def test_download_video_follows_302_redirect_and_parallel_ranges_large_r2_
     assert url == "/media/videos/269.mp4"
     assert posters["duration_seconds"] == 15.0
     assert saved_file.read_bytes() == full_payload
-    range_calls = [rng for host_url, rng in seen_requests if "cdn.catcdn.example" in host_url and rng]
-    assert len(range_calls) == 3
+    range_calls = [rng for host_url, rng in seen_requests if "cdn.xiazq.example" in host_url and rng]
+    assert len(range_calls) == 4  # 3 slices (0..1M, 1M..2M, 2M..end) + 1 retry on truncated slice
+
+
+@pytest.mark.asyncio
+async def test_download_video_falls_back_to_single_stream_when_origin_ignores_range(monkeypatch, tmp_path):
+    from controllers.video import _download_video
+
+    full_payload = b"ftypisom" + bytes((idx % 239 for idx in range(2 * 1024 * 1024 + 17)))
+    monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr("services.video.duration.measure_video_duration", lambda _path: 10.0)
+    monkeypatch.setattr(
+        "controllers.video.video_poster_service.extract_file_and_store",
+        AsyncMock(return_value={"poster_url": "/media/videos/posters/270-preview.webp"}),
+    )
+
+    real_client = httpx.AsyncClient
+    seen_ranges: list[str | None] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_ranges.append(request.headers.get("Range"))
+        return httpx.Response(
+            200,
+            content=full_payload,
+            headers={
+                "content-type": "video/mp4",
+                "content-length": str(len(full_payload)),
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: real_client(**options, transport=httpx.MockTransport(respond)),
+    )
+
+    url, posters = await _download_video("https://legacy.example/270.mp4", 270, keep_local=True)
+    saved_file = tmp_path / "videos" / "270.mp4"
+    assert url == "/media/videos/270.mp4"
+    assert posters["duration_seconds"] == 10.0
+    assert saved_file.read_bytes() == full_payload
+    assert seen_ranges == [None, "bytes=0-1048575", None]
 
 
 @pytest.mark.asyncio
