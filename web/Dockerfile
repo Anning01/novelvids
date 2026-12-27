@@ -5,6 +5,9 @@ ARG NPM_REGISTRY=https://registry.npmjs.org
 
 FROM node:22-alpine AS builder
 
+# 2 核 4G 构建机 Node 默认堆仅 ~1.9G，v3.11 起 vue-tsc + vite 会 OOM
+ENV NODE_OPTIONS=--max-old-space-size=3072
+
 WORKDIR /app/web
 
 COPY web/package.json web/package-lock.json ./
