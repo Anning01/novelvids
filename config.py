@@ -190,6 +190,8 @@ class Settings:
     OSS_PUBLIC_BASE: str = os.getenv("OSS_PUBLIC_BASE", "")
     OSS_ACCESS_KEY_ID: str = os.getenv("OSS_ACCESS_KEY_ID", "")
     OSS_ACCESS_KEY_SECRET: str = os.getenv("OSS_ACCESS_KEY_SECRET", "")
+    # 群机器人 webhook（企业微信/飞书/钉钉/Slack 均可）。留空则告警只写日志不外发。
+    ALERT_WEBHOOK_URL: str = os.getenv("ALERT_WEBHOOK_URL", "").strip()
 
     # S3 兼容存储 / Cloudflare R2（也可直接在管理后台「系统设置 -> 存储配置」动态配置）
     S3_ENDPOINT: str = os.getenv("S3_ENDPOINT", "")

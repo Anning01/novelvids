@@ -4,8 +4,10 @@ from utils.messages import localized_message
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import asyncio
 import hashlib
 import json
+import logging
 import re
 
 from tortoise.expressions import F
@@ -42,15 +44,48 @@ class CreationNameConflict(ValueError):
                 if self.existing['state'] == 'archived' else '同名对象已存在，请读取并使用现有对象；不要重复创建。'}
 
 
+logger = logging.getLogger(__name__)
+
+WRITE_HOLD_WARN_SECONDS = 30.0
+
+
+async def _warn_long_write_hold(novel_id: int, holder) -> None:
+    """Report who is keeping the SQLite write lock, instead of freezing silently.
+
+    SQLite 后端只有一条连接：块内一旦 await 外部调用（生图、生视频、ffmpeg）而迟迟
+    不返回，全部写请求都会排队到超时（2026-12-07 16:23 那次全站挂起）。uvicorn 只记录
+    已完成的请求，所以这里在持锁超阈值时打印占用者的协程栈，便于直接定位。
+    """
+    try:
+        await asyncio.sleep(WRITE_HOLD_WARN_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    frames = holder.get_stack(limit=10) if holder is not None else []
+    stack = "\n".join(f"    {frame.f_code.co_filename}:{frame.f_lineno} in {frame.f_code.co_name}"
+                      for frame in frames) or "    （无可用栈）"
+    logger.warning("project_write 持锁超过 %ss novel_id=%s，占用协程栈：\n%s",
+                   WRITE_HOLD_WARN_SECONDS, novel_id, stack)
+    # 只有日志等于没人知道（今天 16:23/17:42/21:2x 三次都是用户在转圈才发现）。
+    # 用 fire-and-forget：这条协程跑在持锁期间，不能因为 webhook 超时拖长占用。
+    from services.alerting import notify_soon
+    notify_soon(f"写锁持锁超过 {WRITE_HOLD_WARN_SECONDS:.0f} 秒（novel_id={novel_id}），"
+                f"全站写请求可能排队。占用协程：{stack.strip().splitlines()[0] if stack.strip() else '未知'}",
+                key="write-lock")
+
+
 @asynccontextmanager
 async def project_write(novel_id: int, *, include_deleted: bool = False):
     """Serialize dependent writes on PostgreSQL and acquire SQLite's write lock."""
-    async with in_transaction() as connection:
-        projects = Novel.with_deleted() if include_deleted else Novel.all()
-        changed = await projects.filter(id=novel_id).using_db(connection).update(updated_at=F("updated_at"))
-        if not changed:
-            raise ValueError(localized_message('项目不存在'))
-        yield connection
+    watchdog = asyncio.create_task(_warn_long_write_hold(novel_id, asyncio.current_task()))
+    try:
+        async with in_transaction() as connection:
+            projects = Novel.with_deleted() if include_deleted else Novel.all()
+            changed = await projects.filter(id=novel_id).using_db(connection).update(updated_at=F("updated_at"))
+            if not changed:
+                raise ValueError(localized_message('项目不存在'))
+            yield connection
+    finally:
+        watchdog.cancel()
 
 
 class CreationObjects:
