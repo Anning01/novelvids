@@ -414,8 +414,9 @@ def default_system_settings() -> dict[str, Any]:
         "s3_force_path_style": bool(getattr(settings, "S3_FORCE_PATH_STYLE", False)),
         "hybrid_large_threshold_mb": 10,
 
-        # 7. 版本与更新配置
-        "release_banner_enabled": True,
+        # 7. 版本更新与团队模型权限策略
+        "release_banner_enabled": False,
+        "team_model_config_enabled": True,
     }
 
 
@@ -447,11 +448,13 @@ async def load_raw_system_settings() -> dict[str, Any]:
         general = await GeneralConfig.get_or_none(id=1)
     except Exception:
         return base
+    has_explicit_sys_lang = False
     if row and isinstance(row.value, dict):
+        has_explicit_sys_lang = row.value.get("prompt_language") in ("zh", "en")
         for k, v in row.value.items():
             if k in base and v is not None:
                 base[k] = v
-    if general and general.prompt_language in ("zh", "en"):
+    if not has_explicit_sys_lang and general and general.prompt_language in ("zh", "en"):
         base["prompt_language"] = general.prompt_language
     return base
 
@@ -537,8 +540,14 @@ async def get_public_system_settings() -> dict[str, Any]:
         "payment_min_amount": float(raw.get("payment_min_amount") or 1.0),
         "payment_max_amount": float(raw.get("payment_max_amount") or 50000.0),
         "payment_quick_amounts": raw.get("payment_quick_amounts") or [10, 50, 100, 300, 500, 1000],
-        "release_banner_enabled": bool(raw.get("release_banner_enabled", True)),
+        "release_banner_enabled": bool(raw.get("release_banner_enabled", False)),
+        "team_model_config_enabled": bool(raw.get("team_model_config_enabled", True)),
     }
+
+
+async def is_team_model_config_enabled() -> bool:
+    raw = await load_raw_system_settings()
+    return bool(raw.get("team_model_config_enabled", True))
 
 
 def _validate_settings_payload(merged: dict[str, Any]) -> None:
@@ -672,6 +681,15 @@ def _apply_runtime_settings(raw: dict[str, Any]) -> None:
 async def sync_runtime_system_settings() -> dict[str, Any]:
     """在应用启动（lifespan）时从数据库加载已保存的系统设置并应用到运行期单例。"""
     raw = await load_raw_system_settings()
+    lang = str(raw.get("prompt_language") or "zh")
+    if lang in ("zh", "en"):
+        try:
+            general, _ = await GeneralConfig.get_or_create(id=1, defaults={"prompt_language": lang})
+            if general.prompt_language != lang:
+                general.prompt_language = lang
+                await general.save(update_fields=["prompt_language", "updated_at"])
+        except Exception:
+            pass
     _apply_runtime_settings(raw)
     return raw
 

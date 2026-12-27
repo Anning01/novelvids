@@ -50,7 +50,18 @@ const tabs: Array<{ key: SettingsTabKey; label: string; icon: typeof Globe }> = 
   { key: 'version', get label() { return tr('版本与更新') }, icon: PackageCheck },
 ]
 
-const activeTab = ref<SettingsTabKey>('general')
+const validTabKeys = new Set<SettingsTabKey>(['general', 'agreements', 'auth', 'email', 'payment', 'storage', 'version'])
+function resolveInitialTab(): SettingsTabKey {
+  if (typeof window === 'undefined') return 'general'
+  const hash = window.location.hash || ''
+  const qIdx = hash.indexOf('?')
+  if (qIdx >= 0) {
+    const tabParam = new URLSearchParams(hash.slice(qIdx + 1)).get('tab') as SettingsTabKey | null
+    if (tabParam && validTabKeys.has(tabParam)) return tabParam
+  }
+  return 'general'
+}
+const activeTab = ref<SettingsTabKey>(resolveInitialTab())
 const auth = useAuthStore()
 const loading = ref(true)
 const saving = ref(false)
@@ -171,8 +182,9 @@ const form = ref({
   s3_force_path_style: false,
   hybrid_large_threshold_mb: 10,
 
-  // 7. Version & Updates
-  release_banner_enabled: true,
+  // 7. Version & Team Model Policy
+  release_banner_enabled: false,
+  team_model_config_enabled: true,
 })
 
 const whitelistInput = ref('')
@@ -700,6 +712,34 @@ onMounted(() => {
               <span>{{ tr('ICP 备案号（可选）') }}</span>
               <input v-model="form.icp_beian" type="text" placeholder="粤ICP备xxxxxxxx号" />
             </label>
+          </div>
+        </section>
+
+        <section class="sys-card">
+          <header class="sys-card__header">
+            <div>
+              <h2>{{ tr('团队模型权限策略') }}</h2>
+              <p>{{ tr('控制普通用户与各团队是否允许自行添加和管理自定义模型密钥。') }}</p>
+            </div>
+          </header>
+
+          <div class="sys-toggle-grid">
+            <div
+              class="sys-toggle-tile"
+              :class="{ 'is-active': form.team_model_config_enabled }"
+              @click="form.team_model_config_enabled = !form.team_model_config_enabled"
+            >
+              <div>
+                <strong>{{ tr('允许团队自定义配置模型') }}</strong>
+                <p>{{ tr('关闭后，普通用户与各团队隐藏「模型配置」入口且无法自行添加密钥，全站统一使用超级管理员配置的平台模型。') }}</p>
+              </div>
+              <AppSwitch
+                v-model="form.team_model_config_enabled"
+                :aria-label="tr('允许团队自定义配置模型')"
+                data-test="toggle-team-model-config"
+                @click.stop
+              />
+            </div>
           </div>
         </section>
       </div>
@@ -1805,7 +1845,7 @@ onMounted(() => {
             >
               <div>
                 <strong>{{ tr('开启顶部新版本提醒横幅') }}</strong>
-                <p>{{ tr('仅当远端发布版本严格高于当前版本时在顶部提示（同版本永不弹出）；关闭后仅在本页查看可选更新。') }}</p>
+                <p>{{ tr('默认关闭（源码部署环境始终静默不弹窗）；开启后当远端有更高发布版本时在工作台顶部提示。') }}</p>
               </div>
               <AppSwitch
                 v-model="form.release_banner_enabled"

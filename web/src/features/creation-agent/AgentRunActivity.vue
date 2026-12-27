@@ -19,15 +19,45 @@ const active = computed(() => [1, 2, 6].includes(props.status) && !props.waiting
 const emit = defineEmits<{ 'stream-update': [] }>()
 const detailBodies = ref<HTMLParagraphElement[]>([])
 const expanded = ref(active.value)
+const previousDetails = new Map<string, string>()
+const pinnedSteps = new Map<string, boolean>()
+const autoScrollingIds = new Set<string>()
 let scrollFrame: number | undefined
+
+function onDetailScroll(stepId: string, event: Event) {
+  if (autoScrollingIds.has(stepId)) return
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  pinnedSteps.set(stepId, el.scrollHeight - el.scrollTop - el.clientHeight <= 28)
+}
+
 watch([() => props.steps?.map(step => [step.id, step.detail, step.status]), detailBodies, expanded], () => {
-  if (!expanded.value || scrollFrame !== undefined) return
+  if (!expanded.value) return
+  const currentSteps = props.steps || []
+  const targetIds = new Set<string>()
+  for (const step of currentSteps) {
+    const prev = previousDetails.get(step.id)
+    const curr = step.detail || ''
+    if (curr && (curr !== prev || step.status === 'running')) {
+      targetIds.add(step.id)
+    }
+    previousDetails.set(step.id, curr)
+  }
+  if (!targetIds.size) {
+    const fallback = [...currentSteps].reverse().find(step => step.detail)
+    if (fallback) targetIds.add(fallback.id)
+  }
+  if (scrollFrame !== undefined) return
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = undefined
     if (!expanded.value) return
-    const latest = [...(props.steps || [])].reverse().find(step => step.detail)
-    const body = detailBodies.value.find(element => element.dataset.stepId === latest?.id)
-    if (body) body.scrollTop = body.scrollHeight
+    for (const body of detailBodies.value) {
+      const stepId = body.dataset.stepId
+      if (!stepId || !targetIds.has(stepId) || pinnedSteps.get(stepId) === false) continue
+      autoScrollingIds.add(stepId)
+      body.scrollTop = body.scrollHeight
+      queueMicrotask(() => autoScrollingIds.delete(stepId))
+    }
     if (active.value) emit('stream-update')
   })
 }, { flush: 'post' })
@@ -83,7 +113,7 @@ function stepState(step: AgentActivityStep): string {
         <div class="agent-run-activity__body">
           <details v-if="step.detail" :open="step.status === 'running' && active" class="agent-run-activity__detail">
             <summary><span>{{ step.tool_name ? creationAgentToolOperationLabel(step.tool_name) : tr(step.label) }}</span><span class="agent-run-activity__step-state">{{ stepState(step) }}</span></summary>
-            <p ref="detailBodies" :data-step-id="step.id">{{ step.detail }}</p>
+            <p ref="detailBodies" :data-step-id="step.id" @scroll="onDetailScroll(step.id, $event)">{{ step.detail }}</p>
           </details>
           <div v-else class="agent-run-activity__step-heading"><span>{{ step.tool_name ? creationAgentToolOperationLabel(step.tool_name) : tr(step.label) }}</span><span class="agent-run-activity__step-state">{{ stepState(step) }}</span></div>
           <span v-if="step.started_at && step.finished_at" class="agent-run-activity__step-time">{{ duration(step.started_at, step.finished_at) }}</span>

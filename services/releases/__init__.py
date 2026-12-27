@@ -31,7 +31,8 @@ def git_runtime_info() -> dict:
     """Return local git branch/commit info when running from a source checkout."""
     git_dir = ROOT / ".git"
     if not git_dir.exists():
-        return {"mode": "release", "branch": "", "commit": str(LOCAL.get("source_commit") or "")[:8]}
+        mode = "release" if LOCAL.get("source_archive") else "source"
+        return {"mode": mode, "branch": "", "commit": str(LOCAL.get("source_commit") or "")[:8]}
     branch = ""
     commit = ""
     try:

@@ -29,6 +29,11 @@ async def resolve_scope_configs(
     if team_id is None:
         return official
 
+    from services.system_settings import is_team_model_config_enabled
+
+    if not await is_team_model_config_enabled():
+        return official
+
     # 团队「模型配置来源」为 official 时，仅用官方配置（含官方折扣），
     # 忽略团队自有配置，使开关真正生效。
     from auth.models import Team

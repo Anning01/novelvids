@@ -271,3 +271,28 @@ it.each(['admin', 'creator', 'viewer'] as const)('系统设置移至「管理」
   expect(wrapper.find('[aria-labelledby="admin-nav-title"] a[href$="/settings"]').exists()).toBe(true)
   wrapper.unmount()
 })
+
+it('关闭允许团队自配模型后，非超管团队管理员隐藏侧边栏「模型配置」，超管仍可见', async () => {
+  const { siteSettings } = await import('@/features/system/siteSettingsStore')
+  siteSettings.data = { team_model_config_enabled: false } as never
+  const pinia = setupStore({
+    enabled: true,
+    ready: true,
+    token: 't',
+    deploymentRole: 'studio',
+    user: { id: 12, username: 'team_admin', nickname: '团队长', avatar_url: '', is_super_admin: false },
+    memberships: [{ team_id: 2, team_name: '分队', role: 'admin' }],
+    activeTeamId: 2,
+  })
+  const wrapper = mountApp(pinia)
+  try {
+    expect(wrapper.find('[aria-labelledby="personal-nav-title"] a[href$="/models"]').exists()).toBe(false)
+    const store = useAuthStore(pinia)
+    store.user!.is_super_admin = true
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('[aria-labelledby="personal-nav-title"] a[href$="/models"]').exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+    siteSettings.data = null
+  }
+})

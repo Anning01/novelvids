@@ -6784,6 +6784,23 @@
     "生成导演剧本": "Generate director screenplay",
     "导演剧本已重新生成": "Director screenplay regenerated",
     "请输入导演剧本": "Enter director screenplay",
-    "暂无可用的剧本改编模型，请先在设置中启用支持 JSON Schema 严格输出的文本模型": "No screenplay adaptation model is available. Enable a text model with strict JSON Schema output in Settings first."
+    "暂无可用的剧本改编模型，请先在设置中启用支持 JSON Schema 严格输出的文本模型": "No screenplay adaptation model is available. Enable a text model with strict JSON Schema output in Settings first.",
+    "提醒设置": "Alert settings",
+    "关闭此版本提醒": "Dismiss this release notice",
+    "团队模型权限策略": "Team model configuration policy",
+    "控制普通用户与各团队是否允许自行添加和管理自定义模型密钥。": "Control whether regular users and teams are allowed to add and manage custom model API keys.",
+    "允许团队自定义配置模型": "Allow teams to configure custom models",
+    "关闭后，普通用户与各团队隐藏「模型配置」入口且无法自行添加密钥，全站统一使用超级管理员配置的平台模型。": "When disabled, the Model Settings menu is hidden for regular users and teams, custom API keys cannot be added, and all tasks use the platform models configured by the super admin.",
+    "默认关闭（源码部署环境始终静默不弹窗）；开启后当远端有更高发布版本时在工作台顶部提示。": "Disabled by default (source deployments always stay silent); when enabled, displays a top banner whenever a newer release version is available.",
+    "当前由平台统一托管模型配置": "Models are centrally managed by the platform",
+    "管理员已关闭团队自定义模型配置，本团队所有创作任务自动使用平台模型，费用从团队余额扣除。": "Custom team model configuration is disabled by the administrator. All creation tasks automatically use platform models billed to the team balance.",
+    "当前已默认使用平台模型，无需额外配置": "Platform models are ready—no setup required",
+    "平台已启用 {p0} 个可用模型，您可直接前往工作台创作，费用从团队余额扣除。如需接入团队自有密钥，可在下方添加自建模型覆盖对应能力。": "The platform has enabled {p0} ready-to-use models. You can start creating right away using your team balance, or optionally add custom team keys below.",
+    "使用平台模型 · {p0} 个可用": "Using platform models · {p0} ready",
+    "平台已启用 {p0} 个{p1}，可直接使用": "{p0} platform {p1} model(s) ready to use",
+    "当前能力由平台统一提供，无需您手动配置即可在工作台正常创作。": "This capability is provided by the platform—no manual configuration is needed to start creating.",
+    "添加团队自建配置（可选）": "Add custom team model (optional)",
+    "当前分类由平台统一管理": "Managed centrally by the platform",
+    "请联系平台管理员在后台启用对应能力模型。": "Contact the platform administrator to enable models for this capability."
   }
 }
