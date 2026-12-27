@@ -34,4 +34,18 @@ describe('parseGenerationError', () => {
     expect(parsed.requestId).toBe('abc-999')
     expect(parsed.hasTechnicalDetails).toBe(true)
   })
+
+  it('classifies gpt-image output guardrail and Chinese content policy rejections cleanly', () => {
+    const outGuardrail = parseGenerationError(
+      '生图供应商请求失败：We’re so sorry, but the image we created may violate our guardrails around violence. If you think we got it wrong, please retry or edit your prompt.（HTTP 400）',
+    )
+    expect(outGuardrail.title).toBe('生成结果未通过安全审核')
+    expect(outGuardrail.httpStatus).toBe(400)
+
+    const policyZh = parseGenerationError(
+      '生图供应商请求失败：非常抱歉，该提示可能违反了我们的内容政策。如果你认为此判断有误，请重试或修改提示语。（HTTP 400）',
+    )
+    expect(policyZh.title).toBe('内容未通过安全审核')
+    expect(policyZh.httpStatus).toBe(400)
+  })
 })
