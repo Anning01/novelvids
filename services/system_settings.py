@@ -373,9 +373,15 @@ def default_system_settings() -> dict[str, Any]:
 
         "mapay_wxpay_enabled": False,
         "mapay_alipay_enabled": False,
+        "mapay_api_base": "https://pay.mapay.cn/xpay/epay",
+        "mapay_payment_mode": "mapi",  # "mapi" (API 扫码优先) | "submit" (收银台跳转)
         "mapay_pid": "",
         "mapay_key": "",
         "mapay_notify_url": "",
+        "mapay_return_url": "",
+        "mapay_wxpay_cid": "",
+        "mapay_alipay_cid": "",
+        "mapay_refund_enabled": False,
         "alipay_enabled": False,
         "alipay_mode": "precreate",  # "precreate" (当面付扫码) | "page" (电脑网站收银台)
         "alipay_app_id": "",

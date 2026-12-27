@@ -149,9 +149,15 @@ const form = ref({
 
   mapay_wxpay_enabled: false,
   mapay_alipay_enabled: false,
+  mapay_api_base: 'https://pay.mapay.cn/xpay/epay',
+  mapay_payment_mode: 'mapi',
   mapay_pid: '',
   mapay_key: '',
   mapay_notify_url: '',
+  mapay_return_url: '',
+  mapay_wxpay_cid: '',
+  mapay_alipay_cid: '',
+  mapay_refund_enabled: false,
   alipay_enabled: false,
   alipay_mode: 'precreate',
   alipay_app_id: '',
@@ -432,7 +438,7 @@ function resolvedApiBaseOrigin(): string {
   return 'http://localhost:9000'
 }
 
-function generateAndCopyUrl(targetField: 'wechat_redirect_url' | 'linuxdo_redirect_url' | 'github_redirect_url' | 'google_redirect_url' | 'wxpay_notify_url' | 'alipay_notify_url' | 'alipay_return_url' | 'mapay_notify_url', pathSuffix: string, useSiteOrigin = false) {
+function generateAndCopyUrl(targetField: 'wechat_redirect_url' | 'linuxdo_redirect_url' | 'github_redirect_url' | 'google_redirect_url' | 'wxpay_notify_url' | 'alipay_notify_url' | 'alipay_return_url' | 'mapay_notify_url' | 'mapay_return_url', pathSuffix: string, useSiteOrigin = false) {
   const base = useSiteOrigin
     ? (form.value.site_url.trim().replace(/\/+$/, '') || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'))
     : resolvedApiBaseOrigin()
@@ -1342,13 +1348,36 @@ onMounted(() => {
         <section class="sys-card">
           <header class="sys-card__header">
             <div>
-              <h2>{{ tr('码支付（MaPay）') }}</h2>
-              <p>{{ tr('开启后，新订单优先走码支付。关闭后恢复对应的官方渠道。码支付订单需在商户端处理退款。') }}</p>
+              <h2>{{ tr('码支付（MaPay） / 易支付（EasyPay 通用协议）') }}</h2>
+              <p>{{ tr('兼容彩虹易支付、ZPay、VPay 与码支付等标准 V1 网关；开启后新订单优先走该通道，关闭后恢复下方对应的官方直连渠道。') }}</p>
             </div>
           </header>
           <div class="sys-grid-2">
             <AppSwitch v-model="form.mapay_wxpay_enabled" :label="tr('码支付 · 微信支付')" :aria-label="tr('码支付 · 微信支付')" />
             <AppSwitch v-model="form.mapay_alipay_enabled" :label="tr('码支付 · 支付宝')" :aria-label="tr('码支付 · 支付宝')" />
+            <label class="sys-field">
+              <span>{{ tr('易支付网关地址（API Base）') }}</span>
+              <input
+                v-model="form.mapay_api_base"
+                type="url"
+                class="is-mono"
+                :aria-label="tr('易支付网关地址（API Base）')"
+                placeholder="https://pay.mapay.cn/xpay/epay"
+              />
+              <small>{{ tr('支持任意兼容易支付 V1 协议的 HTTPS 网关根地址（自动兼容末尾带 /mapi.php 或 /submit.php）。') }}</small>
+            </label>
+            <div class="sys-field">
+              <span>{{ tr('下单交互模式') }}</span>
+              <AppSelect
+                v-model="form.mapay_payment_mode"
+                menu-width="trigger"
+                :aria-label="tr('下单交互模式')"
+                :options="[
+                  { value: 'mapi', label: tr('API 扫码优先（mapi.php，站内直接展示收款码）') },
+                  { value: 'submit', label: tr('收银台页面跳转（submit.php，跳转支付平台收银台）') },
+                ]"
+              />
+            </div>
             <div class="sys-field">
               <span>{{ tr('码支付商户 ID（PID）') }}</span>
               <AppSecretField v-model="form.mapay_pid" :aria-label="tr('码支付商户 ID（PID）')" />
@@ -1362,13 +1391,66 @@ onMounted(() => {
                 :reveal-fetcher="() => revealSecret('mapay_key')"
               />
             </div>
-            <div class="sys-field is-span-2">
+            <div class="sys-field">
               <span>{{ tr('码支付异步通知地址') }}</span>
               <div class="sys-url-gen-row">
                 <input v-model="form.mapay_notify_url" type="url" class="is-mono" :aria-label="tr('码支付异步通知地址')" />
                 <AppButton variant="secondary" size="sm" type="button" @click="generateAndCopyUrl('mapay_notify_url', '/api/team/balance/recharge/mapay/notify')">
                   {{ copiedKey === 'mapay_notify_url' ? tr('已复制') : tr('生成并复制') }}
                 </AppButton>
+              </div>
+            </div>
+            <div class="sys-field">
+              <span>{{ tr('同步跳转地址（Return URL，可选）') }}</span>
+              <div class="sys-url-gen-row">
+                <input
+                  v-model="form.mapay_return_url"
+                  type="url"
+                  class="is-mono"
+                  :aria-label="tr('同步跳转地址（Return URL，可选）')"
+                  :placeholder="`${form.site_url.trim().replace(/\/+$/, '') || 'http://localhost:3000'}/`"
+                />
+                <AppButton variant="secondary" size="sm" type="button" @click="generateAndCopyUrl('mapay_return_url', '/', true)">
+                  {{ copiedKey === 'mapay_return_url' ? tr('已复制') : tr('生成并复制') }}
+                </AppButton>
+              </div>
+            </div>
+            <label class="sys-field">
+              <span>{{ tr('微信渠道 ID（CID，可选）') }}</span>
+              <input
+                v-model="form.mapay_wxpay_cid"
+                type="text"
+                class="is-mono"
+                :aria-label="tr('微信渠道 ID（CID，可选）')"
+                :placeholder="tr('留空走商户后台默认轮询渠道')"
+              />
+            </label>
+            <label class="sys-field">
+              <span>{{ tr('支付宝渠道 ID（CID，可选）') }}</span>
+              <input
+                v-model="form.mapay_alipay_cid"
+                type="text"
+                class="is-mono"
+                :aria-label="tr('支付宝渠道 ID（CID，可选）')"
+                :placeholder="tr('留空走商户后台默认轮询渠道')"
+              />
+            </label>
+            <div class="sys-toggle-grid is-span-2">
+              <div
+                class="sys-toggle-tile"
+                :class="{ 'is-active': form.mapay_refund_enabled }"
+                @click="form.mapay_refund_enabled = !form.mapay_refund_enabled"
+              >
+                <div>
+                  <strong>{{ tr('开启易支付 API 在线原路退款') }}</strong>
+                  <p>{{ tr('仅当上游易支付网关支持 api.php?act=refund 接口且商户已开通 API 退款权限时开启；默认关闭（由商户后台手动退款）。') }}</p>
+                </div>
+                <AppSwitch
+                  v-model="form.mapay_refund_enabled"
+                  :aria-label="tr('开启易支付 API 在线原路退款')"
+                  data-test="toggle-mapay-refund"
+                  @click.stop
+                />
               </div>
             </div>
           </div>

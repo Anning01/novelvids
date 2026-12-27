@@ -137,6 +137,7 @@ let lastLoadedQuery = ''
 const refundingOrder = ref<RechargeOrderItem | null>(null)
 const refundReason = ref('')
 const refundSubmitting = ref(false)
+const mapayRefundEnabled = ref(false)
 
 const statusFilterOptions = computed(() => [
   { value: 'all', label: tr('全部订单状态') },
@@ -677,6 +678,11 @@ function exportOrdersCsv() {
 onMounted(() => {
   void refreshPublicSiteSettings()
   void loadOrders()
+  if (auth.isSuperAdmin && typeof api.adminSystemSettings === 'function') {
+    void api.adminSystemSettings().then(res => {
+      mapayRefundEnabled.value = Boolean(res?.data?.mapay_refund_enabled)
+    }).catch(() => {})
+  }
 })
 
 onBeforeUnmount(() => {
@@ -908,7 +914,7 @@ onUnmounted(() => {
                 </AppButton>
 
                 <AppButton
-                  v-if="auth.isSuperAdmin && !order.payment_method.startsWith('mapay_') && ['paid', 'refunding'].includes(order.status)"
+                  v-if="auth.isSuperAdmin && (!order.payment_method.startsWith('mapay_') || mapayRefundEnabled) && ['paid', 'refunding'].includes(order.status)"
                   variant="ghost"
                   size="sm"
                   class="refund-btn"

@@ -112,6 +112,7 @@ async def deduct_balance(payload: BalanceDeductIn, ctx: AuthContext = _SUPER):
 )
 async def create_recharge_order(
     payload: RechargeCreateIn,
+    request: Request,
     ctx: AuthContext = Depends(get_auth_context),
 ):
     if not ctx.user:
@@ -126,12 +127,19 @@ async def create_recharge_order(
         if membership is None:
             raise HTTPException(403, localized_message("仅团队成员或超级管理员可为此团队充值"))
 
+    forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip")
+    raw_ip = forwarded or (request.client.host if request.client else "127.0.0.1")
+    ua = (request.headers.get("user-agent") or "").lower()
+    is_mobile = any(tok in ua for tok in ("mobile", "android", "iphone", "ipad"))
+
     order = await team_controller.create_recharge(
         team_id=payload.team_id,
         user_id=ctx.user.id,
         amount=payload.amount,
         note=payload.note,
         payment_method=payload.payment_method,
+        client_ip=raw_ip,
+        is_mobile=is_mobile,
     )
     return ResponseSchema(data=order)
 
@@ -211,6 +219,8 @@ async def mock_pay_recharge_order(
 
 @router.get("/balance/recharge/mapay/notify", response_class=PlainTextResponse)
 @router.post("/balance/recharge/mapay/notify", response_class=PlainTextResponse)
+@router.get("/balance/recharge/epay/notify", response_class=PlainTextResponse)
+@router.post("/balance/recharge/epay/notify", response_class=PlainTextResponse)
 async def mapay_recharge_notify(request: Request):
     params = request.query_params if request.method == "GET" else await request.form()
     if len(params.multi_items()) != len(params) or any(not isinstance(v, str) for v in params.values()):

@@ -140,6 +140,8 @@ class TeamController:
         amount: Decimal,
         note: str = "",
         payment_method: str = "wxpay",
+        client_ip: str = "127.0.0.1",
+        is_mobile: bool = False,
     ) -> RechargeOrder:
         from services.system_settings import load_raw_system_settings
 
@@ -187,11 +189,18 @@ class TeamController:
 
         if use_mapay:
             try:
-                res = await MaPay.from_settings(raw_cfg).create_order(out_trade_no, amount, channel)
+                res = await MaPay.from_settings(raw_cfg).create_order(
+                    out_trade_no,
+                    amount,
+                    channel,
+                    client_ip=client_ip,
+                    is_mobile=is_mobile,
+                    subject=description,
+                )
             except MaPayError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            timeout_minutes = min(timeout_minutes, 10)  # 当前码支付收款码有效期
-            stored_method = res["payment_method"]
+            timeout_minutes = min(timeout_minutes, 10)  # 当前易支付/码支付收款码有效期
+            stored_method = str(res["payment_method"])
             default_note = "码支付 · 支付宝充值" if want_alipay else "码支付 · 微信支付充值"
         elif want_alipay:
             try:
@@ -256,8 +265,25 @@ class TeamController:
             is_alipay = str(order.payment_method or "").startswith("alipay")
             try:
                 if order.payment_method.startswith("mapay_"):
-                    # V1 查单要求在 URL 中传商户密钥。只通过验签通知入账，前端轮询本地状态。
-                    if _is_order_expired(order):
+                    from services.system_settings import load_raw_system_settings
+
+                    settled_via_query = False
+                    try:
+                        gateway = MaPay.from_settings(await load_raw_system_settings())
+                        epay_res = await gateway.query_order(out_trade_no)
+                        if epay_res.get("trade_state") == "SUCCESS":
+                            allowed_amounts = (order.amount, order.payable_amount) if order.payable_amount is not None else (order.amount,)
+                            queried_money = epay_res.get("money")
+                            queried_txn = epay_res.get("transaction_id") or ""
+                            txn_ok = (order.transaction_id is None and bool(queried_txn)) or (
+                                order.transaction_id is not None and (not queried_txn or queried_txn == order.transaction_id)
+                            )
+                            if queried_money in allowed_amounts and txn_ok:
+                                await self._finish_recharge(order, queried_txn or order.transaction_id)
+                                settled_via_query = True
+                    except MaPayError:
+                        pass
+                    if not settled_via_query and _is_order_expired(order):
                         await RechargeOrder.filter(id=order.id, status="pending").update(status="expired")
                     await order.refresh_from_db()
                 elif is_alipay:
@@ -573,6 +599,19 @@ class TeamController:
         order = await RechargeOrder.get_or_none(out_trade_no=params["out_trade_no"])
         if not order or not gateway.matches_order(params, order):
             return "fail"
+        # submit.php 页面跳转模式创建订单时未预存网关流水号，入账前通过上游 api.php?act=order 二次确认真实支付状态
+        if order.transaction_id is None:
+            try:
+                confirmed = await gateway.query_order(order.out_trade_no)
+            except MaPayError:
+                return "fail"
+            allowed_amounts = (order.amount, order.payable_amount) if order.payable_amount is not None else (order.amount,)
+            if (
+                confirmed.get("trade_state") != "SUCCESS"
+                or confirmed.get("money") not in allowed_amounts
+                or (confirmed.get("transaction_id") and confirmed["transaction_id"] != params["trade_no"])
+            ):
+                return "fail"
         await self._finish_recharge(order, params["trade_no"])
         return "success"
 

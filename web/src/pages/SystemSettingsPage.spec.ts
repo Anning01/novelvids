@@ -180,6 +180,9 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     // Switch to Payment tab -> verify all sensitive credentials are masked with dots by default and only revealed on click
     await wrapper.get('[data-test="sys-tab-payment"]').trigger('click')
     expect(wrapper.text()).toContain('码支付（MaPay）')
+    expect(wrapper.get('input[aria-label="易支付网关地址（API Base）"]').attributes('type')).toBe('url')
+    expect(wrapper.get('[aria-label="下单交互模式"][aria-haspopup="listbox"]').text()).toContain('mapi.php')
+    expect(wrapper.get('[data-test="toggle-mapay-refund"]').attributes('aria-checked')).toBe('false')
     expect(wrapper.get('input[aria-label="码支付商户密钥（KEY）"]').attributes('type')).toBe('password')
     expect(wrapper.get('input[aria-label="码支付异步通知地址"]').attributes('type')).toBe('url')
     const appIdInput = wrapper.get('input[aria-label="应用 AppID"]')
