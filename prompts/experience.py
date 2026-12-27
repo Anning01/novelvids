@@ -28,11 +28,21 @@ def with_references(prompt: str, markers: list[str]) -> str:
     return prompt + ('\n\n' + ' '.join(markers) if markers else '')
 
 
-def render_named_references(prompt: str, bindings: dict[str, str]) -> str:
+ORDINAL_REFERENCE_NAME = re.compile(r"^(?:图片|视频|音频)\d+$")
+
+
+def render_named_references(prompt: str, bindings: dict[str, str], *, bare_ordinals: bool = False) -> str:
     """Compile exact display-name mentions without changing surrounding speech."""
     active = {key: value for key, value in bindings.items() if key}
     if not active or not prompt:
         return prompt
     escaped = "|".join(re.escape(name) for name in sorted(active, key=len, reverse=True))
     pattern = re.compile(rf"@\{{({escaped})\}}|【@({escaped})】|@({escaped})(?![0-9#])")
-    return pattern.sub(lambda match: active[match[1] or match[2] or match[3]], prompt)
+    rendered = pattern.sub(lambda match: active[match[1] or match[2] or match[3]], prompt)
+    # 片段创作页未使用 @ 提及时，序号默认名（图片1/视频1/音频1）允许裸写引用，与上传顺序一一对应。
+    ordinal = {key: value for key, value in active.items() if ORDINAL_REFERENCE_NAME.match(key)} if bare_ordinals else {}
+    if ordinal:
+        bare_names = "|".join(re.escape(name) for name in sorted(ordinal, key=len, reverse=True))
+        bare = re.compile(rf"(?<![@A-Za-z0-9_])({bare_names})(?![0-9A-Za-z_])")
+        rendered = bare.sub(lambda match: ordinal[match[1]], rendered)
+    return rendered

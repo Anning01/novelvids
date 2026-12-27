@@ -1,6 +1,7 @@
 """Durable clip contexts over existing projects, agents, and media production."""
 import hashlib
 import json
+import re
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
@@ -26,7 +27,25 @@ from services.experience_quote import compile_clip_video_prompt, require_clip_fu
 from services.image_generation.capabilities import validate_selection as image_selection
 from services.video.capabilities import capabilities_for_config, validate_selection as video_selection
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
+from utils.messages import localized_message
 
+
+
+_ORDINAL_PROMPT_REFERENCE = re.compile(r"(图片|视频|音频)(\d+)")
+
+
+def _missing_clip_references(prompt: str, references) -> list[str]:
+    """提示词引用了序号素材（图片1/视频1/音频1），但未上传同名参考素材。"""
+    uploaded = {
+        str(getattr(item, "mention_name", "") or getattr(item, "name", "") or "")
+        for item in references
+    }
+    missing: list[str] = []
+    for label, number in _ORDINAL_PROMPT_REFERENCE.findall(prompt or ""):
+        name = f"{label}{number}"
+        if name not in uploaded and name not in missing:
+            missing.append(name)
+    return missing
 
 
 def _settings(project: Novel):
@@ -95,6 +114,12 @@ async def create_clip(payload: ExperienceGenerateIn, ctx: AuthContext):
             if payload.reference_binding == 'mentions'
             else list(payload.reference_media)
         )
+        missing = _missing_clip_references(payload.prompt, payload.reference_media)
+        if missing:
+            raise HTTPException(400, localized_message(
+                '提示词引用了 {p1}，但未提供对应的参考素材，请上传对应素材或移除提示词中的引用后重试。',
+                p1='、'.join(missing),
+            ))
         serialized_references = [item.model_dump(mode='json', exclude_none=True) for item in effective_references]
         try:
             async with in_transaction():

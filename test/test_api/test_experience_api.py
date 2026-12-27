@@ -555,3 +555,33 @@ async def test_mention_only_references_silently_drop_unmentioned_uploads_and_bin
     assert [item['type'] for item in audio_scene.metadata['video_reference_media']] == ['audio']
     assert '%2Fmedia%2Fbeat.wav' in audio_scene.prompt
     validate_prompt_dependencies(audio_scene.prompt, [])
+
+
+@pytest.mark.asyncio
+async def test_ordinal_prompt_mentions_bind_uploaded_media_without_at_sign(configured):
+    from schemas.video import VideoReferenceMedia
+    from services.video.reference_media import select_referenced_media
+
+    video, _ = configured
+    img1 = VideoReferenceMedia(type='image', url='/media/a.png', name='图片1', mention_name='图片1')
+    img2 = VideoReferenceMedia(type='image', url='/media/b.png', name='图片2', mention_name='图片2')
+    audio1 = VideoReferenceMedia(type='audio', url='/media/v.mp3', name='音频1', mention_name='音频1', duration=3.0)
+    request = payload(video.id, mode='direct').model_copy(update={
+        'reference_binding': 'mentions',
+        'reference_media': [img1, img2, audio1],
+        'prompt': '图片1是男主，图片2是小牛，音频1只参考音色。',
+    })
+    session = await create_clip(request, AuthContext())
+    assert [item['url'] for item in session['reference_media']] == ['/media/a.png', '/media/b.png', '/media/v.mp3']
+    scene = await Scene.get(id=session['scene_id'])
+    assert [item['type'] for item in scene.metadata['video_reference_media']] == ['image', 'image', 'audio']
+    # 场景提示词已编译成内部引用标记，后续提交沿用 @ 语义继续命中
+    assert [item.url for item in select_referenced_media(scene.prompt, [img1, img2, audio1])] == [
+        '/media/a.png', '/media/b.png', '/media/v.mp3',
+    ]
+
+    broken = request.model_copy(update={'request_id': uuid4(), 'prompt': '图片1是男主，音频2是鼓点。'})
+    with pytest.raises(HTTPException) as error:
+        await create_clip(broken, AuthContext())
+    assert error.value.status_code == 400
+    assert '音频2' in str(error.value.detail)

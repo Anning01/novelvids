@@ -56,13 +56,17 @@ def _price(pricing, kind, tier):
 
 
 def compile_clip_video_prompt(prompt: str, reference_media, reference_binding: str = 'all') -> str:
-    compiled = render_named_references(prompt, {
+    bindings = {
         item.mention_name: reference_mention_syntax(item.type, item.mention_url or item.url)
         for item in reference_media
         if item.mention_name
-    })
+    }
+    compiled = render_named_references(prompt, bindings)
     if reference_binding == 'mentions':
-        return compiled
+        if compiled != prompt:
+            return compiled
+        # 片段创作未用 @ 插入提及时，按裸序号名（图片1/视频1/音频1）回退绑定，避免上传后静默丢失。
+        return render_named_references(prompt, bindings, bare_ordinals=True)
     missing = [
         syntax
         for item in reference_media

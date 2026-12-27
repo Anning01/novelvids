@@ -59,5 +59,13 @@ export function extractMentionedReferenceNames(prompt: string, names: readonly s
     const name = match[1] || match[2] || match[3]
     if (name) matched.add(name)
   }
+  // 未使用任何 @ 提及时，序号默认名（图片1/视频1/音频1）裸写也视为引用，与上传顺序一一对应。
+  if (!matched.size) {
+    const ordinal = unique.filter(name => /^(?:图片|视频|音频)\d+$/.test(name))
+    if (ordinal.length) {
+      const bare = new RegExp(`(?<![@A-Za-z0-9_])(${ordinal.map(escapeRegExp).join('|')})(?![0-9A-Za-z_])`, 'g')
+      for (const match of prompt.matchAll(bare)) if (match[1]) matched.add(match[1])
+    }
+  }
   return unique.filter(name => matched.has(name))
 }
