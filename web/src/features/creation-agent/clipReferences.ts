@@ -1,10 +1,14 @@
 import { mediaUrl } from '@/api'
 import { videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
-import { extractMentionedReferenceNames, normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
+import {
+  extractMentionedReferenceNames,
+  inspectPromptOrdinalReferences,
+  normalizeSequentialReferenceMedia,
+} from '@/shared/referenceMediaNaming'
 import type { MaterialMention } from '@/features/workbench/components/materialMentionTypes'
 import type { VideoReferenceMedia } from '@/types'
 
-export { extractMentionedReferenceNames, normalizeSequentialReferenceMedia }
+export { extractMentionedReferenceNames, inspectPromptOrdinalReferences, normalizeSequentialReferenceMedia }
 
 export function nameClipReference(reference: VideoReferenceMedia, existing: VideoReferenceMedia[]): VideoReferenceMedia {
   return normalizeSequentialReferenceMedia([...existing, reference]).at(-1)!

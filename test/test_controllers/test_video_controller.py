@@ -571,7 +571,7 @@ async def test_生成视频_提交角色与旁白音频并添加显式映射():
     bindings = json.loads(kwargs["prompt"].split("\n\n", 1)[1])["voice_bindings"]
     assert bindings[0] == {"subjects": ["旁白"], "role": "narrator", "reference": "[音频1]"}
     assert bindings[1] == {"subjects": ["张三"], "role": "character", "reference": "[音频2]"}
-    assert video.metadata["prompt_language"] == "en"
+    assert video.metadata["prompt_language"] == "zh"
     assert "【音色参考】" not in kwargs["prompt"]
     assert [item["reference_id"] for item in video.metadata["voice_references"]] == [
         narrator_voice.id, character_voice.id,

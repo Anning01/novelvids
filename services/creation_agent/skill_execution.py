@@ -138,7 +138,7 @@ class SkillExecution:
 
     @property
     def language(self):
-        return self.params.get("prompt_language", "en")
+        return self.params.get("prompt_language", "zh")
 
     async def repair_root(self):
         from services.creation_agent.reliability import recovery_root

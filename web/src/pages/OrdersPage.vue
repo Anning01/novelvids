@@ -92,16 +92,21 @@ const minRechargeAmount = computed(() => Number(siteSettings.data?.payment_min_a
 const maxRechargeAmount = computed(() => Number(siteSettings.data?.payment_max_amount ?? 50000) || 50000)
 
 function isAlipayMethod(method?: string | null) {
-  return String(method || '').startsWith('alipay')
+  return String(method || '').replace(/^mapay_/, '').startsWith('alipay')
 }
 
-function isAlipayPageRedirect(order?: Pick<RechargeOrderItem, 'payment_method' | 'code_url'> | null) {
+function hasAdjustment(order: RechargeOrderItem) {
+  return order.payable_amount != null && Number(order.payable_amount) !== Number(order.amount)
+}
+
+function isPageRedirect(order?: Pick<RechargeOrderItem, 'payment_method' | 'code_url'> | null) {
   if (!order) return false
-  return order.payment_method === 'alipay_page' && Boolean(order.code_url && !order.code_url.includes('mock_'))
+  return ['alipay_page', 'mapay_wxpay_page', 'mapay_alipay_page'].includes(order.payment_method) && Boolean(order.code_url && !order.code_url.includes('mock_'))
 }
 
 function formatPaymentMethodLabel(method?: string | null, detailed = false) {
   const m = String(method || 'wechat_native')
+  if (m.startsWith('mapay_')) return isAlipayMethod(m) ? tr('码支付 · 支付宝') : tr('码支付 · 微信支付')
   if (m === 'alipay_page') return detailed ? tr('支付宝网页收银台') : tr('支付宝')
   if (m.startsWith('alipay')) return detailed ? tr('支付宝当面付扫码') : tr('支付宝')
   return detailed ? tr('微信支付 Native 扫码') : tr('微信支付')
@@ -132,6 +137,7 @@ let lastLoadedQuery = ''
 const refundingOrder = ref<RechargeOrderItem | null>(null)
 const refundReason = ref('')
 const refundSubmitting = ref(false)
+const mapayRefundEnabled = ref(false)
 
 const statusFilterOptions = computed(() => [
   { value: 'all', label: tr('全部订单状态') },
@@ -212,10 +218,10 @@ function formatDate(isoStr?: string | null) {
 
 const headerSubtitle = computed(() => {
   if (auth.deploymentRole === 'studio') {
-    return tr('管理当前工作台团队充值订单，支持微信扫码支付、实时状态查单与凭证导出。')
+    return tr('管理团队充值订单，查看支付状态并导出凭证。')
   }
   if (auth.isSuperAdmin) {
-    return tr('全平台充值订单总览 · 支持主动微信查单、原路退款扣回与对账 CSV 导出。')
+    return tr('查看全平台充值订单、刷新支付状态并导出对账 CSV。')
   }
   return tr('查看个人发起的充值订单记录、继续待支付扫码与核对到账时间。')
 })
@@ -254,7 +260,7 @@ const summaryStats = computed<AppStatRibbonItem[]>(() => {
       label: tr('待支付订单'),
       value: pendingCnt,
       unit: tr('笔'),
-      hint: pendingCnt > 0 ? tr('15 分钟有效') : undefined,
+      hint: pendingCnt > 0 ? tr('有效期见订单详情') : undefined,
       icon: Clock,
       tone: pendingCnt > 0 ? 'warning' : 'neutral',
     },
@@ -461,7 +467,7 @@ async function submitNewRecharge() {
       nickname: auth.user?.nickname ?? '',
       note: '',
     }
-    if (isAlipayPageRedirect(createdItem) && createdItem.code_url) {
+    if (isPageRedirect(createdItem) && !hasAdjustment(createdItem) && createdItem.code_url) {
       window.open(createdItem.code_url, '_blank', 'noopener,noreferrer')
     }
     await openPayModal(createdItem)
@@ -485,9 +491,9 @@ async function handleSync(order: RechargeOrderItem) {
       notice.success(tr('订单已完成支付，充值成功！'))
       await auth.refreshMe()
     } else if (detail.status === 'expired') {
-      notice.info(tr('订单超过 15 分钟未支付，已自动关闭过期'))
+      notice.info(tr('订单已超时过期'))
     } else if (detail.status === 'closed') {
-      notice.info(tr('订单已在微信端关闭'))
+      notice.info(tr('订单已关闭'))
     } else {
       notice.info(tr('订单状态同步完成：当前为 {p0}', { p0: statusMeta(detail.status).label }))
     }
@@ -510,7 +516,7 @@ async function openPayModal(order: RechargeOrderItem) {
     remainingSeconds.value = 900
   }
 
-  if (order.code_url) {
+  if (order.code_url && !isPageRedirect(order)) {
     try {
       const QRCode = (await import('qrcode')).default
       qrCodeDataUrl.value = await QRCode.toDataURL(order.code_url, {
@@ -672,6 +678,11 @@ function exportOrdersCsv() {
 onMounted(() => {
   void refreshPublicSiteSettings()
   void loadOrders()
+  if (auth.isSuperAdmin && typeof api.adminSystemSettings === 'function') {
+    void api.adminSystemSettings().then(res => {
+      mapayRefundEnabled.value = Boolean(res?.data?.mapay_refund_enabled)
+    }).catch(() => {})
+  }
 })
 
 onBeforeUnmount(() => {
@@ -851,6 +862,7 @@ onUnmounted(() => {
 
             <td class="is-numeric">
               <span class="amount-val">¥ {{ formatMoney(order.amount) }}</span>
+              <div v-if="hasAdjustment(order)" class="pay-meta-text">{{ tr('实需金额') }} ¥ {{ formatMoney(order.payable_amount) }}</div>
             </td>
 
             <td>
@@ -894,7 +906,7 @@ onUnmounted(() => {
                   size="sm"
                   class="sync-btn"
                   :loading="syncingOrderNo === order.out_trade_no"
-                  :title="tr('主动向微信商户平台查询支付状态')"
+                  :title="tr('刷新支付状态')"
                   @click="handleSync(order)"
                 >
                   <RefreshCw :size="13" aria-hidden="true" />
@@ -902,7 +914,7 @@ onUnmounted(() => {
                 </AppButton>
 
                 <AppButton
-                  v-if="auth.isSuperAdmin && ['paid', 'refunding'].includes(order.status)"
+                  v-if="auth.isSuperAdmin && (!order.payment_method.startsWith('mapay_') || mapayRefundEnabled) && ['paid', 'refunding'].includes(order.status)"
                   variant="ghost"
                   size="sm"
                   class="refund-btn"
@@ -1020,6 +1032,10 @@ onUnmounted(() => {
         </div>
 
         <dl class="detail-grid">
+          <div v-if="hasAdjustment(detailOrder)" class="detail-row">
+            <dt>{{ tr('实需金额') }}</dt>
+            <dd>¥ {{ formatMoney(detailOrder.payable_amount) }}</dd>
+          </div>
           <div class="detail-row">
             <dt>{{ tr('商户订单号') }}</dt>
             <dd class="font-mono">
@@ -1032,7 +1048,7 @@ onUnmounted(() => {
           </div>
 
           <div class="detail-row">
-            <dt>{{ tr('微信支付单号') }}</dt>
+            <dt>{{ tr('支付平台流水号') }}</dt>
             <dd class="font-mono">
               <span>{{ detailOrder.transaction_id || '—' }}</span>
               <button
@@ -1109,7 +1125,7 @@ onUnmounted(() => {
           @click="handleSync(detailOrder)"
         >
           <RefreshCw :size="13" aria-hidden="true" />
-          {{ tr('同步微信状态') }}
+          {{ tr('刷新支付状态') }}
         </AppButton>
         <AppButton type="button" variant="secondary" size="sm" @click="detailOrder = null">
           {{ tr('关闭') }}
@@ -1127,7 +1143,10 @@ onUnmounted(() => {
     >
       <template v-if="payingOrder">
         <div class="pay-info-summary">
-          <span class="pay-amount-display">¥ {{ formatMoney(payingOrder.amount) }}</span>
+          <span class="pay-amount-display">{{ tr('实需金额') }} ¥ {{ formatMoney(payingOrder.payable_amount ?? payingOrder.amount) }}</span>
+          <strong v-if="hasAdjustment(payingOrder) && payingOrder.status === 'pending' && remainingSeconds > 0">
+            {{ tr('请按实需金额付款，到账 ¥{p0}。', { p0: formatMoney(payingOrder.amount) }) }}
+          </strong>
           <span class="pay-meta-text">{{ tr('订单号：{p0}', { p0: payingOrder.out_trade_no }) }}</span>
           <span v-if="payingOrder.team_name" class="pay-meta-text">
             {{ tr('充值目标：{p0}', { p0: payingOrder.team_name }) }}
@@ -1143,13 +1162,13 @@ onUnmounted(() => {
         <div v-else-if="payingOrder.status === 'expired' || remainingSeconds === 0" class="pay-state-box is-expired">
           <XCircle :size="48" class="state-icon" />
           <h4>{{ tr('订单已超时过期') }}</h4>
-          <p>{{ tr('待支付订单有效时间为 15 分钟，请重新发起充值。') }}</p>
+          <p>{{ tr('请重新发起充值。') }}</p>
         </div>
 
         <div v-else class="qrcode-wrapper">
-          <template v-if="isAlipayPageRedirect(payingOrder)">
+          <template v-if="isPageRedirect(payingOrder)">
             <div class="alipay-redirect-box">
-              <p>{{ tr('已为您生成支付宝收银台支付链接，请在新标签页完成付款：') }}</p>
+              <p>{{ tr('请在收银台完成付款') }}</p>
               <a
                 v-if="payingOrder?.code_url"
                 :href="payingOrder.code_url"
@@ -1158,7 +1177,7 @@ onUnmounted(() => {
                 class="alipay-open-link"
               >
                 <ExternalLink :size="14" aria-hidden="true" />
-                {{ tr('前往支付宝收银台支付') }}
+                {{ payingOrder.payment_method === 'alipay_page' ? tr('前往支付宝收银台支付') : tr('前往码支付收银台') }}
               </a>
             </div>
           </template>
@@ -1167,14 +1186,14 @@ onUnmounted(() => {
               <LoaderCircle class="is-spinning" :size="28" aria-hidden="true" />
               <span>{{ tr('正在加载二维码…') }}</span>
             </div>
-            <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('微信支付二维码')" class="qrcode-img" />
+            <img v-else-if="qrCodeDataUrl" :src="qrCodeDataUrl" :alt="tr('支付二维码')" class="qrcode-img" />
             <div v-else class="qrcode-fail">
               <p>{{ tr('未获取到二维码，请点击同步或重新下单') }}</p>
             </div>
           </template>
 
           <div class="qrcode-instructions">
-            <p class="qrcode-tip">
+            <p v-if="!isPageRedirect(payingOrder)" class="qrcode-tip">
               <QrCode :size="15" aria-hidden="true" />
               {{ isAlipayMethod(payingOrder?.payment_method) ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
             </p>

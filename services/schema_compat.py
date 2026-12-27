@@ -743,7 +743,7 @@ async def _backfill_default_team(connection) -> None:
 
 
 async def ensure_recharge_order_schema() -> None:
-    """确保充值订单表存在，并补充退款字段。"""
+    """确保充值订单表存在，并补充实需金额和退款字段。"""
     if not settings.AUTH_ENABLED:
         return
     from auth.models import RechargeOrder
@@ -764,6 +764,8 @@ async def ensure_recharge_refund_columns() -> None:
         if not columns:
             return
         col_names = {row["name"] for row in columns}
+        if "payable_amount" not in col_names:
+            await connection.execute_script("ALTER TABLE recharge_orders ADD COLUMN payable_amount VARCHAR(40);")
         if "refund_id" not in col_names:
             await connection.execute_script("ALTER TABLE recharge_orders ADD COLUMN refund_id VARCHAR(128);")
         if "refunded_at" not in col_names:
@@ -772,6 +774,7 @@ async def ensure_recharge_refund_columns() -> None:
             await connection.execute_script("ALTER TABLE recharge_orders ADD COLUMN refund_reason VARCHAR(255) DEFAULT '';")
     elif settings.DATABASE_URL.startswith(("postgres://", "postgresql://")):
         await connection.execute_script(
+            "ALTER TABLE IF EXISTS recharge_orders ADD COLUMN IF NOT EXISTS payable_amount NUMERIC(18,2);"
             "ALTER TABLE IF EXISTS recharge_orders ADD COLUMN IF NOT EXISTS refund_id VARCHAR(128);"
             "ALTER TABLE IF EXISTS recharge_orders ADD COLUMN IF NOT EXISTS refunded_at TIMESTAMP WITH TIME ZONE;"
             "ALTER TABLE IF EXISTS recharge_orders ADD COLUMN IF NOT EXISTS refund_reason VARCHAR(255) DEFAULT '';"

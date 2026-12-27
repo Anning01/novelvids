@@ -40,6 +40,45 @@ it.each(['light', 'dark'])('follows streaming thought text after rendering in %s
   delete document.documentElement.dataset.appTheme
 })
 
+it('keeps auto-scrolling an active step even when a later completed thinking step exists, and respects manual scroll up/down', async () => {
+  const { reactive, nextTick } = await import('vue')
+  const steps = reactive<import('./types').AgentActivityStep[]>([
+    { id: 'storyboard', kind: 'status', label: '生成分镜', status: 'running', detail: '第一镜' },
+    { id: 'thought-done', kind: 'thinking', label: '思考过程', status: 'completed', detail: '已完成前置思考' },
+  ])
+  const wrapper = mount(AgentRunActivity, { props: { status: 2, steps } })
+  await nextTick()
+  const bodies = wrapper.findAll('details p')
+  const activeBody = bodies[0]!.element as HTMLParagraphElement
+  Object.defineProperty(activeBody, 'clientHeight', { configurable: true, value: 100 })
+  Object.defineProperty(activeBody, 'scrollHeight', { configurable: true, get: () => activeBody.textContent!.length * 40 })
+  activeBody.scrollTop = 0
+
+  // Stream delta into steps[0] while steps[1] sits completed below it -> steps[0] still scrolls to bottom!
+  steps[0]!.detail += '【雨夜赎人】追加内容'
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(20)
+  expect(activeBody.scrollTop).toBe(activeBody.scrollHeight)
+
+  // User scrolls up to read earlier lines -> pauses auto-scroll
+  activeBody.scrollTop = 20
+  activeBody.dispatchEvent(new Event('scroll'))
+  steps[0]!.detail += '继续输出但用户正在往上翻看'
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(20)
+  expect(activeBody.scrollTop).toBe(20)
+
+  // User drags scrollbar back to bottom -> resumes auto-scrolling on subsequent SSE chunks!
+  activeBody.scrollTop = activeBody.scrollHeight - activeBody.clientHeight
+  activeBody.dispatchEvent(new Event('scroll'))
+  steps[0]!.detail += '最新流式输出自动跟随到底部'
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(20)
+  expect(activeBody.scrollTop).toBe(activeBody.scrollHeight)
+
+  wrapper.unmount()
+})
+
 it('shows real steps and a ticking elapsed time while the model is running', async () => {
   const wrapper = mount(AgentRunActivity, { props: {
     status: 2, startedAt: '2026-11-07T04:00:00Z', statusText: '正在保存创作调整',

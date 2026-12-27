@@ -207,6 +207,26 @@ describe('OrdersPage', () => {
     expect(wrapper.text()).toContain('已支付')
   })
 
+  it('identifies MaPay orders and hides direct refunds even for an administrator', async () => {
+    vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
+      data: {
+        items: [{ ...mockOrders[1], payment_method: 'mapay_alipay_page' }],
+        pagination: { total: 1, page: 1, page_size: 20, pages: 1 },
+      },
+    } as never)
+    const pinia = createPinia()
+    useAuthStore(pinia).user = { id: 1, is_super_admin: true } as never
+    const wrapper = mountPage(pinia)
+    await flushPromises()
+    expect(wrapper.text()).toContain('码支付 · 支付宝')
+    expect(wrapper.find('.refund-btn').exists()).toBe(false)
+    await wrapper.get('.detail-btn').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('支付平台流水号')
+    expect(wrapper.text()).not.toContain('同步微信状态')
+    wrapper.unmount()
+  })
+
   it('shows refund button for super admin on paid orders and submits refund', async () => {
     vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
       data: {
@@ -320,5 +340,20 @@ it('opens order details modal showing WeChat transaction ID', async () => {
 
   expect(wrapper.text()).toContain('充值订单详情')
   expect(wrapper.text()).toContain('TXN_WX_998877')
+  wrapper.unmount()
+})
+
+it('uses the stored amount due when reopening an adjusted Alipay order', async () => {
+  const order = { ...mockOrders[0], payment_method: 'mapay_alipay', payable_amount: '50.03' }
+  vi.spyOn(api, 'rechargeOrders').mockResolvedValue({
+    data: { items: [order], pagination: { total: 1 } },
+  } as never)
+  const wrapper = mountPage()
+  await flushPromises()
+  expect(wrapper.text()).toContain('实需金额 ¥ 50.03')
+  await wrapper.get('.pay-btn').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.pay-amount-display').text()).toContain('50.03')
+  expect(wrapper.get('.pay-info-summary').text()).toContain('到账 ¥50.00')
   wrapper.unmount()
 })

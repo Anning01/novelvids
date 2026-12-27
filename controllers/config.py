@@ -601,13 +601,14 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
             )
             if selected is None:
                 raise HTTPException(status_code=400, detail=localized_message('所选模型未启用或已被删除'))
-            # 团队只能显式使用官方配置或本团队配置
-            if (
-                team_id is not None
-                and selected.team_id is not None
-                and selected.team_id != team_id
-            ):
-                raise HTTPException(status_code=400, detail=localized_message('所选模型不可用'))
+            # 团队只能显式使用官方配置或本团队配置；关闭团队自配模型时禁止显式调用历史团队模型
+            if selected.team_id is not None:
+                from services.system_settings import is_team_model_config_enabled
+
+                if not await is_team_model_config_enabled():
+                    raise HTTPException(status_code=400, detail=localized_message('所选模型不可用'))
+                if team_id is not None and selected.team_id != team_id:
+                    raise HTTPException(status_code=400, detail=localized_message('所选模型不可用'))
             if task_type not in self._capabilities(selected):
                 raise HTTPException(status_code=400, detail=localized_message('所选模型不支持当前生成任务'))
             if task_type == AiTaskTypeEnum.reference_image.value:
@@ -713,9 +714,18 @@ class GeneralConfigController:
     """管理应用级单例配置。"""
 
     async def get(self) -> GeneralConfig:
+        default_lang = "zh"
+        try:
+            from models.system_setting import SystemSetting
+
+            row = await SystemSetting.get_or_none(key="global_config")
+            if row and isinstance(row.value, dict) and row.value.get("prompt_language") in ("zh", "en"):
+                default_lang = row.value["prompt_language"]
+        except Exception:
+            pass
         config, _ = await GeneralConfig.get_or_create(
             id=1,
-            defaults={"prompt_language": "en"},
+            defaults={"prompt_language": default_lang},
         )
         return config
 
@@ -724,10 +734,22 @@ class GeneralConfigController:
         values = obj_in.model_dump(exclude_unset=True, exclude_none=True)
         config.update_from_dict(values)
         await config.save(update_fields=[*values, "updated_at"])
+        if "prompt_language" in values and config.prompt_language in ("zh", "en"):
+            try:
+                from models.system_setting import SystemSetting
+
+                row = await SystemSetting.get_or_none(key="global_config")
+                if row and isinstance(row.value, dict) and row.value.get("prompt_language") != config.prompt_language:
+                    row.value = {**row.value, "prompt_language": config.prompt_language}
+                    await row.save(update_fields=["value", "updated_at"])
+            except Exception:
+                pass
         return config
 
     async def get_prompt_language(self) -> str:
-        return (await self.get()).prompt_language
+        from services.language import configured_language
+
+        return await configured_language()
 
 
 general_config_controller = GeneralConfigController()

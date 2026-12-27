@@ -158,9 +158,14 @@ def validate_prompt_dependencies(text: str, entities: Sequence[SceneEntity]) -> 
 def current_storyboard_structure(*, prompt: str | None, params: dict, sequence: int,
                                 description: str | None, duration: float,
                                 entities: Sequence[SceneEntity], strategy: StoryboardStrategyPrompt) -> SoraScenePromptConfig | None:
+    # 模型会把「本镜不需要定位图」写成 {assets: [], cameras: []} 的空占位；直接校验会抛
+    # 错，导致整个结构化编辑退化成「当前是空白或历史手工 Prompt」。先按可绘制形态归一，
+    # 空占位视为没有定位图。
+    from services.storyboard.blocking_diagram import build
     try:
-        candidate = SoraScenePromptConfig.model_validate({**params, 'sequence': sequence,
-            'description': description or '', 'duration': f'{duration:g}s'})
+        candidate = SoraScenePromptConfig.model_validate({**params,
+            'blocking_map': build(params.get('blocking_map')),
+            'sequence': sequence, 'description': description or '', 'duration': f'{duration:g}s'})
     except ValueError:
         return None
     if params.get('rendering_version') == 'agent-skills-v1':

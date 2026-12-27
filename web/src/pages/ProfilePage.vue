@@ -70,6 +70,10 @@ const topUpAmount = ref<number | ''>(50)
 const topUpNote = ref('')
 const topUpSubmitting = ref(false)
 const currentOrder = ref<RechargeOrder | null>(null)
+const hasAdjustment = computed(() => {
+  const order = currentOrder.value
+  return order?.payable_amount != null && Number(order.payable_amount) !== Number(order.amount)
+})
 const qrCodeDataUrl = ref('')
 const qrCodeLoading = ref(false)
 const topUpPaidDetail = ref<{ amount: number; balance: number } | null>(null)
@@ -311,6 +315,13 @@ function startPolling(outTradeNo: string) {
   pollTimer = setInterval(async () => {
     try {
       const res = await api.queryRechargeOrder(outTradeNo)
+      if (currentOrder.value?.out_trade_no !== outTradeNo || topUpStep.value !== 'qrcode') return
+      if (res.data.status === 'expired' || res.data.status === 'closed') {
+        stopPolling()
+        topUpStep.value = 'form'
+        notice.info(tr('订单已超时过期'))
+        return
+      }
       if (res.data.status === 'paid') {
         stopPolling()
         topUpPaidDetail.value = {
@@ -365,10 +376,11 @@ async function handleTopUpSubmit() {
       note: topUpNote.value.trim() || tr(useAlipay ? '支付宝充值' : '微信支付充值'),
     })
     const order = res.data
+    qrCodeDataUrl.value = ''
     currentOrder.value = order
     topUpStep.value = 'qrcode'
-    if (order.payment_method === 'alipay_page' && order.code_url && !order.code_url.includes('mock_')) {
-      window.open(order.code_url, '_blank', 'noopener,noreferrer')
+    if (order.payment_method.endsWith('_page') && order.code_url && !order.code_url.includes('mock_')) {
+      if (!hasAdjustment.value) window.open(order.code_url, '_blank', 'noopener,noreferrer')
     } else if (order.code_url) {
       await generateQrCode(order.code_url)
     }
@@ -986,11 +998,20 @@ onMounted(load)
       <template v-else-if="topUpStep === 'qrcode'">
         <div class="profile-qrcode-box">
           <div class="profile-qrcode-header">
-            <span class="profile-qrcode-amount">¥ {{ Number(currentOrder?.amount || topUpAmount).toFixed(2) }}</span>
+            <span class="profile-qrcode-amount">{{ tr('实需金额') }} ¥ {{ Number(currentOrder?.payable_amount ?? currentOrder?.amount ?? topUpAmount).toFixed(2) }}</span>
+            <strong v-if="hasAdjustment">
+              {{ tr('请按实需金额付款，到账 ¥{p0}。', { p0: Number(currentOrder?.amount).toFixed(2) }) }}
+            </strong>
             <span class="profile-qrcode-order-no">{{ tr('订单号：{p0}', { p0: currentOrder?.out_trade_no }) }}</span>
           </div>
 
-          <div class="profile-qrcode-container">
+          <a
+            v-if="currentOrder?.payment_method.endsWith('_page') && currentOrder.code_url"
+            :href="currentOrder.code_url" target="_blank" rel="noopener noreferrer"
+          >
+            {{ currentOrder.payment_method === 'alipay_page' ? tr('前往支付宝收银台支付') : tr('前往码支付收银台') }}
+          </a>
+          <div v-else class="profile-qrcode-container">
             <div v-if="qrCodeLoading" class="profile-qrcode-loading">
               <LoaderCircle class="is-spinning" :size="30" aria-hidden="true" />
               <span>{{ tr('正在生成支付二维码…') }}</span>
@@ -1002,9 +1023,9 @@ onMounted(load)
           </div>
 
           <div class="profile-qrcode-footer">
-            <p class="profile-qrcode-tip">
+            <p v-if="!currentOrder?.payment_method.endsWith('_page')" class="profile-qrcode-tip">
               <QrCode :size="15" aria-hidden="true" />
-              {{ String(currentOrder?.payment_method || '').startsWith('alipay') ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
+              {{ String(currentOrder?.payment_method || '').includes('alipay') ? tr('请使用支付宝完成支付') : tr('请使用手机微信扫一扫完成支付') }}
             </p>
             <p class="profile-qrcode-subtip">{{ tr('支付成功后自动到账，请勿关闭窗口') }}</p>
           </div>
@@ -1014,7 +1035,7 @@ onMounted(load)
               {{ tr('返回修改金额') }}
             </AppButton>
             <AppButton
-              v-if="currentOrder?.code_url?.includes('mock_')"
+              v-if="currentOrder?.code_url?.includes('mock_') && !currentOrder.payment_method.startsWith('mapay_')"
               variant="primary"
               size="sm"
               type="button"

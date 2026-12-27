@@ -207,6 +207,37 @@ async def _download_parallel_ranges(
         raise ValueError("Incomplete parallel video download")
 
 
+async def _finalize_downloaded_video(
+    local_path: str, video_id: int, duration_seconds: float | None, *, keep_local: bool,
+) -> tuple[str, dict[str, str | float]]:
+    """成片落盘后的收尾：上传 OSS、提取海报，返回可访问地址与元数据。"""
+    filename = os.path.basename(local_path)
+    media_url = f"/media/videos/{filename}"
+    from services.oss import make_upload_key, oss
+
+    if oss.enabled and not keep_local:
+        key = make_upload_key(None, f"videos/{filename}")
+        await _upload_generated_file(key, Path(local_path), "video/mp4")
+        # 落库存 key，读取时由 OUT schema 解析为公共 URL
+        media_url = key
+    posters: dict[str, str | float] = {}
+    try:
+        posters = await video_poster_service.extract_file_and_store(
+            Path(local_path),
+            media_url,
+            video_id,
+        )
+    except Exception as error:
+        logger.exception("Video poster extraction failed: video_id=%s", video_id)
+        posters["poster_extraction_error"] = type(error).__name__
+    posters.update(duration_seconds=duration_seconds,
+                   duration_source_ref=normalize_media_url(media_url) or media_url)
+    if oss.enabled and not keep_local:
+        os.remove(local_path)
+    logger.info("Video downloaded: video_id=%s -> %s", video_id, media_url)
+    return media_url, posters
+
+
 async def _download_video(remote_url: str, video_id: int, *, keep_local=False, download_headers=None) -> tuple[str, dict[str, str | float]]:
     """将远程视频支持断点续传与并发分片地下载到本地 MEDIA_PATH/videos/ 目录，返回可访问的 /media/ 路径。"""
     video_dir = os.path.join(settings.MEDIA_PATH, "videos")
@@ -215,6 +246,18 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False, d
     filename = f"{video_id}.mp4"
     local_path = os.path.join(video_dir, filename)
     part_path = Path(video_dir) / f".{video_id}.mp4.part"
+
+    from services.video.duration import measure_video_duration
+
+    if os.path.isfile(local_path) and os.path.getsize(local_path) > 0:
+        # 成片已下完、但后续步骤（如 OSS 上传）失败时，直接复用本地文件，避免从头重下。
+        try:
+            cached_duration = await asyncio.to_thread(measure_video_duration, Path(local_path))
+        except Exception:
+            cached_duration = None
+        if cached_duration and cached_duration > 0:
+            logger.info("Video download reused local file: video_id=%s", video_id)
+            return await _finalize_downloaded_video(local_path, video_id, cached_duration, keep_local=keep_local)
 
     existing_bytes = part_path.stat().st_size if part_path.is_file() else 0
     logger.info("Video download start: video_id=%s resume_offset=%s", video_id, existing_bytes)
@@ -300,40 +343,17 @@ async def _download_video(remote_url: str, video_id: int, *, keep_local=False, d
                     existing_bytes = 0
                     wrote_valid_chunk = False
                     continue
-        from services.video.duration import measure_video_duration
         duration_seconds = await asyncio.to_thread(measure_video_duration, part_path)
         part_path.replace(local_path)
-    except (TimeoutError, asyncio.CancelledError, httpx.TransportError):
+    except (TimeoutError, asyncio.CancelledError, httpx.TransportError, httpx.HTTPStatusError):
+        # HTTP 错误（如签名过期 403）也保留已写入分片，刷新地址后可断点续传。
         keep_partial = part_path.is_file() and part_path.stat().st_size > 0
         raise
     finally:
         if not keep_partial:
             part_path.unlink(missing_ok=True)
 
-    media_url = f"/media/videos/{filename}"
-    from services.oss import make_upload_key, oss
-
-    if oss.enabled and not keep_local:
-        key = make_upload_key(None, f"videos/{filename}")
-        await _upload_generated_file(key, Path(local_path), "video/mp4")
-        # 落库存 key，读取时由 OUT schema 解析为公共 URL
-        media_url = key
-    posters: dict[str, str | float] = {}
-    try:
-        posters = await video_poster_service.extract_file_and_store(
-            Path(local_path),
-            media_url,
-            video_id,
-        )
-    except Exception as error:
-        logger.exception("Video poster extraction failed: video_id=%s", video_id)
-        posters["poster_extraction_error"] = type(error).__name__
-    posters.update(duration_seconds=duration_seconds,
-                   duration_source_ref=normalize_media_url(media_url) or media_url)
-    if oss.enabled and not keep_local:
-        os.remove(local_path)
-    logger.info("Video downloaded: video_id=%s -> %s", video_id, media_url)
-    return media_url, posters
+    return await _finalize_downloaded_video(local_path, video_id, duration_seconds, keep_local=keep_local)
 
 
 async def _download_last_frame(remote_url: str, video_id: int, *, keep_local=False) -> str:

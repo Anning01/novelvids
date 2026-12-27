@@ -43,6 +43,14 @@ const workspace = useCreationAgentWorkspace()
 workspace.enterProject(props.projectId)
 const composer = ref<InstanceType<typeof AgentComposer> | null>(null)
 const messageList = ref<BubbleListInstance | null>(null)
+const listPinnedToBottom = ref(true)
+
+function followStreamToBottom() {
+  if (listPinnedToBottom.value) messageList.value?.scrollToBottom(false)
+}
+function onListScrollStateChange(state: string) {
+  listPinnedToBottom.value = state === 'AT_BOTTOM'
+}
 const { hasCustomLogo, assistantLogoUrl, handleLogoError } = useAssistantBranding()
 const modelId = computed({ get: () => workspace.modelId || String(store.capabilities?.models[0]?.id ?? ''), set: value => { workspace.modelId = value } })
 const draftKey = computed(() => store.conversationId ? `conversation:${store.conversationId}` : 'new')
@@ -217,7 +225,13 @@ function toggleAllMessages() {
 const currentProductionActive = computed(() => bubbles.value.some(message => message.task_id === store.currentRun?.task_id && message.status === 3 && message.activityStatus === 2))
 const statusLabel = computed(() => store.error ? store.busy ? tr('连接中断 · 正在恢复状态') : tr('本轮未完成 · 查看原因') : currentProductionActive.value ? tr('处理中') : store.statusText || tr('创作上下文'))
 watch(() => store.error, error => { if (error) statusOpen.value = true })
-watch(() => store.conversationId, () => { messageExpansion.value = {}; statusOpen.value = false })
+watch(() => store.conversationId, () => { messageExpansion.value = {}; statusOpen.value = false; listPinnedToBottom.value = true })
+watch(
+  () => store.busy ? store.messages[store.messages.length - 1]?.content : undefined,
+  (text, prev) => {
+    if (text && text !== prev) void nextTick(followStreamToBottom)
+  },
+)
 
 async function loadTargets(more = false) {
   const epoch = ++catalogEpoch
@@ -513,11 +527,11 @@ onMounted(() => {
       <span>{{ tr('每次修改都有记录，随时查看或撤销。') }}</span>
     </div>
     <AppButton v-if="store.nextBefore" size="xs" @click="operation(() => store.history(store.nextBefore || undefined))">{{ tr('查看更早的消息') }}</AppButton>
-    <BubbleList v-if="visibleMessages.length" ref="messageList" class="creation-agent-panel__messages" :list="bubbles" :virtual="false" :auto-scroll="true" :show-back-button="true" max-height="100%">
+    <BubbleList v-if="visibleMessages.length" ref="messageList" class="creation-agent-panel__messages" :list="bubbles" :virtual="false" :auto-scroll="true" :show-back-button="true" max-height="100%" @scroll-state-change="onListScrollStateChange">
       <template #content="{ item }">
         <AgentDisclosure class="creation-agent-panel__message-group" :class="{ 'is-assistant': item.role === 'assistant', 'is-user': item.role === 'user' }" :title="item.role === 'user' ? tr('你') : tr('创作助手')" :summary="item.preview" :open="messageIsOpen(item)" @update:open="toggleMessage(item.id, $event)">
         <template v-if="item.role === 'assistant'" #icon><img :src="assistantLogoUrl" alt="" class="creation-agent-panel__msg-avatar" :class="{ 'is-custom-logo': hasCustomLogo }" @error="handleLogoError" /></template>
-        <AgentRunActivity v-if="item.role === 'assistant' && ([1, 2, 6].includes(item.activityStatus) || item.activity?.length || item.started_at || item.singleProductionResult)" :status="item.activityStatus" :waiting-text="item.snapshotUnavailable ? tr('正在恢复最新任务状态') : item.waitingForMemory && item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) + ' · ' + tr('等待故事记忆') : item.storyReview?.stage === 'needs_review' && item.activityStatus === 2 ? tr('等待确认故事记忆') : undefined" :operation-label="item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) : undefined" :steps="item.activity" :started-at="item.started_at || item.created_at" :finished-at="item.finished_at" :status-text="store.currentRun?.task_id === item.task_id && [1, 2, 6].includes(item.status) ? store.statusText : undefined" @stream-update="messageList?.scrollToBottom(false)" />
+        <AgentRunActivity v-if="item.role === 'assistant' && ([1, 2, 6].includes(item.activityStatus) || item.activity?.length || item.started_at || item.singleProductionResult)" :status="item.activityStatus" :waiting-text="item.snapshotUnavailable ? tr('正在恢复最新任务状态') : item.waitingForMemory && item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) + ' · ' + tr('等待故事记忆') : item.storyReview?.stage === 'needs_review' && item.activityStatus === 2 ? tr('等待确认故事记忆') : undefined" :operation-label="item.singleProductionResult ? productionLabel(item.singleProductionResult.operation) : undefined" :steps="item.activity" :started-at="item.started_at || item.created_at" :finished-at="item.finished_at" :status-text="store.currentRun?.task_id === item.task_id && [1, 2, 6].includes(item.status) ? store.statusText : undefined" @stream-update="followStreamToBottom" />
         <div v-if="item.storyReview?.story_review_progress" class="creation-agent-panel__story-progress">
           <progress :value="item.storyReview.story_review_progress.completed" :max="item.storyReview.story_review_progress.total" :aria-label="tr('故事复核进度')" />
           <span>{{ tr('已确认 {p0} / {p1} 项', { p0: item.storyReview.story_review_progress.completed, p1: item.storyReview.story_review_progress.total }) }}</span>
@@ -562,7 +576,7 @@ onMounted(() => {
         <AgentUsageDetails v-if="item.role === 'assistant'" :usage="item.usage" />
         </AgentDisclosure>
       </template>
-      <template #backToBottom="{ unreadCount, scrollToBottom }"><AppButton size="xs" variant="secondary" @click="scrollToBottom()">{{ unreadCount ? tr('{p0} 条新消息', { p0: unreadCount }) : tr('回到最新') }}</AppButton></template>
+      <template #backToBottom="{ unreadCount, scrollToBottom }"><AppButton size="xs" variant="secondary" @click="listPinnedToBottom = true; scrollToBottom()">{{ unreadCount ? tr('{p0} 条新消息', { p0: unreadCount }) : tr('回到最新') }}</AppButton></template>
     </BubbleList>
     <div v-if="phase === 'script'" ref="reviewTarget" class="creation-agent-panel__review"></div>
     <footer v-if="ready && (!store.loading || visibleMessages.length > 0)">

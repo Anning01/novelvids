@@ -34,14 +34,21 @@ async def test_api_video_channels_coexist_and_keep_independent_prices(client: As
 
 
 @pytest.mark.asyncio
-async def test_api_general_config_defaults_to_english(client: AsyncClient):
+async def test_api_general_config_defaults_to_chinese(client: AsyncClient):
     response = await client.get("/api/config/general")
     assert response.status_code == 200, response.text
-    assert response.json()["data"]["prompt_language"] == "en"
+    assert response.json()["data"]["prompt_language"] == "zh"
 
 
 @pytest.mark.asyncio
 async def test_api_update_general_prompt_language(client: AsyncClient):
+    en_res = await client.put(
+        "/api/config/general",
+        json={"prompt_language": "en"},
+    )
+    assert en_res.status_code == 200, en_res.text
+    assert en_res.json()["data"]["prompt_language"] == "en"
+
     response = await client.put(
         "/api/config/general",
         json={"prompt_language": "zh"},

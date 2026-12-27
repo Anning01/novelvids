@@ -6,7 +6,11 @@ import { api } from '@/api'
 import ShowcaseGallery from '@/features/showcase/ShowcaseGallery.vue'
 import ClipReferencePrompt from '@/features/creation-agent/ClipReferencePrompt.vue'
 import { useClipQuote } from '@/features/creation-agent/useClipQuote'
-import { extractMentionedReferenceNames, normalizeSequentialReferenceMedia } from '@/features/creation-agent/clipReferences'
+import {
+  extractMentionedReferenceNames,
+  inspectPromptOrdinalReferences,
+  normalizeSequentialReferenceMedia,
+} from '@/features/creation-agent/clipReferences'
 import { locale, localeSaving, tr } from '@/i18n'
 import inspirationPrompts from '../../../prompts/home_inspirations.json'
 import AppButton from '@/components/AppButton.vue'
@@ -37,6 +41,13 @@ const recentLoading = ref(true), recentFailed = ref(false), galleryLoading = ref
 const recent = ref<ClipSummary[]>([]), works = ref<ShowcaseWork[]>([])
 const referencePrompt = ref<InstanceType<typeof ClipReferencePrompt> | null>(null)
 const references = ref<VideoReferenceMedia[]>([]), uploadInput = ref<HTMLInputElement | null>(null)
+type GentleRefHint =
+  | { kind: 'replace'; targets: string[]; rawSummary: string; rewrittenPrompt: string; signature: string }
+  | { kind: 'append'; targets: string[]; rewrittenPrompt: string; signature: string }
+  | { kind: 'missing'; missingNames: string[]; signature: string }
+  | { kind: 'previewed'; targets: string[]; previousPrompt: string }
+const gentleHint = ref<GentleRefHint | null>(null)
+const acknowledgedHintSignatures = new Set<string>()
 let epoch = 0
 let pending: { body: string; id: string } | null = null
 const linkedConfig = computed(() => typeof route.query.videoConfig === 'string' ? route.query.videoConfig : '')
@@ -98,9 +109,50 @@ const uploadAccept = computed(() => [
   referenceLimits.value.video > 0 && 'video/*',
   referenceLimits.value.audio > 0 && 'audio/mpeg,audio/mp3,audio/wav,audio/x-wav,.mp3,.wav',
 ].filter(Boolean).join(','))
+const activeReferences = computed(() =>
+  normalizeSequentialReferenceMedia(
+    taskType.value === 'image'
+      ? references.value.filter(item => item.type === 'image')
+      : references.value,
+  ),
+)
+const mentionedReferences = computed(() => {
+  const names = new Set(
+    extractMentionedReferenceNames(
+      prompt.value,
+      activeReferences.value.map(item => item.mention_name || item.name || ''),
+    ),
+  )
+  return activeReferences.value.filter(item => names.has(item.mention_name || item.name || ''))
+})
+const referenceCapabilityError = computed(() => {
+  if (!model.value) return ''
+  const items = mentionedReferences.value
+  if (!items.length) return ''
+  const limits = referenceLimits.value
+  const imgCount = items.filter(i => i.type === 'image').length
+  const vidCount = items.filter(i => i.type === 'video').length
+  const audCount = items.filter(i => i.type === 'audio').length
+  if (imgCount > limits.image) {
+    return limits.image <= 0
+      ? tr('当前模型不支持参考图片')
+      : tr('当前模型最多接收 {p0} 张参考图片', { p0: limits.image })
+  }
+  if (vidCount > limits.video) {
+    return limits.video <= 0
+      ? tr('当前模型不支持参考视频，请切换支持参考视频的模型')
+      : tr('当前模型最多接收 {p0} 个参考视频', { p0: limits.video })
+  }
+  if (audCount > limits.audio) {
+    return limits.audio <= 0
+      ? tr('当前模型不支持参考音频，请切换支持参考音频的模型')
+      : tr('当前模型最多接收 {p0} 段参考音频', { p0: limits.audio })
+  }
+  return ''
+})
 const quoteInput = computed(() => {
   if (!model.value || !ratio.value || !resolution.value || !gifParametersValid.value) return null
-  const normalizedReferences = normalizeSequentialReferenceMedia(references.value)
+  const normalizedReferences = activeReferences.value
   const mentionedNames = extractMentionedReferenceNames(
     prompt.value,
     normalizedReferences.map(item => item.mention_name || item.name || ''),
@@ -138,7 +190,7 @@ const hasDiscount = computed(() => {
 })
 
 
-const canCreate = computed(() => Boolean(prompt.value.trim() && prompt.value.length <= 4000 && model.value && ratio.value && resolution.value && gifParametersValid.value && quoteAllowed.value && !localeSaving.value && !checkingFunds.value && !loading.value && !entering.value && !uploading.value))
+const canCreate = computed(() => Boolean(prompt.value.trim() && prompt.value.length <= 4000 && model.value && ratio.value && resolution.value && gifParametersValid.value && !referenceCapabilityError.value && quoteAllowed.value && !localeSaving.value && !checkingFunds.value && !loading.value && !entering.value && !uploading.value))
 
 
 const inspirations = computed(() => inspirationPrompts[gifEnabled.value ? 'gif' : 'standard'][locale.value]
@@ -150,11 +202,9 @@ function applyInspiration(item: { text: string }) {
 
 watch([taskType, models], () => {
   if (!models.value.some(item => String(item.config_id) === modelId.value)) modelId.value = String(models.value[0]?.config_id ?? '')
-  if (taskType.value === 'image') {
-    references.value = normalizeSequentialReferenceMedia(references.value.filter(item => item.type === 'image'))
-  }
+  error.value = ''
 })
-watch(modelId, () => { references.value = [] })
+watch(modelId, () => { error.value = '' })
 watch(imageFormats, values => { if (!values.includes(outputFormat.value)) outputFormat.value = 'png' })
 watch(imageModel, value => {
   if (!gifFrameCounts.value.includes(Number(frameCount.value))) frameCount.value = String(value?.capabilities.default_frame_count ?? 9)
@@ -217,6 +267,8 @@ function loadWorkspace() {
   epoch++
   entering.value = false
   pending = null
+  gentleHint.value = null
+  acknowledgedHintSignatures.clear()
   error.value = ''
   recent.value = []
   works.value = []
@@ -254,7 +306,7 @@ async function upload(event: Event) {
             ? tr('当前模型不支持参考音频，请切换支持参考音频的模型')
             : tr('当前模型不支持参考图片'))
       }
-      if (references.value.filter(item => item.type === kind).length >= maximum) {
+      if (activeReferences.value.filter(item => item.type === kind).length >= maximum) {
         throw new Error(kind === 'image'
           ? tr('当前模型最多接收 {p0} 张参考图片', { p0: maximum })
           : kind === 'audio'
@@ -262,7 +314,7 @@ async function upload(event: Event) {
             : tr('当前模型最多接收 {p0} 个参考视频', { p0: maximum }))
       }
       const result = await api.uploadVideoReference(file, Number(selected))
-      if (current !== epoch || selected !== modelId.value) return
+      if (current !== epoch) return
       if (!references.value.some(item => item.type === result.type && item.url === result.url)) {
         references.value = normalizeSequentialReferenceMedia([...references.value, result])
       }
@@ -272,18 +324,126 @@ async function upload(event: Event) {
 }
 
 function removeReference(index: number) {
-  references.value = normalizeSequentialReferenceMedia(references.value.filter((_item, i) => i !== index))
+  const target = activeReferences.value[index]
+  if (!target) return
+  references.value = normalizeSequentialReferenceMedia(
+    references.value.filter(item => !(item.type === target.type && item.url === target.url)),
+  )
+}
+
+watch([prompt, activeReferences], () => {
+  if (!gentleHint.value || gentleHint.value.kind === 'previewed') return
+  const currentSig = buildHintSignature(prompt.value, activeReferences.value)
+  if (gentleHint.value.signature !== currentSig) {
+    gentleHint.value = null
+  }
+})
+
+function buildHintSignature(text: string, media: readonly VideoReferenceMedia[]): string {
+  return JSON.stringify([text.trim(), media.map(item => `${item.type}:${item.mention_name || item.name || ''}:${item.url}`)])
+}
+
+function buildGentleHint(): Exclude<GentleRefHint, { kind: 'previewed' }> | null {
+  const normalizedReferences = activeReferences.value
+  const uploadedNames = normalizedReferences.map(item => item.mention_name || item.name || '').filter(Boolean)
+  const signature = buildHintSignature(prompt.value, normalizedReferences)
+  if (acknowledgedHintSignatures.has(signature)) return null
+
+  const inspection = inspectPromptOrdinalReferences(prompt.value, uploadedNames)
+  if (inspection.unboundUploaded.length > 0) {
+    const targets = inspection.unboundUploaded.map(item => item.targetName)
+    const rawSummary = inspection.unboundUploaded.flatMap(item => item.rawTokens).join('、')
+    return {
+      kind: 'replace',
+      targets,
+      rawSummary,
+      rewrittenPrompt: inspection.rewrittenPrompt,
+      signature,
+    }
+  }
+
+  const mentionedSet = new Set(extractMentionedReferenceNames(prompt.value, uploadedNames))
+  const unusedNames = uploadedNames.filter(name => !mentionedSet.has(name))
+  if (mentionedSet.size === 0 && unusedNames.length > 0) {
+    const suffix = unusedNames.map(name => `@{${name}}`).join(' ')
+    const trimmed = prompt.value.trimEnd()
+    const sep = trimmed && !/\s$/.test(trimmed) ? ' ' : ''
+    return {
+      kind: 'append',
+      targets: unusedNames,
+      rewrittenPrompt: `${trimmed}${sep}${suffix}`,
+      signature,
+    }
+  }
+
+  if (inspection.missingNames.length > 0) {
+    return {
+      kind: 'missing',
+      missingNames: inspection.missingNames,
+      signature,
+    }
+  }
+  return null
+}
+
+function applyGentlePreview() {
+  const hint = gentleHint.value
+  if (!hint || hint.kind === 'missing' || hint.kind === 'previewed') return
+  const previousPrompt = prompt.value
+  acknowledgedHintSignatures.add(hint.signature)
+  prompt.value = hint.rewrittenPrompt
+  gentleHint.value = {
+    kind: 'previewed',
+    targets: hint.targets,
+    previousPrompt,
+  }
+  void nextTick(() => referencePrompt.value?.focus?.())
+}
+
+function revertGentlePreview() {
+  const hint = gentleHint.value
+  if (!hint || hint.kind !== 'previewed') return
+  prompt.value = hint.previousPrompt
+  acknowledgedHintSignatures.add(buildHintSignature(hint.previousPrompt, activeReferences.value))
+  gentleHint.value = null
+  void nextTick(() => referencePrompt.value?.focus?.())
+}
+
+function dismissGentleHintAndCreate() {
+  const hint = gentleHint.value
+  if (hint && hint.kind !== 'previewed') {
+    acknowledgedHintSignatures.add(hint.signature)
+  }
+  gentleHint.value = null
+  void create()
 }
 
 async function create() {
   if (!canCreate.value) return
   const current = epoch
+  const normalizedReferences = activeReferences.value
+
+  if (gentleHint.value && gentleHint.value.kind !== 'previewed') {
+    // 用户看到温和提示后再次直接点「生成」，尊重用户原意不再追问，直接放行
+    acknowledgedHintSignatures.add(gentleHint.value.signature)
+    gentleHint.value = null
+  } else {
+    const nextHint = buildGentleHint()
+    if (nextHint) {
+      acknowledgedHintSignatures.add(nextHint.signature)
+      gentleHint.value = nextHint
+      return
+    }
+    if (gentleHint.value?.kind === 'previewed') {
+      gentleHint.value = null
+    }
+  }
+
   checkingFunds.value = true
   const affordable = await refreshQuote()
   checkingFunds.value = false
   if (!affordable || current !== epoch) return
   entering.value = true; error.value = ''
-  const normalizedReferences = normalizeSequentialReferenceMedia(references.value)
   const body = { task_type: taskType.value, mode: mode.value, model_config_id: Number(modelId.value), prompt: prompt.value.trim(), aspect_ratio: ratio.value, resolution: resolution.value, duration: Number(duration.value), output_format: outputFormat.value, ...gifParameters.value, reference_media: normalizedReferences, reference_binding: 'mentions' as const }
   const serialized = JSON.stringify(body)
   if (pending?.body !== serialized) pending = { body: serialized, id: crypto.randomUUID() }
@@ -327,7 +487,7 @@ async function create() {
             <ClipReferencePrompt
               ref="referencePrompt"
               v-model="prompt"
-              :references="references"
+              :references="activeReferences"
               :placeholder="gifEnabled ? tr('描述 GIF 的画面、运动与循环方式，输入 @ 引用已上传的素材…') : undefined"
               @remove="removeReference"
               @submit="create"
@@ -344,6 +504,48 @@ async function create() {
             </ClipReferencePrompt>
             <input ref="uploadInput" type="file" multiple :accept="uploadAccept" hidden @change="upload">
           </div>
+          <Transition name="gentle-hint-fade">
+            <div v-if="gentleHint" class="composer-gentle-hint" role="status" aria-live="polite" data-test="composer-gentle-hint">
+              <div class="composer-gentle-hint__text">
+                <Sparkles :size="14" class="composer-gentle-hint__icon" aria-hidden="true" />
+                <span v-if="gentleHint.kind === 'replace'">
+                  {{ tr('识别到已上传的 {p0} 还未绑定，是否把文中的「{p1}」转为 @{p2} 先看看效果？', { p0: gentleHint.targets.join('、'), p1: gentleHint.rawSummary, p2: gentleHint.targets[0] || '' }) }}
+                </span>
+                <span v-else-if="gentleHint.kind === 'append'">
+                  {{ tr('识别到你上传了 {p0} 但还未在提示词中引用，是否帮你加上 @ 引用看看效果？', { p0: gentleHint.targets.join('、') }) }}
+                </span>
+                <span v-else-if="gentleHint.kind === 'missing'">
+                  {{ tr('文里提到了 {p0}，但当前还没上传对应素材。可以补传，也可以不用管直接生成。', { p0: gentleHint.missingNames.join('、') }) }}
+                </span>
+                <span v-else>
+                  {{ tr('已帮你转为 @{p0}，看看上方效果是不是你想要的；满意再点「生成」，不合适可一键恢复。', { p0: gentleHint.targets.join('、@') }) }}
+                </span>
+              </div>
+              <div class="composer-gentle-hint__actions">
+                <template v-if="gentleHint.kind === 'replace' || gentleHint.kind === 'append'">
+                  <button type="button" class="gentle-hint-btn is-primary" data-test="gentle-hint-apply" @click="applyGentlePreview">
+                    {{ tr('帮我替换看看') }}
+                  </button>
+                  <button type="button" class="gentle-hint-btn" data-test="gentle-hint-skip" @click="dismissGentleHintAndCreate">
+                    {{ tr('不用，直接生成') }}
+                  </button>
+                </template>
+                <template v-else-if="gentleHint.kind === 'missing'">
+                  <button v-if="uploadAccept" type="button" class="gentle-hint-btn is-primary" data-test="gentle-hint-upload" @click="uploadInput?.click()">
+                    {{ tr('去添加参考') }}
+                  </button>
+                  <button type="button" class="gentle-hint-btn" data-test="gentle-hint-skip" @click="dismissGentleHintAndCreate">
+                    {{ tr('不用，直接生成') }}
+                  </button>
+                </template>
+                <template v-else>
+                  <button type="button" class="gentle-hint-btn" data-test="gentle-hint-revert" @click="revertGentlePreview">
+                    {{ tr('恢复原文') }}
+                  </button>
+                </template>
+              </div>
+            </div>
+          </Transition>
           <div class="composer-controls">
             <div class="composer-settings">
               <div><span>{{ tr('比例') }}</span><AppSelect menu-class="home-select-menu" v-model="ratio" :options="ratios.length ? ratios.map(value => ({value, label: value === 'adaptive' ? tr('自适应') : value})) : [{ value: '', label: '—' }]" :ariaLabel="tr('画面比例')" density="compact" :disabled="!model" /></div>
@@ -387,8 +589,9 @@ async function create() {
               </button>
             </div>
           </div>
-          <div v-if="(quote?.reason && !quote.allowed) || quoteError" class="composer-quote-warning composer-quote" aria-live="polite">
-            <span v-if="quote?.reason && !quote.allowed" class="est-warning">
+          <div v-if="referenceCapabilityError || (quote?.reason && !quote.allowed) || quoteError" class="composer-quote-warning composer-quote" aria-live="polite">
+            <span v-if="referenceCapabilityError" class="est-warning">{{ referenceCapabilityError }}</span>
+            <span v-else-if="quote?.reason && !quote.allowed" class="est-warning">
               {{ tr(quote.reason) }}<template v-if="quote.shortfall && Number(quote.shortfall) > 0"> · {{ tr('还差') }} {{ money(quote.shortfall) }}</template>
             </span>
             <span v-else-if="quoteError" class="est-error">
@@ -462,6 +665,16 @@ async function create() {
 .generate-btn-badge { display: inline-flex; align-items: center; justify-content: center; margin-left: 1px; }
 .discount-badge-svg { display: block; }
 .composer-quote-warning { display: flex; justify-content: flex-end; margin-top: 8px; font-size: 12px; }
+.composer-gentle-hint { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; margin-top: 8px; padding: 9px 12px; border-radius: 12px; background: color-mix(in srgb, var(--home-accent) 8%, var(--app-surface-muted)); color: var(--app-text-secondary); font-size: 12.5px; line-height: 1.55; }
+.composer-gentle-hint__text { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 260px; color: var(--app-text); }
+.composer-gentle-hint__icon { flex-shrink: 0; color: var(--home-accent); }
+.composer-gentle-hint__actions { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.gentle-hint-btn { min-height: 28px; padding: 0 11px; border: 1px solid var(--app-border); border-radius: 999px; background: var(--app-surface); color: var(--app-text-secondary); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease; }
+.gentle-hint-btn:hover { background: var(--app-surface-hover); color: var(--app-text); }
+.gentle-hint-btn.is-primary { border-color: transparent; background: color-mix(in srgb, var(--home-accent) 16%, var(--app-surface)); color: var(--home-accent); font-weight: 600; }
+.gentle-hint-btn.is-primary:hover { background: color-mix(in srgb, var(--home-accent) 24%, var(--app-surface)); }
+.gentle-hint-fade-enter-active, .gentle-hint-fade-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
+.gentle-hint-fade-enter-from, .gentle-hint-fade-leave-to { opacity: 0; transform: translateY(-4px); }
 .est-warning { color: #ef4444; font-weight: 500; }
 .est-error { color: var(--creation-warning); }
 .est-retry-btn { border: 0; background: transparent; color: var(--app-accent); cursor: pointer; padding: 0; font: inherit; }

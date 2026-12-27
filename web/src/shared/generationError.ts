@@ -102,14 +102,14 @@ const RULES: PatternRule[] = [
   },
   {
     test: text =>
-      /output\s*(?:image|video)?.*sensitive|Output(?:Image|Video)SensitiveContentDetected/i.test(text),
+      /output\s*(?:image|video)?.*sensitive|Output(?:Image|Video)SensitiveContentDetected|(?:the\s+)?image\s+we\s+created.*(?:violat|guardrail)|generated\s+(?:image|video).*(?:violat|guardrail)|生成的(?:图片|画面|视频).*(?:违规|违反|政策|策略)/i.test(text),
     title: () => tr('生成结果未通过安全审核'),
     summary: () => tr('生成画面未通过安全审核，请调整描述后重试'),
     detail: () => tr('模型生成的画面触发了内容安全拦截，建议换一种更温和的画面描述后重试。'),
   },
   {
     test: text =>
-      /sensitive\s*information|content\s*(?:policy|moderation|filter|safety)|safety\s*(?:system|check|filter)|unsafe\s*content|nsfw|违规|敏感信息|内容审核/i.test(text),
+      /sensitive\s*information|content\s*(?:policy|moderation|filter|safety)|content_policy|safety\s*(?:system|check|filter)|guardrails?|unsafe\s*content|nsfw|内容政策|内容安全|安全策略|违规|敏感信息|内容审核/i.test(text),
     title: () => tr('内容未通过安全审核'),
     summary: () => tr('内容触发安全审核，请调整描述或参考图后重试'),
     detail: () => tr('当前提示词或参考图触发了平台安全审核，请适当修改措辞或更换素材后重新生成。'),

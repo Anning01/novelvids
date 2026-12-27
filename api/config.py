@@ -65,6 +65,19 @@ def _check_config_ownership(instance: AiModelConfig, ctx: AuthContext) -> None:
         raise HTTPException(status_code=404, detail=localized_message('配置不存在或无权操作'))
 
 
+async def _require_team_model_config_allowed(ctx: AuthContext) -> None:
+    """超管关闭团队自定义模型开关后，禁止非超管新增或变更团队模型配置。"""
+    if ctx.user is None or ctx.is_super_admin or settings.DEPLOYMENT_ROLE == "platform":
+        return
+    from services.system_settings import is_team_model_config_enabled
+
+    if not await is_team_model_config_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail=localized_message("管理员已关闭团队自定义模型配置，当前统一使用平台模型"),
+        )
+
+
 def _check_config_read_access(instance: AiModelConfig, ctx: AuthContext) -> None:
     """平台级配置仅超管可见；团队管理员只可读本团队自定义配置。"""
     if ctx.user is None or ctx.is_super_admin:
@@ -331,6 +344,7 @@ async def delete_custom_visual_style(
 
 @router.post("", summary="创建模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def create_config(config: AiModelConfigCreate, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     # 开放平台模型归属平台，侧边栏选中的团队只影响用量等团队页面。
     team_id = None if settings.DEPLOYMENT_ROLE == "platform" else ctx.team_id
     instance = await ai_model_config_controller.create(
@@ -390,7 +404,31 @@ async def update_general_config(config: GeneralConfigUpdate, ctx: AuthContext = 
     return ResponseSchema(data=instance)
 
 
-# ---- 团队模型配置来源模式（团队管理员） ----
+# ---- 平台已启用能力概览 & 团队模型配置来源模式 ----
+
+
+@router.get(
+    "/platform-summary",
+    summary="获取平台已启用模型能力概览（不含密钥与供应商参数）",
+    response_model=ResponseSchema[dict],
+)
+async def get_platform_model_summary(_: AuthContext = _LOGGED_IN):
+    from services.system_settings import is_team_model_config_enabled
+
+    official_rows = await AiModelConfig.filter(is_active=True, team_id=None).values("task_type", "task_types")
+    active_task_groups: list[list[int]] = []
+    for row in official_rows:
+        raw_types = row.get("task_types") or ([row["task_type"]] if row.get("task_type") else [])
+        cleaned = sorted({int(item) for item in raw_types if item is not None})
+        if cleaned:
+            active_task_groups.append(cleaned)
+    return ResponseSchema(
+        data={
+            "team_model_config_enabled": await is_team_model_config_enabled(),
+            "official_active_count": len(active_task_groups),
+            "official_active_task_groups": active_task_groups,
+        }
+    )
 
 
 @router.get(
@@ -422,6 +460,8 @@ async def set_model_source(payload: ModelConfigSourceUpdate, ctx: AuthContext = 
         return ResponseSchema(data={"source": payload.source})
     if ctx.is_super_admin:
         raise HTTPException(status_code=403, detail=localized_message('超级管理员无团队配置模式'))
+    if payload.source == "custom":
+        await _require_team_model_config_allowed(ctx)
     source = await ai_model_config_controller.set_model_config_source(
         ctx.team_id, payload.source
     )
@@ -439,6 +479,7 @@ async def get_config(config_id: int, ctx: AuthContext = _ADMIN):
 
 @router.put("/{config_id}", summary="全量更新模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def update_config(config_id: int, config: AiModelConfigUpdate, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     _check_config_ownership(await ai_model_config_controller.get(config_id), ctx)
     instance = await ai_model_config_controller.update(config_id, config)
     return ResponseSchema(data=_mask_official_key(AiModelConfigOut.model_validate(instance), ctx))
@@ -446,6 +487,7 @@ async def update_config(config_id: int, config: AiModelConfigUpdate, ctx: AuthCo
 
 @router.patch("/{config_id}", summary="局部更新模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def patch_config(config_id: int, config: AiModelConfigPatch, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     instance = await ai_model_config_controller.get(config_id)
     is_synced_override = (
         instance.scope == SYNC_SCOPE
@@ -521,6 +563,7 @@ async def reset_platform_model_pricing(config_id: int, ctx: AuthContext = _ADMIN
 
 @router.delete("/{config_id}", summary="删除模型配置", response_model=ResponseSchema)
 async def delete_config(config_id: int, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     _check_config_ownership(await ai_model_config_controller.get(config_id), ctx)
     await ai_model_config_controller.remove(config_id)
     return ResponseSchema()
@@ -528,6 +571,7 @@ async def delete_config(config_id: int, ctx: AuthContext = _ADMIN):
 
 @router.post("/{config_id}/activate", summary="启用模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def activate_config(config_id: int, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     instance = await ai_model_config_controller.get(config_id)
     if instance.scope == SYNC_SCOPE:
         await require_studio_owner(ctx)
@@ -541,6 +585,7 @@ async def activate_config(config_id: int, ctx: AuthContext = _ADMIN):
 
 @router.post("/batch-toggle", summary="批量启用或停用模型配置", response_model=ResponseSchema)
 async def batch_toggle_configs(payload: BatchToggleConfigsInput, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     await _load_and_authorize_batch(payload.config_ids, ctx)
     updated_ids = await ai_model_config_controller.batch_toggle(payload.config_ids, payload.is_active)
     return ResponseSchema(data={"is_active": payload.is_active, "updated": len(updated_ids), "updated_ids": updated_ids})
@@ -548,6 +593,7 @@ async def batch_toggle_configs(payload: BatchToggleConfigsInput, ctx: AuthContex
 
 @router.post("/batch-discount", summary="批量统一设置模型收费倍率", response_model=ResponseSchema)
 async def batch_set_config_discount(payload: BatchDiscountInput, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     await _load_and_authorize_batch(payload.config_ids, ctx)
     updated_ids = await ai_model_config_controller.batch_set_discount(payload.config_ids, payload.discount)
     return ResponseSchema(data={"discount": payload.discount, "updated": len(updated_ids), "updated_ids": updated_ids})
@@ -555,6 +601,7 @@ async def batch_set_config_discount(payload: BatchDiscountInput, ctx: AuthContex
 
 @router.post("/groups/{group_key}/toggle", summary="一键启用或停用整组模型", response_model=ResponseSchema)
 async def toggle_config_group(group_key: str, payload: GroupToggleInput, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     sample = await AiModelConfig.filter(group_key=group_key).first()
     if sample is None:
         raise HTTPException(404, "未找到对应的渠道分组")
@@ -570,6 +617,7 @@ async def toggle_config_group(group_key: str, payload: GroupToggleInput, ctx: Au
 
 @router.post("/{config_id}/set-default", summary="设为默认优先模型", response_model=ResponseSchema[AiModelConfigOut])
 async def set_default_config(config_id: int, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     instance = await ai_model_config_controller.get(config_id)
     if instance.scope == SYNC_SCOPE:
         await require_studio_owner(ctx)
@@ -581,6 +629,7 @@ async def set_default_config(config_id: int, ctx: AuthContext = _ADMIN):
 
 @router.post("/{config_id}/deactivate", summary="停用模型配置", response_model=ResponseSchema[AiModelConfigOut])
 async def deactivate_config(config_id: int, ctx: AuthContext = _ADMIN):
+    await _require_team_model_config_allowed(ctx)
     instance = await ai_model_config_controller.get(config_id)
     if instance.scope == SYNC_SCOPE:
         await require_studio_owner(ctx)

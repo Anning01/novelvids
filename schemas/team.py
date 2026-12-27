@@ -57,6 +57,7 @@ class RechargeOrderOut(BaseModelWithTime):
     out_trade_no: str
     team_id: int
     amount: Decimal
+    payable_amount: Optional[Decimal] = None
     status: str
     payment_method: str
     code_url: Optional[str] = None
@@ -92,6 +93,7 @@ class RechargeOrderAdminOut(BaseModel):
     username: str = ""
     nickname: str = ""
     amount: Decimal
+    payable_amount: Optional[Decimal] = None
     status: str
     payment_method: str = "wechat_native"
     code_url: Optional[str] = None

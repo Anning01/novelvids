@@ -223,7 +223,7 @@ async def test_analyze_novel_submits_one_safe_task(configured_creation_agent):
     assert {key: first.request_params[key] for key in ("novel_id", "resolution", "prompt_language")} == {
         "novel_id": novel.id,
         "resolution": "1K",
-        "prompt_language": "en",
+        "prompt_language": "zh",
     }
     assert first.request_params["workflow_version"] == "agent-skills-v1"
     assert first.request_params["creative_method"]["revision"]
