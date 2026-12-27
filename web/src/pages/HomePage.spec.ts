@@ -648,3 +648,163 @@ it('limits video durations by selected resolution on HomePage and clamps when sw
   )
   wrapper.unmount()
 })
+
+it('shows a gentle inline preview bar for unbound/unused uploads without trapping or forcing binding', async () => {
+  vi.spyOn(api, 'uploadVideoReference')
+    .mockResolvedValueOnce({ type: 'image', url: '/media/poster.jpg', name: 'poster.jpg' })
+  const createSpy = vi.spyOn(clipApi, 'create').mockResolvedValue(ok({ project_id: 95 } as ClipSession))
+
+  const { wrapper } = await render()
+  const picker = wrapper.get('input[type="file"]')
+  Object.defineProperty(picker.element, 'files', {
+    configurable: true,
+    value: [new File(['a'], 'poster.jpg', { type: 'image/jpeg' })],
+  })
+  await picker.trigger('change')
+  await flushPromises()
+
+  await wrapper.get('#clip-idea').setValue('参考图1，生成一个和这个类似的推广兴趣班的海报')
+  await settleQuote()
+
+  // 1) First click on Generate shows gentle inline bar (no modal), does not submit yet
+  await wrapper.get('[aria-label="立即生成"]').trigger('click')
+  await flushPromises()
+  expect(createSpy).not.toHaveBeenCalled()
+  expect(wrapper.get('[data-test="composer-gentle-hint"]').text()).toContain('图1')
+
+  // 2) User clicks "帮我替换看看" -> previews replacement right in input box without auto-submitting!
+  await wrapper.get('[data-test="gentle-hint-apply"]').trigger('click')
+  await settleQuote()
+  expect(createSpy).not.toHaveBeenCalled()
+  expect((wrapper.get('#clip-idea').element as HTMLTextAreaElement).value).toBe(
+    '参考@{图片1}，生成一个和这个类似的推广兴趣班的海报',
+  )
+
+  // 3) User decides it's NOT what they wanted -> clicks "恢复原文", then clicks Generate -> passes straight through!
+  await wrapper.get('[data-test="gentle-hint-revert"]').trigger('click')
+  await settleQuote()
+  expect((wrapper.get('#clip-idea').element as HTMLTextAreaElement).value).toBe(
+    '参考图1，生成一个和这个类似的推广兴趣班的海报',
+  )
+  await wrapper.get('[aria-label="立即生成"]').trigger('click')
+  await flushPromises()
+  expect(createSpy).toHaveBeenCalledTimes(1)
+  expect(createSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({ prompt: '参考图1，生成一个和这个类似的推广兴趣班的海报' }),
+  )
+  wrapper.unmount()
+})
+
+it('submits previewed @ replacement when satisfied, or passes straight through on second Generate click without nagging', async () => {
+  vi.spyOn(api, 'uploadVideoReference')
+    .mockResolvedValueOnce({ type: 'image', url: '/media/p1.jpg', name: 'p1.jpg' })
+  const createSpy = vi.spyOn(clipApi, 'create').mockResolvedValue(ok({ project_id: 96 } as ClipSession))
+
+  const { wrapper } = await render()
+  const picker = wrapper.get('input[type="file"]')
+  Object.defineProperty(picker.element, 'files', {
+    configurable: true,
+    value: [new File(['a'], 'p1.jpg', { type: 'image/jpeg' })],
+  })
+  await picker.trigger('change')
+  await flushPromises()
+
+  // Uploaded an image without writing @ or 图1 at all: first click gently reminds, second click on Generate passes straight through!
+  await wrapper.get('#clip-idea').setValue('生成一个推广兴趣班的海报')
+  await settleQuote()
+  await wrapper.get('[aria-label="立即生成"]').trigger('click')
+  await flushPromises()
+  expect(createSpy).not.toHaveBeenCalled()
+  expect(wrapper.get('[data-test="composer-gentle-hint"]').text()).toContain('图片1')
+
+  // Clicking Generate a second time respects user choice and submits immediately without forcing!
+  await wrapper.get('[aria-label="立即生成"]').trigger('click')
+  await flushPromises()
+  expect(createSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ prompt: '生成一个推广兴趣班的海报' }),
+  )
+  wrapper.unmount()
+})
+
+it('preserves uploaded reference media when switching models or switching between video and image tabs', async () => {
+  const secondImageModel = {
+    ...image,
+    config_id: 92,
+    name: 'gpt-image-2.6-sunburst',
+    capabilities: { ...image.capabilities, max_reference_images: 5 },
+  }
+  const noRefImageModel = {
+    ...image,
+    config_id: 93,
+    name: 'text-only-image',
+    capabilities: { ...image.capabilities, max_reference_images: 0 },
+  }
+  vi.mocked(api.imageGenerationModels).mockResolvedValueOnce(ok([image, secondImageModel, noRefImageModel]))
+  vi.spyOn(api, 'uploadVideoReference')
+    .mockResolvedValueOnce({ type: 'image', url: '/media/keep1.png', name: 'keep1.png' })
+    .mockResolvedValueOnce({ type: 'video', url: '/media/keepv.mp4', name: 'keepv.mp4', duration: 4 })
+
+  const { wrapper } = await render()
+  const picker = wrapper.get('input[type="file"]')
+  Object.defineProperty(picker.element, 'files', {
+    configurable: true,
+    value: [
+      new File(['i'], 'keep1.png', { type: 'image/png' }),
+      new File(['v'], 'keepv.mp4', { type: 'video/mp4' }),
+    ],
+  })
+  await picker.trigger('change')
+  await flushPromises()
+
+  // Switch from video tab to image tab -> image reference is preserved!
+  const imageTabBtn = wrapper.findAll('.composer-tabs button')[1]!
+  await imageTabBtn.trigger('click')
+  await flushPromises()
+  await wrapper.get('#clip-idea').setValue('保持@{图片1}的人物服装与神态')
+  await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      task_type: 'image',
+      prompt: '@{图片1}',
+      reference_media: [expect.objectContaining({ url: '/media/keep1.png', mention_name: '图片1' })],
+    }),
+    expect.anything(),
+  )
+
+  // Switch to another image model (gpt-image-2.6-sunburst) -> reference is STILL preserved!
+  const modelSelect = wrapper.get<HTMLSelectElement>('select[aria-label="生成模型"]')
+  await modelSelect.setValue('92')
+  await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      model_config_id: 92,
+      prompt: '@{图片1}',
+      reference_media: [expect.objectContaining({ url: '/media/keep1.png', mention_name: '图片1' })],
+    }),
+    expect.anything(),
+  )
+
+  // Switch to a text-only image model -> reference chip is NOT wiped, warning shown, button disabled
+  await modelSelect.setValue('93')
+  await flushPromises()
+  expect(wrapper.get('.composer-quote').text()).toContain('当前模型不支持参考图片')
+  expect(wrapper.get('[aria-label="立即生成"]').attributes('disabled')).toBeDefined()
+
+  // Switch back to video tab -> BOTH image AND video references are still intact!
+  const videoTabBtn = wrapper.findAll('.composer-tabs button')[0]!
+  await videoTabBtn.trigger('click')
+  await wrapper.get('#clip-idea').setValue('@{图片1} 按 @{视频1} 动作转身')
+  await settleQuote()
+  expect(clipApi.quote).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      task_type: 'video',
+      prompt: '@{图片1} @{视频1}',
+      reference_media: [
+        expect.objectContaining({ url: '/media/keep1.png', mention_name: '图片1' }),
+        expect.objectContaining({ url: '/media/keepv.mp4', mention_name: '视频1' }),
+      ],
+    }),
+    expect.anything(),
+  )
+  wrapper.unmount()
+})

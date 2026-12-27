@@ -6814,6 +6814,14 @@
     "支付宝渠道 ID（CID，可选）": "Alipay channel ID (CID, optional)",
     "留空走商户后台默认轮询渠道": "Leave blank to use the merchant default channel pool",
     "开启易支付 API 在线原路退款": "Enable EasyPay API online refunds",
-    "仅当上游易支付网关支持 api.php?act=refund 接口且商户已开通 API 退款权限时开启；默认关闭（由商户后台手动退款）。": "Enable only if your EasyPay gateway supports api.php?act=refund and API refunds are enabled on your merchant account; off by default."
+    "仅当上游易支付网关支持 api.php?act=refund 接口且商户已开通 API 退款权限时开启；默认关闭（由商户后台手动退款）。": "Enable only if your EasyPay gateway supports api.php?act=refund and API refunds are enabled on your merchant account; off by default.",
+    "识别到已上传的 {p0} 还未绑定，是否把文中的「{p1}」转为 @{p2} 先看看效果？": "Uploaded {p0} isn't bound yet. Convert “{p1}” to @{p2} to preview how it looks?",
+    "识别到你上传了 {p0} 但还未在提示词中引用，是否帮你加上 @ 引用看看效果？": "You uploaded {p0} without referencing it in the prompt. Add an @ reference to preview how it looks?",
+    "文里提到了 {p0}，但当前还没上传对应素材。可以补传，也可以不用管直接生成。": "Your prompt mentions {p0}, which isn't uploaded yet. You can upload it or generate directly as-is.",
+    "已帮你转为 @{p0}，看看上方效果是不是你想要的；满意再点「生成」，不合适可一键恢复。": "Converted to @{p0}—check the prompt above. Click Generate if it looks right, or revert with one click.",
+    "帮我替换看看": "Preview @ replacement",
+    "不用，直接生成": "No thanks, generate as-is",
+    "去添加参考": "Add reference",
+    "恢复原文": "Revert to original"
   }
 }
