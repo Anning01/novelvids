@@ -168,3 +168,15 @@ def test_resolve_installed_version_promotes_git_checkout_when_head_includes_rele
     monkeypatch.setattr(rel, "git_contains_commit", lambda sha: sha == "ec10e0f0")
     assert rel.resolve_installed_version({"version": "3.6.0", "source_commit": "ec10e0f0"}) == "3.6.0"
     assert rel.resolve_installed_version({"version": "3.8.0", "source_commit": "deadbeef"}) == "3.0.0"
+
+
+def test_git_runtime_info_treats_docker_or_zip_source_without_git_dir_as_source_mode(tmp_path, monkeypatch):
+    import services.releases as rel
+    monkeypatch.setattr(rel, "ROOT", tmp_path)
+    monkeypatch.setattr(rel, "LOCAL", {"version": "3.7.0"})
+    assert rel.git_runtime_info()["mode"] == "source"
+
+    monkeypatch.setattr(rel, "LOCAL", {"version": "3.7.0", "source_archive": {"name": "source.tar.gz", "sha256": "abc"}, "source_commit": "1234567890"})
+    info = rel.git_runtime_info()
+    assert info["mode"] == "release"
+    assert info["commit"] == "12345678"

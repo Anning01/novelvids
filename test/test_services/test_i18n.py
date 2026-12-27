@@ -36,7 +36,7 @@ async def test_public_locale_is_read_only_and_exposes_no_admin_configuration(cli
     before = await GeneralConfig.all().count()
     response = (await client.get("/api/config/locale")).json()
     assert response["code"] == 0
-    assert response["data"] == {"locale": "en"}
+    assert response["data"] == {"locale": "zh"}
     assert await GeneralConfig.all().count() == before
     zh_response = (
         await client.get(
@@ -61,6 +61,35 @@ async def test_public_locale_is_read_only_and_exposes_no_admin_configuration(cli
         )
     ).json()["data"] == {"locale": "zh"}
     assert await configured_language() == "zh"
+
+
+@pytest.mark.asyncio
+async def test_system_settings_chinese_heals_stale_general_config_and_locks_screenplay_to_chinese():
+    from models.system_setting import SystemSetting
+    from prompts.text_tasks import builtin_method, render_text_task
+    from services.system_settings import SYSTEM_CONFIG_ROW_KEY, sync_runtime_system_settings
+
+    # Even if an old startup auto-created GeneralConfig(id=1, prompt_language="en") while system settings is "zh":
+    try:
+        await GeneralConfig.update_or_create(id=1, defaults={"prompt_language": "en"})
+        await SystemSetting.update_or_create(key=SYSTEM_CONFIG_ROW_KEY, defaults={"value": {"prompt_language": "zh"}})
+        await sync_runtime_system_settings()
+        assert (await GeneralConfig.get(id=1)).prompt_language == "zh"
+        assert await configured_language() == "zh"
+    finally:
+        await SystemSetting.filter(key=SYSTEM_CONFIG_ROW_KEY).delete()
+        await GeneralConfig.filter(id=1).delete()
+
+    # Direct screenplay generation without any user agent chat strictly enforces Simplified Chinese without video-optimizer English clause
+    sys_prompt, user_payload = render_text_task(
+        language="zh",
+        skill=builtin_method("screenplay"),
+        context={"input": {"episode_number": 1, "episode_name": "初遇", "source_text": "苏玄推开门。"}, "user_request": ""},
+    )
+    assert "language=zh" in sys_prompt
+    assert "英文描述画面与声音" not in sys_prompt
+    parsed = json.loads(user_payload)
+    assert "必须使用简体中文撰写，严禁输出为英文剧本" in parsed["task_context"]["screenplay_requirements"]
 
 
 @pytest.mark.asyncio

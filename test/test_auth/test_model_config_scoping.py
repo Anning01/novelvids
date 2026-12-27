@@ -364,3 +364,78 @@ async def test_reference_upload_rejects_other_teams_model_config(client):
             data={"model_config_id": config.id}, files={"file": ("image.png", b"not-an-image", "image/png")})
         assert result.json()["code"] == 400
         save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_disabling_team_model_config_blocks_team_writes_and_forces_official_resolution(client, config_world):
+    from fastapi import HTTPException
+    from services.model_resolution import resolve_scope_configs
+    from services.system_settings import update_system_settings
+
+    team_a = config_world["team_a"]
+    admin_headers = _auth(config_world["tokens"]["admin_a"])
+    boss_headers = _auth(config_world["tokens"]["boss"])
+
+    official = await AiModelConfig.create(
+        name="official-only-llm",
+        task_type=AiTaskTypeEnum.extraction.value,
+        task_types=[1, 3, 5, 6, 7],
+        base_url="https://official.example/v1",
+        api_key="sk-official-secret",
+        model="official-m",
+        is_active=True,
+        scope="official",
+        team_id=None,
+    )
+    existing_team_cfg = await AiModelConfig.create(
+        name="historical-team-llm",
+        task_type=AiTaskTypeEnum.extraction.value,
+        task_types=[1, 3, 5, 6, 7],
+        base_url="https://team.example/v1",
+        api_key="sk-team-secret",
+        model="team-m",
+        is_active=True,
+        scope="team",
+        team_id=team_a.id,
+    )
+    team_a.model_config_source = "custom"
+    await team_a.save(update_fields=["model_config_source", "updated_at"])
+
+    try:
+        await update_system_settings({"team_model_config_enabled": False})
+
+        summary_res = (await client.get("/api/config/platform-summary", headers=admin_headers)).json()
+        assert summary_res["code"] == 0
+        assert summary_res["data"]["team_model_config_enabled"] is False
+        assert summary_res["data"]["official_active_count"] == 1
+        assert summary_res["data"]["official_active_task_groups"] == [[1, 3, 5, 6, 7]]
+        assert "sk-official-secret" not in str(summary_res)
+        assert "official-only-llm" not in str(summary_res)
+
+        # Team admin cannot create, edit, delete, activate, or switch source to custom
+        create_res = await client.post("/api/config", json={**TEXT_CONFIG, "name": "blocked-team-cfg"}, headers=admin_headers)
+        assert create_res.json()["code"] == 403
+        patch_res = await client.patch(f"/api/config/{existing_team_cfg.id}", json={"name": "renamed"}, headers=admin_headers)
+        assert patch_res.json()["code"] == 403
+        del_res = await client.delete(f"/api/config/{existing_team_cfg.id}", headers=admin_headers)
+        assert del_res.json()["code"] == 403
+        src_res = await client.put("/api/config/team/model-source", json={"source": "custom"}, headers=admin_headers)
+        assert src_res.json()["code"] == 403
+
+        # Super admin can still create official models unimpeded
+        boss_create = await client.post("/api/config", json={**TEXT_CONFIG, "name": "boss-allowed"}, headers=boss_headers)
+        assert boss_create.json()["code"] == 0
+
+        # Runtime resolution ignores historical team model and strictly returns official model
+        resolved_list = await resolve_scope_configs(AiTaskTypeEnum.extraction.value, team_id=team_a.id)
+        assert [c.id for c in resolved_list] == [official.id]
+
+        with pytest.raises(HTTPException) as exc:
+            await ai_model_config_controller.get_active(
+                AiTaskTypeEnum.extraction.value,
+                config_id=existing_team_cfg.id,
+                team_id=team_a.id,
+            )
+        assert exc.value.status_code == 400
+    finally:
+        await update_system_settings({"team_model_config_enabled": True})

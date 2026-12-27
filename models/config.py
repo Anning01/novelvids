@@ -131,7 +131,7 @@ class GeneralConfig(AbstractBaseModel):
 
     prompt_language = fields.CharField(
         max_length=8,
-        default="en",
+        default="zh",
         description="新生成提示词使用的语言：zh/en",
     )
 

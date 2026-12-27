@@ -573,6 +573,56 @@ describe('ConfigPage 平台配置仅超管可见', () => {
     expect(wrapper.text()).toContain('费用从团队余额扣除')
   })
 
+  it('平台已配置可用模型时，团队模型配置页展示平台就绪状态而非尚未启用', async () => {
+    baseMocks()
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      data: { items: [], pagination: { total: 0, page: 1, page_size: 100, pages: 0 } },
+    } as never)
+    vi.spyOn(api, 'platformModelSummary').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        team_model_config_enabled: true,
+        official_active_count: 3,
+        official_active_task_groups: [[1, 3, 5, 6, 7], [1, 3, 5, 6, 7], [2]],
+      },
+    })
+
+    const wrapper = mountPage(teamAdminStore())
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('当前已默认使用平台模型，无需额外配置')
+    expect(wrapper.text()).toContain('使用平台模型 · 2 个可用')
+    expect(wrapper.text()).toContain('使用平台模型 · 1 个可用')
+    expect(wrapper.text()).toContain('平台已启用 2 个LLM 大模型，可直接使用')
+    expect(wrapper.text()).toContain('添加团队自建配置（可选）')
+  })
+
+  it('超管关闭允许团队自配模型后，团队视图只读展示平台统一托管且隐藏添加按钮', async () => {
+    baseMocks()
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      data: { items: [], pagination: { total: 0, page: 1, page_size: 100, pages: 0 } },
+    } as never)
+    vi.spyOn(api, 'platformModelSummary').mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: {
+        team_model_config_enabled: false,
+        official_active_count: 1,
+        official_active_task_groups: [[1, 3, 5, 6, 7]],
+      },
+    })
+
+    const wrapper = mountPage(teamAdminStore())
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('当前由平台统一托管模型配置')
+    expect(wrapper.text()).toContain('使用平台模型 · 1 个可用')
+    expect(wrapper.text()).not.toContain('添加模型')
+    expect(wrapper.text()).not.toContain('添加第一个配置')
+    expect(wrapper.text()).not.toContain('添加团队自建配置')
+  })
+
   it('超管看到平台/团队配置徽章并可管理', async () => {
     baseMocks()
     vi.spyOn(api, 'configs').mockResolvedValue({

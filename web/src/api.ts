@@ -795,6 +795,7 @@ export const api = {
   workbenchCapabilities: () => request<SingleResponse<WorkbenchCapabilities>>('/workbench/capabilities'),
   workbenchBootstrap: (novelId: number, chapterId: number, signal?: AbortSignal) => request<SingleResponse<WorkbenchBootstrap>>(`/workbench/bootstrap${qs({ novel_id: novelId, chapter_id: chapterId })}`, signal ? { signal } : undefined),
   configs: () => request<PaginationResponse<AiModelConfig>>('/config?page=1&page_size=1000'),
+  platformModelSummary: () => request<SingleResponse<import('./types').PlatformModelSummary>>('/config/platform-summary'),
   studioPlatform: () => request<SingleResponse<{ connected: boolean; key_management_url?: string }>>('/config/studio-platform'),
   studioPlatformAccount: () => request<SingleResponse<{ balance: string; currency: string; recharge_url: string }>>('/config/studio-platform/account'),
   connectStudioPlatform: (key: string) => request<SingleResponse<{ synced: number; groups?: number; unsupported?: Record<string, string> }>>('/config/studio-platform', { method: 'PUT', body: JSON.stringify({ api_key: key }) }),

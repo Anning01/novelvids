@@ -42,6 +42,7 @@ import { formatGroupRateBadge, formatGroupShortName, formatModelPricingSummary }
 import { defaultPricing } from '@/shared/modelPricing'
 import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 import { useAuthStore } from '@/features/auth/authStore'
+import { siteSettings } from '@/features/system/siteSettingsStore'
 import { appConfirm, appConfirmState } from '@/shared/confirmDialog'
 import { notice } from '@/shared/notice'
 import type { AiModelConfig, ConfigEnumItem, EnumItem, GenerationCapabilities, ImageApiProtocol, ImageModelType, ModelPricing, VideoGenerationModelType } from '@/types'
@@ -430,10 +431,21 @@ async function initializePlatform() {
 
 // 平台级配置仅超管可见；团队管理员只看到/管理本团队自定义配置
 const isTeamAdmin = computed(() => auth.role === 'admin' && !auth.isSuperAdmin)
+const platformActiveTaskGroups = ref<number[][]>([])
+const platformSummaryTeamConfigEnabled = ref<boolean | null>(null)
+const teamModelConfigEnabled = computed(() => {
+  if (platformSummaryTeamConfigEnabled.value !== null) return platformSummaryTeamConfigEnabled.value
+  return siteSettings.data?.team_model_config_enabled !== false
+})
+const canEditTeamModels = computed(() => !isTeamAdmin.value || teamModelConfigEnabled.value)
+const platformTotalActiveCount = computed(() => platformActiveTaskGroups.value.length)
+function platformActiveCount(category: ModelCategory) {
+  return platformActiveTaskGroups.value.filter(types => types.some(value => category.taskTypes.includes(value))).length
+}
 function canManage(item: AiModelConfig) {
   if (item.scope === 'studio_platform') return false
   if (!isTeamAdmin.value) return true
-  return item.scope === 'team'
+  return teamModelConfigEnabled.value && item.scope === 'team'
 }
 function canToggle(item: AiModelConfig) {
   return canManage(item) || (canConnectPlatform.value && item.scope === 'studio_platform')
@@ -786,16 +798,26 @@ const selectedVideoProtocolHint = computed(() => {
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
-    const [configResponse, enumResponse, capabilitiesResponse] = await Promise.all([
+    const summaryPromise = typeof api.platformModelSummary === 'function'
+      ? Promise.resolve(api.platformModelSummary()).catch(() => null)
+      : Promise.resolve(null)
+    const [configResponse, enumResponse, capabilitiesResponse, summaryResponse] = await Promise.all([
       api.configs(),
       api.enums(),
       api.generationCapabilities(),
+      summaryPromise,
     ])
     configs.value = configResponse.data.items
     taskTypes.value = enumResponse.data.ai_task_type || []
     imageModelTypes.value = enumResponse.data.image_model_type || []
     videoModelTypes.value = enumResponse.data.video_model_type || []
     generationCapabilities.value = capabilitiesResponse.data
+    if (summaryResponse?.data) {
+      platformActiveTaskGroups.value = Array.isArray(summaryResponse.data.official_active_task_groups)
+        ? summaryResponse.data.official_active_task_groups
+        : []
+      platformSummaryTeamConfigEnabled.value = summaryResponse.data.team_model_config_enabled !== false
+    }
   } catch (error) {
     notice.error((error as Error).message)
   } finally {
@@ -1370,7 +1392,7 @@ onUnmounted(() => {
         <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" class="one-click-auth-header-btn" :loading="authorizingPlatform" :disabled="platformBusy" data-test="one-click-platform-auth" @click="startOneClickPlatformAuth()"><Zap :size="16" />{{ tr('一键授权连接') }}</AppButton>
         <AppButton v-if="canConnectPlatform" variant="secondary" size="lg" type="button" :disabled="platformBusy" aria-haspopup="dialog" @click="showPlatformKey = true"><KeyRound :size="16" />{{ tr(platformConnected ? '更换平台 API Key' : '连接开放平台') }}</AppButton>
         <AppButton v-if="canConnectPlatform && platformConnected" variant="secondary" size="lg" type="button" :loading="platformBusy" @click="synchronizePlatform()"><RefreshCw :size="16" />{{ tr('同步模型') }}</AppButton>
-        <AppButton variant="primary" size="lg" type="button" @click="openCreate()"><Plus :size="16" />{{ tr('添加模型') }}</AppButton>
+        <AppButton v-if="canEditTeamModels" variant="primary" size="lg" type="button" @click="openCreate()"><Plus :size="16" />{{ tr('添加模型') }}</AppButton>
       </div>
     </header>
 
@@ -1454,10 +1476,20 @@ onUnmounted(() => {
         <StudioPlatformAccount :account-revision="platformKeyRevision" />
       </ElDialog>
     </template>
-    <section v-if="isTeamAdmin" class="model-source-banner">
+    <section v-if="isTeamAdmin" class="model-source-banner" :class="{ 'is-platform-ready': !configs.length && platformTotalActiveCount > 0 }">
       <div class="model-source-copy">
-        <strong>{{ configs.length ? tr('本团队已配置 {p0} 个模型', { p0: configs.length }) : tr('尚未配置团队模型') }}</strong>
-        <p>{{ tr('此处只管理团队自建模型。启用后自动使用自建来源；当前任务没有可用自建模型时，使用平台模型，费用从团队余额扣除。') }}</p>
+        <template v-if="!teamModelConfigEnabled">
+          <strong>{{ tr('当前由平台统一托管模型配置') }}</strong>
+          <p>{{ tr('管理员已关闭团队自定义模型配置，本团队所有创作任务自动使用平台模型，费用从团队余额扣除。') }}</p>
+        </template>
+        <template v-else-if="!configs.length && platformTotalActiveCount > 0">
+          <strong>{{ tr('当前已默认使用平台模型，无需额外配置') }}</strong>
+          <p>{{ tr('平台已启用 {p0} 个可用模型，您可直接前往工作台创作，费用从团队余额扣除。如需接入团队自有密钥，可在下方添加自建模型覆盖对应能力。', { p0: platformTotalActiveCount }) }}</p>
+        </template>
+        <template v-else>
+          <strong>{{ configs.length ? tr('本团队已配置 {p0} 个模型', { p0: configs.length }) : tr('尚未配置团队模型') }}</strong>
+          <p>{{ tr('此处只管理团队自建模型。启用后自动使用自建来源；当前任务没有可用自建模型时，使用平台模型，费用从团队余额扣除。') }}</p>
+        </template>
       </div>
     </section>
     <section class="model-category-grid" :aria-label="tr('模型能力分类')">
@@ -1474,7 +1506,17 @@ onUnmounted(() => {
       >
         <AppIconTile :tone="iconTone(category.id)" size="md"><component :is="category.icon" :size="19" /></AppIconTile>
         <span class="category-copy"><small v-if="category.eyebrow">{{ category.eyebrow }}</small><strong>{{ category.label }}</strong><p>{{ category.description }}</p></span>
-        <span class="category-status"><i :class="{ 'is-ready': activeCount(category) }" />{{ activeCount(category) ? tr('{p0} 个模型运行中', { p0: activeCount(category) }) : tr('尚未启用') }}<em v-if="configsFor(category).length">· {{ tr('共 {p0}', { p0: configsFor(category).length }) }}</em></span>
+        <span class="category-status">
+          <i :class="{ 'is-ready': (canEditTeamModels && activeCount(category) > 0) || (isTeamAdmin && platformActiveCount(category) > 0) }" />
+          <template v-if="canEditTeamModels && activeCount(category) > 0">
+            {{ tr('{p0} 个模型运行中', { p0: activeCount(category) }) }}
+          </template>
+          <template v-else-if="isTeamAdmin && platformActiveCount(category) > 0">
+            {{ tr('使用平台模型 · {p0} 个可用', { p0: platformActiveCount(category) }) }}
+          </template>
+          <template v-else>{{ tr('尚未启用') }}</template>
+          <em v-if="canEditTeamModels && configsFor(category).length">· {{ tr('共 {p0}', { p0: configsFor(category).length }) }}</em>
+        </span>
       </AppButton>
     </section>
 
@@ -1521,7 +1563,7 @@ onUnmounted(() => {
           >
             <Percent :size="14" />{{ tr('统一设置倍率') }}
           </AppButton>
-          <AppButton variant="secondary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加 {p0}', { p0: selectedCategory.label }) }}</AppButton>
+          <AppButton v-if="canEditTeamModels" variant="secondary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加 {p0}', { p0: selectedCategory.label }) }}</AppButton>
         </div>
       </header>
 
@@ -1702,11 +1744,22 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
-      <div v-else class="model-empty-state">
+      <div v-else class="model-empty-state" :class="{ 'is-platform-ready': isTeamAdmin && platformActiveCount(selectedCategory) > 0 }">
         <span><component :is="selectedCategory.icon" :size="25" /></span>
-        <h3>{{ tr('还没有') }}{{ selectedCategory.label }}</h3>
-        <p>{{ selectedCategory.description }}</p>
-        <AppButton variant="primary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加第一个配置') }}</AppButton>
+        <template v-if="isTeamAdmin && platformActiveCount(selectedCategory) > 0">
+          <h3>{{ tr('平台已启用 {p0} 个{p1}，可直接使用', { p0: platformActiveCount(selectedCategory), p1: selectedCategory.label }) }}</h3>
+          <p>{{ tr('当前能力由平台统一提供，无需您手动配置即可在工作台正常创作。') }}</p>
+          <AppButton v-if="canEditTeamModels" variant="secondary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加团队自建配置（可选）') }}</AppButton>
+        </template>
+        <template v-else-if="!canEditTeamModels">
+          <h3>{{ tr('当前分类由平台统一管理') }}</h3>
+          <p>{{ tr('请联系平台管理员在后台启用对应能力模型。') }}</p>
+        </template>
+        <template v-else>
+          <h3>{{ tr('还没有') }}{{ selectedCategory.label }}</h3>
+          <p>{{ selectedCategory.description }}</p>
+          <AppButton variant="primary" size="sm" type="button" @click="openCreate(selectedCategory.id)"><Plus :size="15" />{{ tr('添加第一个配置') }}</AppButton>
+        </template>
       </div>
     </section>
     <ElDialog
@@ -2197,6 +2250,9 @@ onUnmounted(() => {
 .model-settings-header p, .model-config-section > header p { margin: 0; color: var(--app-text-muted, #848a9a); font-size: 12px; line-height: 1.6; }
 
 .model-source-banner { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 16px; padding: 14px 16px; border: 1px solid var(--app-border); border-radius: 12px; background: var(--app-surface-muted); }
+.model-source-banner.is-platform-ready { border-color: color-mix(in srgb, #10b981 30%, var(--app-border)); background: color-mix(in srgb, #10b981 6%, var(--app-surface)); }
+.model-empty-state.is-platform-ready { border-style: solid; border-color: color-mix(in srgb, #10b981 26%, var(--app-border)); background: color-mix(in srgb, #10b981 4%, var(--app-surface)); }
+.model-empty-state.is-platform-ready > span { color: #059669; background: rgb(16 185 129 / 12%); }
 .model-source-copy strong { font-size: 13px; color: var(--app-text); }
 .model-source-copy p { margin: 4px 0 0; font-size: 12px; color: var(--app-text-muted); }
 .scope-badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }

@@ -393,7 +393,7 @@ async def test_reference_提交参考图任务(configured_creation_agent):
     assert task.status == TaskStatusEnum.pending.value
     assert task.request_params["asset_id"] == asset.id
     assert task.request_params["novel_id"] == novel.id
-    assert task.request_params["prompt_language"] == "en"
+    assert task.request_params["prompt_language"] == "zh"
     assert task.request_params["generation_run_id"] == str(task.id)
     print(f"    提交参考图任务 id={task.id}, asset_id={asset.id}, status=pending")
 

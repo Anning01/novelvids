@@ -1152,6 +1152,13 @@ export interface PublicSystemSettings {
   payment_max_amount: number
   payment_quick_amounts: number[]
   release_banner_enabled?: boolean
+  team_model_config_enabled?: boolean
+}
+
+export interface PlatformModelSummary {
+  team_model_config_enabled: boolean
+  official_active_count: number
+  official_active_task_groups: number[][]
 }
 
 export interface StudioReleaseLatest {

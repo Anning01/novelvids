@@ -2,12 +2,12 @@ from contextvars import ContextVar
 from typing import Literal
 
 PromptLanguage = Literal["zh", "en"]
-DEFAULT_PROMPT_LANGUAGE: PromptLanguage = "en"
+DEFAULT_PROMPT_LANGUAGE: PromptLanguage = "zh"
 
 
 def normalize_prompt_language(value: str | None) -> PromptLanguage:
     """Normalize persisted/task values and keep old tasks backward compatible."""
-    return "zh" if value == "zh" else DEFAULT_PROMPT_LANGUAGE
+    return "en" if value == "en" else DEFAULT_PROMPT_LANGUAGE
 
 
 def prompt_language_name(value: str | None) -> str:

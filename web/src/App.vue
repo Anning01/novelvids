@@ -95,7 +95,8 @@ const personalItems = computed(() => {
   ]
   if (auth.enabled === false || ['admin', 'creator', 'super'].includes(auth.role ?? '')) items.push({ path: '/skills', get label() { return tr('Skill 管理') }, icon: Sparkles, active: () => route.path === '/skills' })
   if (auth.canAccessBilling) items.push({ path: '/billing', get label() { return tr('成本') }, icon: BarChart3, active: () => route.path.startsWith('/billing') })
-  if (auth.canAccessModelConfig) items.push({ path: '/models', get label() { return tr('模型配置') }, icon: Bot, active: () => route.path.startsWith('/models') })
+  const teamCustomModelAllowed = auth.enabled !== true || auth.isSuperAdmin || siteSettings.data?.team_model_config_enabled !== false
+  if (auth.canAccessModelConfig && teamCustomModelAllowed) items.push({ path: '/models', get label() { return tr('模型配置') }, icon: Bot, active: () => route.path.startsWith('/models') })
   return items
 })
 

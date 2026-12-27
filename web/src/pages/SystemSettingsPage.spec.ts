@@ -148,6 +148,12 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     expect(wrapper.get('[data-test="sys-header-version-pill"]').text()).toContain('v2.2.0')
     expect(wrapper.get('[data-test="sys-header-version-pill"]').text()).toContain('已是最新')
 
+    // General tab exposes team custom model toggle and top release banner toggle
+    const teamModelSwitch = wrapper.get('[data-test="toggle-team-model-config"]')
+    expect(teamModelSwitch.attributes('aria-checked')).toBe('true')
+    await teamModelSwitch.trigger('click')
+    expect(teamModelSwitch.attributes('aria-checked')).toBe('false')
+
     // Switch to Version & Updates tab -> verify v2.2.0 up-to-date status, AppSwitch toggle, & manual update check
     await wrapper.get('[data-test="sys-header-version-pill"]').trigger('click')
     expect(wrapper.text()).toContain('当前已是最新版本 (v2.2.0)')
@@ -218,6 +224,7 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     await flushPromises()
 
     expect(updateSpy).toHaveBeenCalledOnce()
+    expect(updateSpy.mock.calls[0]?.[0]).toMatchObject({ team_model_config_enabled: false })
     expect(notice.success).toHaveBeenCalledWith('系统设置已保存并立即生效')
     wrapper.unmount()
   })

@@ -41,18 +41,36 @@ def detect_language_from_accept_header(accept_language: str | None) -> str:
     return candidates[0][2]
 
 
+async def _system_setting_language() -> str | None:
+    try:
+        from models.system_setting import SystemSetting
+
+        row = await SystemSetting.get_or_none(key="global_config")
+        if row and isinstance(row.value, dict) and row.value.get("prompt_language") in ("zh", "en"):
+            return normalize_prompt_language(row.value["prompt_language"])
+    except Exception:
+        pass
+    return None
+
+
 async def resolve_public_locale(accept_language: str | None = None) -> str:
     config = await GeneralConfig.get_or_none(id=1)
     if config is not None:
         return normalize_prompt_language(config.prompt_language)
+    sys_lang = await _system_setting_language()
+    if sys_lang is not None:
+        return sys_lang
     return detect_language_from_accept_header(accept_language)
 
 
 async def configured_language() -> str:
     config = await GeneralConfig.get_or_none(id=1)
-    return normalize_prompt_language(
-        config.prompt_language if config else DEFAULT_PROMPT_LANGUAGE
-    )
+    if config is not None:
+        return normalize_prompt_language(config.prompt_language)
+    sys_lang = await _system_setting_language()
+    if sys_lang is not None:
+        return sys_lang
+    return DEFAULT_PROMPT_LANGUAGE
 
 
 async def generation_language() -> str:
