@@ -156,6 +156,9 @@ class Settings:
     if DEPLOYMENT_ROLE == "studio":
         AUTH_PROVIDER = "password"
     PASSWORD_SIGNUP_ENABLED: bool = _env_bool("PASSWORD_SIGNUP_ENABLED", DEPLOYMENT_ROLE == "studio")
+    # 新团队初始余额（元）：默认 10 元体验金；设 0 则不充值。
+    # 上游曾硬编码 999999 测试假数，会让成本核算与对账完全失真。
+    NEW_TEAM_INITIAL_BALANCE: float = float(os.getenv("NEW_TEAM_INITIAL_BALANCE", "10"))
     QILING_API_BASE_URL: str = os.getenv(
         "QILING_API_BASE_URL", os.getenv("NOVELVIDS_DEV_QILING_API_BASE_URL", "")
     ).strip().rstrip("/")

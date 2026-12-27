@@ -36,5 +36,7 @@ async def ensure_super_admin() -> None:
             from services.balance import top_up
 
             team = await create_owned_team(user.id, name="默认团队")
-            await top_up(team.id, Decimal("999999"), operator_user_id=user.id, note="工作台初始余额")
+            initial = Decimal(str(settings.NEW_TEAM_INITIAL_BALANCE or 0))
+            if initial > 0:
+                await top_up(team.id, initial, operator_user_id=user.id, note="工作台初始体验金")
     logger.info("已创建超级管理员账号：%s", username)
