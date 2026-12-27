@@ -61,7 +61,10 @@ async def test_delete_episode_with_videos_and_finished_export(client, tmp_path, 
     assert not await ChapterEditDraft.filter(id=draft.id).exists()
     assert not await ChapterExport.filter(id=exported.id).exists()
     assert not await FinishedEpisodePublication.filter(id=publication.id).exists()
-    assert not await Asset.with_deleted().filter(id=owned.id).exists()
+    # 删章节只解绑归属，不物理删除用户已生成/付费的资产
+    assert await Asset.with_deleted().filter(id=owned.id).exists()
+    await owned.refresh_from_db()
+    assert owned.source_chapters == []
     assert await AiTask.filter(id=task.id, status=5).exists()
     await shared.refresh_from_db()
     await form.refresh_from_db()
@@ -141,6 +144,21 @@ async def test_accepted_video_job_has_time_to_finish_before_episode_is_deleted(c
     deleted = await client.delete(f'/api/chapter/{chapter.id}')
     assert deleted.json()['code'] == 0
     assert not await Video.filter(id=video.id).exists()
+
+
+@pytest.mark.asyncio
+async def test_pending_ai_task_blocks_episode_deletion(client):
+    project = await Novel.create(name='任务进行中')
+    chapter = await Chapter.create(novel=project, number=1, name='一', content='')
+    task = await AiTask.create(task_type=3, status=2, request_params={'novel_id': project.id, 'chapter_id': chapter.id})
+
+    blocked = await client.delete(f'/api/chapter/{chapter.id}')
+    assert blocked.json()['code'] == 409
+    assert await Chapter.filter(id=chapter.id).exists()
+    await AiTask.filter(id=task.id).update(status=3)
+    deleted = await client.delete(f'/api/chapter/{chapter.id}')
+    assert deleted.json()['code'] == 0
+    assert not await Chapter.filter(id=chapter.id).exists()
 
 
 @pytest.mark.asyncio

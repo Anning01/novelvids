@@ -191,6 +191,16 @@ async def delete_chapter(chapter_id, novel_id):
     async with project_write(novel_id):
         chapter = await Chapter.get(id=chapter_id, novel_id=novel_id)
         project = await Novel.get(id=novel_id)
+        # 有进行中的任务时拒绝永久删除：任务跑到一半被打断会留下半成品记录。
+        for task in await AiTask.filter(status__in=[
+            TaskStatusEnum.pending, TaskStatusEnum.running, TaskStatusEnum.queued,
+        ]):
+            params = task.request_params or {}
+            if params.get("novel_id") == novel_id and (
+                params.get("chapter_id") == chapter_id
+                or task.task_type in {AiTaskTypeEnum.project_analysis, AiTaskTypeEnum.creation_agent}
+            ):
+                raise HTTPException(409, localized_message("本集仍有任务执行中，请等待完成或先取消"))
         scenes = await Scene.with_deleted().filter(chapter_id=chapter_id)
         videos = await Video.filter(scene__chapter_id=chapter_id)
         exports = await ChapterExport.filter(chapter_id=chapter_id, novel_id=novel_id).select_for_update()
@@ -237,23 +247,15 @@ async def delete_chapter(chapter_id, novel_id):
 async def _remove_chapter_assets(chapter, team_id):
     assets = await Asset.filter(novel_id=chapter.novel_id)
     variants = await AssetVariant.filter(asset__novel_id=chapter.novel_id)
-    referenced = {
-        ref["asset_id"] for row in [*assets, *variants] for ref in (row.metadata or {}).get(REFERENCE_KEY, [])
-        if isinstance(ref, dict) and isinstance(ref.get("asset_id"), int)
-        and ref["asset_id"] != (row.asset_id if isinstance(row, AssetVariant) else row.id)
-    }
     for asset in assets:
         chapters = normalize_source_chapters(asset.source_chapters)
         if chapter.number not in chapters:
             continue
         remaining = [number for number in chapters if number != chapter.number]
-        if (not remaining and not asset.is_global and asset.id not in referenced
-                and not await Scene.with_deleted().filter(assets__id=asset.id).exists()):
-            forms = await AssetVariant.with_deleted().filter(asset_id=asset.id)
-            await _delete_asset(asset, None, forms, team_id)
-        else:
-            await Asset.filter(id=asset.id).update(source_chapters=remaining,
-                last_updated_chapter=max(remaining, default=0), updated_at=now())
+        # 删章节永不真删资产：资产是用户花钱生成的，只解除本章归属，留在资产库里由用户自己决定。
+        # （此前会在「孤立 + 非全局 + 无引用 + 无分镜使用」时连带删资产，属数据风险，已移除。）
+        await Asset.filter(id=asset.id).update(source_chapters=remaining,
+            last_updated_chapter=max(remaining, default=0), updated_at=now())
     for variant in variants:
         numbers = normalize_source_chapters(variant.chapter_numbers)
         if chapter.number in numbers:
