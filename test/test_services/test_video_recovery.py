@@ -628,3 +628,53 @@ async def test_download_retry_pending_uses_short_initial_backoff():
     assert recovery.retry_delay(video, now, errors=0) == 10
     assert recovery.retry_delay(video, now, errors=1) == 20
     assert recovery.retry_delay(video, now, errors=2) == 40
+
+
+@pytest.mark.asyncio
+async def test_video_download_keeps_partial_on_http_error(monkeypatch, tmp_path):
+    from controllers.video import _download_video
+
+    directory = tmp_path / "videos"
+    directory.mkdir()
+    part_file = directory / ".88.mp4.part"
+    part_file.write_bytes(b"already-downloaded")
+    monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **options: real_client(
+            **options,
+            transport=httpx.MockTransport(lambda _: httpx.Response(403)),
+        ),
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await _download_video("https://cdn.example/expired.mp4", 88, keep_local=True)
+    assert part_file.read_bytes() == b"already-downloaded"
+    assert not (directory / "88.mp4").exists()
+
+
+@pytest.mark.asyncio
+async def test_video_download_reuses_existing_local_file(monkeypatch, tmp_path):
+    from controllers.video import _download_video
+
+    directory = tmp_path / "videos"
+    directory.mkdir()
+    saved = directory / "66.mp4"
+    saved.write_bytes(b"complete-video")
+    monkeypatch.setattr("controllers.video.settings.MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr("services.video.duration.measure_video_duration", lambda _path: 6.0)
+    monkeypatch.setattr(
+        "controllers.video.video_poster_service.extract_file_and_store",
+        AsyncMock(return_value={"poster_url": "/media/videos/posters/66-preview.webp"}),
+    )
+
+    def explode(**options):
+        raise AssertionError("download must not start when a local complete file exists")
+
+    monkeypatch.setattr(httpx, "AsyncClient", explode)
+    url, posters = await _download_video("https://cdn.example/clip.mp4", 66, keep_local=True)
+    assert url == "/media/videos/66.mp4"
+    assert posters["duration_seconds"] == 6.0
+    assert saved.read_bytes() == b"complete-video"
