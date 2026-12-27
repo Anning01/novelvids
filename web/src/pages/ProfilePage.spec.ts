@@ -379,7 +379,7 @@ describe('ProfilePage 个人中心（AIGC 创作者版）', () => {
     expect(wrapper.find('[role="dialog"][aria-label="账户余额充值"]').exists()).toBe(false)
   })
 
-  it('allows non-super admin to initiate wechat pay recharge order on top up modal', async () => {
+  it.each([null, '100.02'])('shows WeChat top-up with payable amount %s', async (payable) => {
     localStorage.setItem('novelvids_active_team', '10')
     const pinia = createPinia()
     const store = useAuthStore(pinia)
@@ -409,7 +409,8 @@ describe('ProfilePage 个人中心（AIGC 创作者版）', () => {
         team_id: 10,
         amount: 100,
         status: 'pending',
-        payment_method: 'wechat_native',
+        payment_method: payable ? 'mapay_wxpay' : 'wechat_native',
+        payable_amount: payable,
         code_url: 'weixin://wxpay/bizpayurl?pr=mock_123',
         created_at: new Date().toISOString(),
       },
@@ -437,6 +438,9 @@ describe('ProfilePage 个人中心（AIGC 创作者版）', () => {
     })
     expect(wrapper.find('.profile-qrcode-box').exists()).toBe(true)
     expect(wrapper.get('.profile-qrcode-order-no').text()).toContain('REC_TEST_123')
+    expect(wrapper.get('.profile-qrcode-amount').text()).toContain(payable ?? '100.00')
+    expect(wrapper.text().includes('到账 ¥100.00')).toBe(!!payable)
+    wrapper.unmount()
   })
 
   it('supports modal password change and logout in password mode', async () => {

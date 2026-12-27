@@ -222,6 +222,9 @@ class RechargeOrder(AbstractBaseModel):
     amount = fields.DecimalField(
         max_digits=18, decimal_places=2, description="充值金额（元）"
     )
+    payable_amount = fields.DecimalField(
+        max_digits=18, decimal_places=2, null=True, description="网关实需金额（元），为空时按充值金额支付"
+    )
     status = fields.CharField(
         max_length=20, default="pending", db_index=True, description="状态：pending/paid/expired/closed/failed/refunding/refunded/refund_closed"
     )

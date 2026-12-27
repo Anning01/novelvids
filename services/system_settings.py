@@ -44,6 +44,7 @@ SECRET_FIELDS: tuple[str, ...] = (
     "wxpay_private_key",
     "wxpay_public_key",
     "alipay_private_key",
+    "mapay_key",
     "alipay_public_key",
     "oss_access_key_secret",
     "s3_secret_access_key",
@@ -370,6 +371,17 @@ def default_system_settings() -> dict[str, Any]:
         "wxpay_public_key_id": getattr(settings, "WECHAT_PAY_PUBLIC_KEY_ID", "") or "",
         "wxpay_notify_url": getattr(settings, "WECHAT_PAY_NOTIFY_URL", "") or "",
 
+        "mapay_wxpay_enabled": False,
+        "mapay_alipay_enabled": False,
+        "mapay_api_base": "https://pay.mapay.cn/xpay/epay",
+        "mapay_payment_mode": "mapi",  # "mapi" (API 扫码优先) | "submit" (收银台跳转)
+        "mapay_pid": "",
+        "mapay_key": "",
+        "mapay_notify_url": "",
+        "mapay_return_url": "",
+        "mapay_wxpay_cid": "",
+        "mapay_alipay_cid": "",
+        "mapay_refund_enabled": False,
         "alipay_enabled": False,
         "alipay_mode": "precreate",  # "precreate" (当面付扫码) | "page" (电脑网站收银台)
         "alipay_app_id": "",
@@ -488,9 +500,9 @@ async def get_public_system_settings() -> dict[str, Any]:
     ]
     enabled_payment_methods: list[str] = []
     if raw.get("payment_enabled"):
-        if raw.get("wxpay_enabled"):
+        if raw.get("wxpay_enabled") or raw.get("mapay_wxpay_enabled"):
             enabled_payment_methods.append("wxpay")
-        if raw.get("alipay_enabled"):
+        if raw.get("alipay_enabled") or raw.get("mapay_alipay_enabled"):
             enabled_payment_methods.append("alipay")
 
     return {
@@ -545,6 +557,13 @@ async def is_team_model_config_enabled() -> bool:
 
 
 def _validate_settings_payload(merged: dict[str, Any]) -> None:
+    if merged.get("mapay_wxpay_enabled") or merged.get("mapay_alipay_enabled"):
+        from services.mapay import MaPay, MaPayError
+
+        try:
+            MaPay.from_settings(merged)
+        except MaPayError as exc:
+            raise HTTPException(400, str(exc)) from exc
     logo = str(merged.get("site_logo") or "")
     if len(logo) > 700_000:
         raise HTTPException(400, "站点 Logo 体积不能超过 500KB")

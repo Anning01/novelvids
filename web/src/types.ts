@@ -791,6 +791,7 @@ export interface RechargeOrder {
   out_trade_no: string
   team_id: number
   amount: number | string
+  payable_amount?: number | string | null
   status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
@@ -813,6 +814,7 @@ export interface RechargeOrderItem {
   username: string
   nickname: string
   amount: number | string
+  payable_amount?: number | string | null
   status: 'pending' | 'paid' | 'expired' | 'closed' | 'failed' | 'refunding' | 'refunded'
   payment_method: string
   code_url?: string | null
