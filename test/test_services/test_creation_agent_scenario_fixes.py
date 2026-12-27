@@ -957,6 +957,27 @@ def test_current_storyboard_structure_tolerates_reordered_entity_reference_heade
     assert parsed is not None
 
 
+@pytest.mark.parametrize("blocking_map", [None, {}, {"assets": [], "cameras": []}])
+def test_current_storyboard_structure_treats_empty_blocking_map_as_absent(blocking_map):
+    from prompts.storyboard import CINEMATIC_STORYBOARD_STRATEGY
+    from services.creation_agent.prompt_edits import current_storyboard_structure
+
+    params = {
+        "sequence": 1, "description": "推门", "duration": "5s",
+        "shot_size_and_camera": "全景", "visual_style": "写实", "effect_restrictions": [],
+        "time_setting": "夜", "environment": "走廊", "spatial_relationships": "无",
+        "visual_prose": "人走过来", "actions": ["0s-5s: 人走过来"], "format_and_look": "35mm",
+        "lenses_and_filtration": "无", "lighting_and_atmosphere": "顶光", "grade_and_palette": "青灰",
+        "camera_movement": "固定", "sound_design": "风声", "transition": "切",
+        "rendering_version": "agent-skills-v1", "blocking_map": blocking_map,
+    }
+    parsed = current_storyboard_structure(
+        prompt=None, params=params, sequence=1, description="推门", duration=5.0,
+        entities=[], strategy=CINEMATIC_STORYBOARD_STRATEGY,
+    )
+    assert parsed is not None
+
+
 @pytest.mark.asyncio
 async def test_create_scene_preserves_single_explicit_location_while_pruning_unmentioned_characters():
     service, scene, hero, _, _ = await crud()
