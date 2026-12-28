@@ -122,9 +122,16 @@ def _validate_video_pricing(pricing: dict, model_type, instance=None) -> None:
     default_unit = VIDEO_PRICING.get(model_key, {}).get("billing_unit", "token")
     if is_synced:
         tariff = instance.pricing or {}
+        base_tariff = getattr(instance, "platform_pricing", None) or tariff
         default_unit = tariff.get("billing_unit", default_unit)
-        if tariff.get("reference_video_rounding") == "nearest_second" and "reference_video_rounding" not in pricing:
+        if base_tariff.get("reference_video_rounding") == "nearest_second" and "reference_video_rounding" not in pricing:
             pricing["reference_video_rounding"] = "nearest_second"
+        if (
+            base_tariff.get("reference_video_free") is True
+            and "video_reference_prices" not in pricing
+            and "reference_video_free" not in pricing
+        ):
+            pricing["reference_video_free"] = True
     billing_unit = pricing.get("billing_unit") or default_unit
     pricing["billing_unit"] = billing_unit
     if billing_unit not in {"token", "second", "per_video"}:

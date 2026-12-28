@@ -1,4 +1,5 @@
 import { modelDuration } from '@/shared/videoDuration'
+import { matchSupportedOption } from '@/shared/modelPricing'
 import type { Scene, VideoGenerationCapabilities, VideoGenerationModel } from '@/types'
 
 export const SHOT_ASPECT_RATIOS = ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9', 'adaptive'] as const
@@ -72,8 +73,11 @@ export function normalizeShotConfig(
   const savedResolution = stringValue(workbench.resolution)
   const aspectRatio = ratios.includes(savedRatio) ? savedRatio
     : ratios.includes(projectDefaults.aspectRatio) ? projectDefaults.aspectRatio : caps?.default_aspect_ratio ?? '9:16'
-  const resolution = resolutions.includes(savedResolution) ? savedResolution
-    : resolutions.includes(projectDefaults.resolution) ? projectDefaults.resolution : caps?.default_resolution ?? '720p'
+  const resolution = matchSupportedOption(resolutions, savedResolution)
+    ?? matchSupportedOption(resolutions, projectDefaults.resolution)
+    ?? matchSupportedOption(resolutions, caps?.default_resolution)
+    ?? caps?.default_resolution
+    ?? '720p'
   return {
     duration: normalizeShotDuration(Number(scene.duration ?? 6), caps, resolution),
     aspectRatio,
@@ -108,11 +112,11 @@ export function shotGenerationOptions(
   const ratios = capabilities?.aspect_ratios_by_mode[generationMode]
     || capabilities?.aspect_ratios
     || [...SHOT_ASPECT_RATIOS]
-  const resolution = !capabilities || capabilities.resolutions.includes(config.resolution)
+  const resolution = !capabilities
     ? config.resolution
-    : capabilities.resolutions.includes(capabilities.default_resolution)
-      ? capabilities.default_resolution
-      : capabilities.resolutions[0]
+    : matchSupportedOption(capabilities.resolutions, config.resolution)
+      ?? matchSupportedOption(capabilities.resolutions, capabilities.default_resolution)
+      ?? capabilities.resolutions[0]
   const aspectRatio = ratios.includes(config.aspectRatio)
     ? config.aspectRatio
     : ratios.includes(capabilities?.default_aspect_ratio || '')

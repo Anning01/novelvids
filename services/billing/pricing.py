@@ -130,7 +130,10 @@ def compute_image_cost(image_count: int, clarity: str | None, pricing: dict | No
     prices = pricing.get("prices") or {}
     if not isinstance(prices, dict):
         return Decimal("0")
-    key = clarity if clarity in prices else ("default" if "default" in prices else None)
+    key = clarity if clarity in prices else next(
+        (k for k in prices if str(k).lower() == str(clarity or "").lower()),
+        "default" if "default" in prices else None,
+    )
     if key is None:
         return Decimal("0")
     return _money(_as_decimal(prices[key]) * Decimal(int(image_count or 0)) * _discount(pricing))
@@ -189,6 +192,7 @@ def compute_video_cost(
         return Decimal("0")
     if pricing.get("billing_unit") == "per_video":
         return _money(video_count * _as_decimal(output_prices[res_key]) * _discount(pricing))
+    ref_video_free = pricing.get("reference_video_free") is True
     reference_prices = pricing.get("video_reference_prices") or output_prices
     if not isinstance(reference_prices, dict):
         reference_prices = output_prices
@@ -200,19 +204,21 @@ def compute_video_cost(
     if pricing.get("billing_unit") == "second":
         output_cost = _as_decimal(output_prices[res_key]) * _as_decimal(seconds)
         input_video_cost = Decimal("0")
-        if has_video_reference and ref_key is not None and ref_key in reference_prices:
+        if has_video_reference and not ref_video_free and ref_key is not None and ref_key in reference_prices:
             reference_seconds = _as_decimal(input_video_seconds)
             if pricing.get("reference_video_rounding") == "nearest_second":
                 reference_seconds = reference_seconds.to_integral_value(rounding=ROUND_HALF_UP)
             input_video_cost = _as_decimal(reference_prices[ref_key]) * reference_seconds
         return _money((output_cost + input_video_cost) * _discount(pricing) + image_cost)
 
-    prices = reference_prices if has_video_reference else output_prices
-    active_key = ref_key if has_video_reference else res_key
+    effective_has_video_ref = bool(has_video_reference and not ref_video_free)
+    prices = reference_prices if effective_has_video_ref else output_prices
+    active_key = ref_key if effective_has_video_ref else res_key
     if active_key is None or active_key not in prices:
         return Decimal("0")
     tokens_per_second = TOKENS_PER_SECOND.get(str(resolution or "").lower(), 0)
-    total_seconds = _as_decimal(seconds) + _as_decimal(input_video_seconds)
+    billed_input_seconds = _as_decimal(input_video_seconds) if effective_has_video_ref else Decimal("0")
+    total_seconds = _as_decimal(seconds) + billed_input_seconds
     tokens = Decimal(tokens_per_second) * total_seconds
     token_cost = (
         _as_decimal(prices[active_key])

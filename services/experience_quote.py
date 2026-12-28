@@ -12,7 +12,14 @@ from config import settings
 from controllers.config import ai_model_config_controller
 from prompts.experience import render_named_references, with_references
 from schemas.experience import ExperienceQuoteIn, ExperienceGenerateIn
-from services.billing.pricing import image_price_tier, compute_image_cost, compute_input_image_cost, compute_video_cost, TOKENS_PER_SECOND
+from services.billing.pricing import (
+    compute_image_cost,
+    compute_image_token_cost,
+    compute_input_image_cost,
+    compute_video_cost,
+    image_price_tier,
+    TOKENS_PER_SECOND,
+)
 from services.image_generation.capabilities import validate_selection as image_selection
 from services.video.capabilities import capabilities_for_config, validate_selection as video_selection
 from services.video.reference_media import reference_mention_syntax, select_referenced_media
@@ -31,13 +38,66 @@ class ClipQuote(BaseModel):
     note: str = ''
 
 
-def _price(pricing, kind, tier):
-    if not isinstance(pricing, dict) or pricing.get('type') != kind or tier not in (pricing.get('prices') or {}):
+def _resolve_tier_key(prices: object, tier: object) -> str | None:
+    if not isinstance(prices, dict):
+        return None
+    if tier in prices:
+        return tier
+    target = str(tier or '').lower()
+    return next((k for k in prices if str(k).lower() == target), None)
+
+
+def _validate_image_token_pricing(pricing) -> dict:
+    if not isinstance(pricing, dict) or pricing.get('type') != 'image' or pricing.get('billing_unit') != 'token':
         raise ValueError(localized_message('当前模型尚未配置该档位价格，请联系管理员'))
     if pricing.get('currency', 'CNY') != 'CNY':
         raise ValueError(localized_message('当前价格币种无法与人民币余额核对，请联系管理员'))
     try:
-        value = Decimal(str(pricing['prices'][tier]))
+        out_price = Decimal(str(pricing.get('output_price_per_1m', 0)))
+        discount = Decimal(str(pricing['discount'] if pricing.get('discount') is not None else 1))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValueError(localized_message('模型价格配置无效，请联系管理员')) from None
+    if not out_price.is_finite() or out_price < 0 or not discount.is_finite() or discount <= 0:
+        raise ValueError(localized_message('模型价格配置无效，请联系管理员'))
+    fee = pricing.get('input_image')
+    if fee is not None:
+        try:
+            unit = Decimal(str(fee['price_per_image']))
+            free = Decimal(str(fee.get('first_free', 0)))
+        except (InvalidOperation, TypeError, ValueError, KeyError):
+            raise ValueError(localized_message('参考图片价格配置无效，请联系管理员')) from None
+        if not unit.is_finite() or unit < 0 or not free.is_finite() or free < 0 or free != free.to_integral_value():
+            raise ValueError(localized_message('参考图片价格配置无效，请联系管理员'))
+    return pricing
+
+
+def _estimate_single_image_cost(pricing, selected, input_image_count: int = 0) -> tuple[Decimal, Decimal, dict]:
+    if isinstance(pricing, dict) and pricing.get('billing_unit') == 'token':
+        validated = _validate_image_token_pricing(pricing)
+        clarity_upper = str(getattr(selected, 'clarity', '') or '').upper()
+        approx_out_tokens = 4096 if clarity_upper == '4K' else 2048 if clarity_upper == '2K' else 1290
+        usage = {'input_tokens': 0, 'output_tokens': approx_out_tokens}
+        total = compute_image_token_cost(usage, validated) + compute_input_image_cost(input_image_count, validated)
+        undiscounted = {**validated, 'discount': 1}
+        original = compute_image_token_cost(usage, undiscounted) + compute_input_image_cost(input_image_count, undiscounted)
+        return total, original, validated
+    tier = image_price_tier(pricing, selected)
+    validated = _price(pricing, 'image', tier)
+    total = compute_image_cost(1, tier, validated) + compute_input_image_cost(input_image_count, validated)
+    undiscounted = {**validated, 'discount': 1}
+    original = compute_image_cost(1, tier, undiscounted) + compute_input_image_cost(input_image_count, undiscounted)
+    return total, original, validated
+
+
+def _price(pricing, kind, tier):
+    prices = pricing.get('prices') if isinstance(pricing, dict) else None
+    tier_key = _resolve_tier_key(prices, tier)
+    if not isinstance(pricing, dict) or pricing.get('type') != kind or tier_key is None:
+        raise ValueError(localized_message('当前模型尚未配置该档位价格，请联系管理员'))
+    if pricing.get('currency', 'CNY') != 'CNY':
+        raise ValueError(localized_message('当前价格币种无法与人民币余额核对，请联系管理员'))
+    try:
+        value = Decimal(str(prices[tier_key]))
         discount = Decimal(str(pricing['discount'] if pricing.get('discount') is not None else 1))
     except (InvalidOperation, TypeError, ValueError):
         raise ValueError(localized_message('模型价格配置无效，请联系管理员')) from None
@@ -89,7 +149,7 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
             selected = video_selection(caps, generation_mode='reference', resolution=payload.resolution,
                 aspect_ratio=payload.aspect_ratio, duration=payload.duration, output_format=None, generate_audio=None)
             pricing = _price(config.pricing, 'video', selected.resolution)
-            if pricing.get('billing_unit') not in {'second', 'per_video'} and selected.resolution not in TOKENS_PER_SECOND:
+            if pricing.get('billing_unit') not in {'second', 'per_video'} and str(selected.resolution).lower() not in TOKENS_PER_SECOND:
                 raise ValueError(localized_message('当前档位无法计算预计价格，请联系管理员'))
             references = resolve_clip_references(payload)
             videos = [item for item in references if item.type == 'video']
@@ -125,7 +185,7 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
             if pricing.get("billing_unit") != "per_video" and any(item.duration is None or not math.isfinite(item.duration) or item.duration <= 0 for item in videos):
                 raise ValueError(localized_message('参考视频时长尚未确认，暂时无法报价'))
             reference_prices = pricing.get('video_reference_prices')
-            if videos and reference_prices:
+            if videos and reference_prices and pricing.get('reference_video_free') is not True:
                 _price({**pricing, 'prices': reference_prices}, 'video', selected.resolution)
             input_seconds = sum(item.duration or 0 for item in videos)
             total = compute_video_cost(payload.duration, selected.resolution, pricing,
@@ -136,25 +196,17 @@ async def clip_quote(payload: ExperienceQuoteIn | ExperienceGenerateIn, ctx: Aut
                 input_video_seconds=input_seconds, has_video_reference=bool(videos),
                 input_image_count=image_count)
         else:
-            selected = image_selection(config.image_model_type, clarity=payload.resolution, aspect_ratio=payload.aspect_ratio,
+            selected = image_selection(config, clarity=payload.resolution, aspect_ratio=payload.aspect_ratio,
                 output_format=payload.output_format, generation_count=1, frame_count=payload.frame_count, frame_duration_ms=payload.frame_duration_ms)
-            tier = image_price_tier(config.pricing, selected)
-            image_pricing = _price(config.pricing, 'image', tier)
             references = resolve_clip_references(payload)
             input_image_count = sum(item.type == 'image' for item in references)
-            total = compute_image_cost(1, tier, image_pricing) + compute_input_image_cost(input_image_count, image_pricing)
-            pricing_undiscounted = {**image_pricing, 'discount': 1}
-            original_total = compute_image_cost(1, tier, pricing_undiscounted) + compute_input_image_cost(input_image_count, pricing_undiscounted)
+            total, original_total, image_pricing = _estimate_single_image_cost(config.pricing, selected, input_image_count)
         if payload.mode == 'reference':
             reference_config = await ai_model_config_controller.get_active(2, reference_image_config_id, team_id=ctx.team_id)
-            reference_selection = image_selection(reference_config.image_model_type, clarity=None, aspect_ratio=payload.aspect_ratio,
+            reference_selection = image_selection(reference_config, clarity=None, aspect_ratio=payload.aspect_ratio,
                 output_format='png', generation_count=1)
-            ref_tier = image_price_tier(reference_config.pricing, reference_selection)
-            ref_pricing = _price(reference_config.pricing, 'image', ref_tier)
-            reference_total = compute_image_cost(1, ref_tier, ref_pricing)
+            reference_total, reference_original, _ = _estimate_single_image_cost(reference_config.pricing, reference_selection, 0)
             total += reference_total
-            ref_undiscounted = {**ref_pricing, 'discount': 1}
-            reference_original = compute_image_cost(1, ref_tier, ref_undiscounted)
             original_total += reference_original
         if not total.is_finite() or total < 0:
             raise ValueError(localized_message('无法确认预计价格，请联系管理员'))

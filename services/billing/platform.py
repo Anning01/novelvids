@@ -81,9 +81,16 @@ def estimate_platform_cost(config, billing_type: str, owner: dict) -> Decimal:
                 input_image_count=int(owner.get("input_image_count") or 0),
             )
         if billing_type == "image":
+            img_count = int(owner.get("image_count") or 1)
+            in_imgs = int(owner.get("input_image_count") or 0)
+            if pricing.get("billing_unit") == "token":
+                from services.billing.pricing import compute_image_token_cost
+                clarity_upper = str(owner.get("clarity") or "").upper()
+                approx_out = (4096 if clarity_upper == "4K" else 2048 if clarity_upper == "2K" else 1290) * img_count
+                return compute_image_token_cost({"output_tokens": approx_out}, pricing) + compute_input_image_cost(in_imgs, pricing)
             return compute_image_cost(
-                int(owner.get("image_count") or 1), owner.get("clarity"), pricing,
-            ) + compute_input_image_cost(int(owner.get("input_image_count") or 0), pricing)
+                img_count, owner.get("clarity"), pricing,
+            ) + compute_input_image_cost(in_imgs, pricing)
         if billing_type in {"audio_enhancement", "drama_dubbing"}:
             secs = float(owner.get("duration_seconds") or _owner_seconds(owner) or 0)
             return compute_seed_audio_cost(secs, pricing, expected_type=billing_type) if secs > 0 else Decimal("0")

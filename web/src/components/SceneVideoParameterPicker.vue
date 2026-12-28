@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { maxVideoDuration, modelDuration } from '@/shared/videoDuration'
+import { matchSupportedOption } from '@/shared/modelPricing'
 import { tr } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { ChevronDown, ChevronUp, Clock, Volume2 } from 'lucide-vue-next'
@@ -73,9 +74,11 @@ const selectedRatio = computed(() => supportedRatios.value.includes(props.aspect
     ? capabilities.value?.default_aspect_ratio || supportedRatios.value[0] || 'adaptive'
     : supportedRatios.value[0] || 'adaptive')
 
-const selectedResolution = computed(() => capabilities.value?.resolutions.includes(props.resolution)
-  ? props.resolution
-  : capabilities.value?.default_resolution || capabilities.value?.resolutions[0] || '720p')
+const selectedResolution = computed(() => matchSupportedOption(capabilities.value?.resolutions, props.resolution)
+  ?? matchSupportedOption(capabilities.value?.resolutions, capabilities.value?.default_resolution)
+  ?? capabilities.value?.default_resolution
+  ?? capabilities.value?.resolutions[0]
+  ?? '720p')
 
 const supportedFormats = computed(() => capabilities.value?.output_formats?.length
   ? capabilities.value.output_formats.map(f => f.toLowerCase())

@@ -85,3 +85,42 @@ it('rounds the total reference duration once when the video tariff requires whol
   expect(estimateVideoCost(jm, '720p', 4, true, 4.5)).toBe(2.25)
   expect(estimateVideoCost(pricing, '720p', 4, true, 4.8)).toBe(2.2)
 })
+
+it('matches resolution case-insensitively, honors reference_video_free, and applies 1.2x multiplier once', () => {
+  const pricing: ModelPricing = {
+    type: 'video',
+    currency: 'CNY',
+    billing_unit: 'second',
+    reference_video_rounding: 'nearest_second',
+    prices: { '720p': 0.18, '1080p': 0.36 },
+    video_reference_prices: { '720p': 0.18, '1080p': 0.36 },
+    input_image: { first_free: 2, price_per_image: 0.2 },
+  }
+  expect(estimateVideoCost(pricing, '720P', 15, false, 0, 2)).toBeCloseTo(2.7)
+  expect(estimateVideoCost({ ...pricing, discount: 1.2 }, '720P', 15, false, 0, 2)).toBeCloseTo(3.24)
+  // 15*0.18 (2.70) + round(4.6)*0.18 (0.90) + (5-2)*0.20 (0.60) = 4.20; * 1.2 = 5.04
+  expect(estimateVideoCost({ ...pricing, discount: 1.2 }, '720P', 15, true, 4.6, 5)).toBeCloseTo(5.04)
+
+  const freeRefSecond: ModelPricing = {
+    type: 'video',
+    currency: 'CNY',
+    billing_unit: 'second',
+    prices: { '720p': 0.18 },
+    reference_video_free: true,
+    input_image: { first_free: 2, price_per_image: 0.2 },
+    discount: 1.2,
+  }
+  // 参考视频免费，仅计 (15*0.18 + (3-2)*0.20) * 1.2 = 2.90 * 1.2 = 3.48
+  expect(estimateVideoCost(freeRefSecond, '720P', 15, true, 8, 3)).toBeCloseTo(3.48)
+
+  const freeRefToken: ModelPricing = {
+    type: 'video',
+    currency: 'CNY',
+    billing_unit: 'token',
+    prices: { '720p': 23 },
+    reference_video_free: true,
+  }
+  expect(estimateVideoCost(freeRefToken, '720P', 10, true, 6, 0)).toBeCloseTo(
+    estimateVideoCost(freeRefToken, '720p', 10, false, 0, 0),
+  )
+})

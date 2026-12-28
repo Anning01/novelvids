@@ -202,3 +202,55 @@ def test_pro_layer_pixel_receipt_bills_references_once():
                               "input_image_count": 2}, pricing) == Decimal(".235")
     with pytest.raises(ValueError):
         pixel_receipt_cost({"image_count": 1, "input_image_count": 0}, pricing)
+
+
+def test_compute_video_cost_c26_15s_matrix_with_multiplier_ref_video_and_paid_images():
+    from services.platform.catalog import public_tariff
+
+    base_pricing = {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "reference_video_rounding": "nearest_second",
+        "prices": {"720p": 0.18, "1080p": 0.36},
+        "video_reference_prices": {"720p": 0.18, "1080p": 0.36},
+        "input_image": {"first_free": 2, "price_per_image": 0.20},
+    }
+    # 15s * 0.18 = 2.70（含 2 张免费参考图以内不加收）
+    assert compute_video_cost(15, "720P", base_pricing, input_image_count=2) == Decimal("2.700000")
+    # 倍率 1.2x：2.70 * 1.2 = 3.24（只乘一次）
+    assert compute_video_cost(15, "720P", {**base_pricing, "discount": 1.2}, input_image_count=2) == Decimal("3.240000")
+    # 含 4.6s 参考视频（四舍五入按 5s 计 = 0.90）+ 5 张参考图（超 3 张 = 0.60）：(2.70 + 0.90 + 0.60) = 4.20；1.2x = 5.04
+    assert compute_video_cost(
+        15, "720p", base_pricing, input_video_seconds=4.6, has_video_reference=True, input_image_count=5
+    ) == Decimal("4.200000")
+    assert compute_video_cost(
+        15, "720p", {**base_pricing, "discount": 1.2}, input_video_seconds=4.6, has_video_reference=True, input_image_count=5
+    ) == Decimal("5.040000")
+
+    # 上游标记 reference_video_free=True 时：同步保留标记，且参考视频不重复计费
+    free_ref_raw = {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "second",
+        "prices": {"720p": 0.18},
+        "reference_video_free": True,
+        "input_image": {"first_free": 2, "price_per_image": 0.20},
+    }
+    synced_tariff = public_tariff(free_ref_raw)
+    assert synced_tariff.get("reference_video_free") is True
+    assert compute_video_cost(
+        15, "720p", synced_tariff, input_video_seconds=8.0, has_video_reference=True, input_image_count=4
+    ) == Decimal("3.100000")
+
+    # token 计费下 reference_video_free=True 同样不累加参考视频秒数
+    free_ref_token = {
+        "type": "video",
+        "currency": "CNY",
+        "billing_unit": "token",
+        "prices": {"720p": 23.0},
+        "reference_video_free": True,
+    }
+    assert compute_video_cost(
+        10, "720P", free_ref_token, input_video_seconds=6.0, has_video_reference=True
+    ) == compute_video_cost(10, "720p", free_ref_token, has_video_reference=False)

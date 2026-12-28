@@ -195,3 +195,95 @@ async def test_clip_reference_limits_follow_synced_video_model(configured):
         with pytest.raises(HTTPException) as error:
             await create_clip(invalid, AuthContext())
         assert error.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_quote_handles_case_insensitive_resolution_reference_video_free_and_markup():
+    from models.config import AiModelConfig
+
+    config = await AiModelConfig.create(
+        task_type=4,
+        task_types=[4],
+        name='Wan 2.6',
+        video_model_type='wan_3',
+        api_protocol='dashscope',
+        model='wan-2.6',
+        base_url='https://dashscope.aliyuncs.com/api/v1',
+        api_key='test',
+        is_active=True,
+        pricing={
+            'type': 'video',
+            'currency': 'CNY',
+            'billing_unit': 'second',
+            'prices': {'480p': 0.10, '720p': 0.18, '1080p': 0.36},
+            'reference_video_free': True,
+            'input_image': {'first_free': 2, 'price_per_image': 0.20},
+            'discount': 1.2,
+        },
+    )
+    refs = [
+        VideoReferenceMedia(type='video', url='/media/ref.mp4', mention_name='视频1', duration=5),
+        VideoReferenceMedia(type='image', url='/media/1.png', mention_name='图片1'),
+        VideoReferenceMedia(type='image', url='/media/2.png', mention_name='图片2'),
+        VideoReferenceMedia(type='image', url='/media/3.png', mention_name='图片3'),
+    ]
+    req = ExperienceQuoteIn(
+        task_type='video',
+        mode='direct',
+        model_config_id=config.id,
+        aspect_ratio='16:9',
+        resolution='720p',
+        duration=15,
+        prompt='@{视频1} @{图片1} @{图片2} @{图片3}',
+        reference_media=refs,
+        reference_binding='mentions',
+    )
+    quote = await clip_quote(req, AuthContext())
+    assert quote.allowed
+    # 15 * 0.18 = 2.70；参考视频免费 +0；3 张图超 1 张 = +0.20；合计 2.90 * 1.2 = 3.48
+    assert quote.estimated_cost == Decimal('3.480000')
+    assert quote.original_cost == Decimal('3.480000')
+
+
+@pytest.mark.asyncio
+async def test_image_quote_supports_token_billing_paid_reference_images_and_multiplier():
+    from models.config import AiModelConfig
+
+    config = await AiModelConfig.create(
+        task_type=2,
+        task_types=[2],
+        name='Gemini Token Image',
+        image_model_type='gpt_image_2',
+        model='gemini-image-token',
+        base_url='https://provider.example/v1',
+        api_key='test',
+        is_active=True,
+        pricing={
+            'type': 'image',
+            'currency': 'CNY',
+            'billing_unit': 'token',
+            'input_price_per_1m': 2.0,
+            'output_price_per_1m': 100.0,
+            'input_image': {'first_free': 1, 'price_per_image': 0.05},
+            'discount': 1.2,
+        },
+    )
+    refs = [
+        VideoReferenceMedia(type='image', url='/media/a.png', mention_name='图片1'),
+        VideoReferenceMedia(type='image', url='/media/b.png', mention_name='图片2'),
+        VideoReferenceMedia(type='image', url='/media/c.png', mention_name='图片3'),
+    ]
+    req = ExperienceQuoteIn(
+        task_type='image',
+        mode='direct',
+        model_config_id=config.id,
+        aspect_ratio='1:1',
+        resolution='2K',
+        prompt='@{图片1} @{图片2} @{图片3}',
+        reference_media=refs,
+        reference_binding='mentions',
+    )
+    quote = await clip_quote(req, AuthContext())
+    assert quote.allowed
+    # 2K approx 2048 out tokens * 100 / 1e6 = 0.2048；超 2 张参考图 * 0.05 = 0.10；(0.2048 + 0.10) * 1.2 = 0.36576
+    assert quote.estimated_cost == Decimal('0.365760')

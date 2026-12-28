@@ -6,7 +6,7 @@ import { skillsApi } from '@/features/creation-agent/skillsApi'
 import ImageModelSelect from '@/components/ImageModelSelect.vue'
 import StoryboardGeneratePanel, { type StoryboardGenerateConfirmPayload } from '@/components/StoryboardGeneratePanel.vue'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
-import { estimateVideoCost } from '@/shared/modelPricing'
+import { estimateVideoCost, matchSupportedOption } from '@/shared/modelPricing'
 import { money } from '@/features/billing/recordDisplay'
 import { tr } from '@/i18n'
 import VideoEnhanceButton from '@/features/video-export/VideoEnhanceButton.vue'
@@ -173,7 +173,7 @@ const stageModelId = ref('')
 const sheetModelId = ref('')
 const generateBlockingMaps = ref(false)
 const shotDurationMax = ref(15)
-const autoOptimizeVideoPrompts = ref(true)
+const autoOptimizeVideoPrompts = ref(false)
 const regenerateSetupOpen = ref(false)
 const storyboardExtraOptions = ref<{ videoModelConfigId?: number; shotDurationMax?: number; autoOptimizeVideoPrompts?: boolean }>({})
 const updatingSheetOptions = ref(false)
@@ -532,7 +532,7 @@ const batchVideoSceneOptions = computed<BatchVideoSceneOption[]>(() => scenes.va
     ),
     inputImageCount: draft.videoGenerationMode === 'keyframes'
       ? Number(Boolean(draft.firstFrameUrl)) + Number(Boolean(draft.lastFrameUrl))
-      : videoInputImageReferences(scene).length,
+      : videoInputImageReferences(scene, Infinity).length,
     disabled: Boolean(disabledReason),
     disabledReason,
   }
@@ -774,9 +774,9 @@ function canGenerateSceneVideo(scene: Scene) {
 function modelResolution(model: VideoGenerationModel | null) {
   if (!model) return project.value?.resolution || '720p'
   const projectResolution = project.value?.resolution || ''
-  return model.capabilities.resolutions.includes(projectResolution)
-    ? projectResolution
-    : model.capabilities.default_resolution
+  return matchSupportedOption(model.capabilities.resolutions, projectResolution)
+    ?? matchSupportedOption(model.capabilities.resolutions, model.capabilities.default_resolution)
+    ?? model.capabilities.default_resolution
 }
 
 function modelAspectRatio(model: VideoGenerationModel, mode: SceneDraft['videoGenerationMode']) {
@@ -789,7 +789,8 @@ function modelAspectRatio(model: VideoGenerationModel, mode: SceneDraft['videoGe
 
 function sceneResolution(scene: Scene, model: VideoGenerationModel | null = selectedVideoModelConfig.value) {
   const saved = draftFor(scene).videoResolution
-  if (model?.capabilities.resolutions.includes(saved)) return saved
+  const matched = matchSupportedOption(model?.capabilities.resolutions, saved)
+  if (matched) return matched
   return modelResolution(model)
 }
 

@@ -292,11 +292,7 @@ class SceneController(CRUDBase[Scene, SceneCreate, SceneUpdate]):
                 novel_updates.append("shot_duration_max")
             if novel_updates:
                 await chapter.novel.save(update_fields=[*novel_updates, "updated_at"], using_db=connection)
-            should_fuse_optimizer = (
-                auto_optimize_video_prompts
-                if auto_optimize_video_prompts is not None
-                else (video_model_config_id is not None)
-            )
+            should_fuse_optimizer = bool(auto_optimize_video_prompts)
             if should_fuse_optimizer and video_model is not None:
                 from services.creation_agent.video_optimizer import optimizer_for_config
                 optimizer = optimizer_for_config(video_model)

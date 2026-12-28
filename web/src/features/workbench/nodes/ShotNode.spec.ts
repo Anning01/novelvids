@@ -332,3 +332,90 @@ it('keeps 45 seconds through canvas save, scene reload and video submission', as
   expect(wrapper.get('header').text()).toContain('图片 0/9 · 视频 0/0 · 音频 0/3')
   wrapper.unmount()
 })
+
+it('includes referenced video duration and only referenced images in ShotNode estimated cost', () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useWorkbenchStore()
+  const registry = createWorkbenchPromptActionRegistry()
+  const prevShot: Scene = { id: 1, chapter_id: 10, sequence: 1, duration: 5, created_at: '', updated_at: '' }
+  const target: Scene = {
+    id: 2,
+    chapter_id: 10,
+    sequence: 2,
+    duration: 15,
+    prompt: '接续 @{参考视频:%2Fmedia%2Fvideos%2Fshot1.mp4} 与 @{参考图片:%2Fmedia%2Fimg1.png} @{参考图片:%2Fmedia%2Fimg2.png} @{参考图片:%2Fmedia%2Fimg3.png}',
+    metadata: {
+      video_reference_media: [
+        { type: 'video', url: '/media/videos/shot1.mp4', mention_url: '/media/videos/shot1.mp4', name: '镜头 01', duration: 5 },
+        { type: 'image', url: '/media/img1.png', mention_url: '/media/img1.png', name: '图1' },
+        { type: 'image', url: '/media/img2.png', mention_url: '/media/img2.png', name: '图2' },
+        { type: 'image', url: '/media/img3.png', mention_url: '/media/img3.png', name: '图3' },
+        { type: 'image', url: '/media/unreferenced.png', mention_url: '/media/unreferenced.png', name: '未引用图' },
+      ],
+    },
+    created_at: '',
+    updated_at: '',
+  }
+  store.chapter = { id: 10, novel_id: 1, number: 1, name: '第一章', content: '', created_at: '', updated_at: '' }
+  store.scenes = [prevShot, target]
+  store.videos = {
+    1: [{ id: 501, scene_id: 1, model_type: 1, status: TaskStatusEnum.COMPLETED, url: '/media/videos/shot1.mp4', metadata: { duration: 5 }, created_at: '', updated_at: '' }],
+    2: [],
+  }
+  store.rebuildGraph()
+  const models: VideoGenerationModel[] = [{
+    config_id: 9,
+    name: 'C 2.6',
+    model: 'c-2.6',
+    model_type: 'wan_3',
+    concurrency: 1,
+    capabilities: {
+      resolutions: ['480P', '720P', '1080P'],
+      default_resolution: '1080P',
+      aspect_ratios: ['16:9', '9:16'],
+      aspect_ratios_by_mode: {},
+      default_aspect_ratio: '9:16',
+      generation_modes: ['reference'],
+      duration_min: 4,
+      duration_max: 30,
+      output_formats: ['mp4'],
+      default_output_format: 'mp4',
+      max_reference_images: 10,
+      max_reference_videos: 5,
+      max_reference_audios: 5,
+      reference_video_total_duration_max: 30,
+    } as never,
+    pricing: {
+      type: 'video',
+      currency: 'CNY',
+      billing_unit: 'second',
+      prices: { '720p': 0.18, '1080p': 0.36 },
+      video_reference_prices: { '720p': 0.18, '1080p': 0.36 },
+      input_image: { first_free: 2, price_per_image: 0.2 },
+      discount: 1.2,
+    },
+  }]
+  const wrapper = mount(ShotNode, {
+    props: {
+      id: 'shot-2',
+      type: 'shot',
+      data: {
+        scene: target,
+        videos: [],
+        videoModelOptions: models,
+        project_defaults: { aspectRatio: '9:16', resolution: '720p' },
+        generate_capability: true,
+      },
+    } as never,
+    global: {
+      plugins: [pinia],
+      provide: { [workbenchPromptActionRegistryKey as symbol]: registry },
+      stubs: { WorkbenchNodeFrame: frameStub, WorkbenchVideoMedia: videoStub },
+    },
+  })
+  const action = registry.actions.get('shot-2')![0]!
+  // 720p matched to 720P (not 1080P): (15*0.18 + 5*0.18 + (3-2)*0.20) * 1.2 = (2.70 + 0.90 + 0.20) * 1.2 = 4.56
+  expect(action.cost?.value).toBeCloseTo(4.56)
+  wrapper.unmount()
+})
