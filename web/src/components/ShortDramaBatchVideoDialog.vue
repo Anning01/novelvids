@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { modelDuration } from '@/shared/videoDuration'
 import BillingPriceTag from '@/components/BillingPriceTag.vue'
-import { estimateVideoCost } from '@/shared/modelPricing'
+import { estimateVideoCost, matchSupportedOption } from '@/shared/modelPricing'
 import { tr } from '@/i18n'
 
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -110,9 +110,21 @@ const selectedGenerationScenes = computed(() => {
     .map(scene => ({ ...scene, duration: modelDuration(scene.duration, model.capabilities, selectedResolution.value) }))
 })
 const totalDuration = computed(() => selectedGenerationScenes.value.reduce((sum, scene) => sum + scene.duration, 0))
-const estimatedTotal = computed(() => selectedGenerationScenes.value.reduce((sum, scene) => sum + estimateVideoCost(
-  selectedModel.value?.pricing, selectedResolution.value, scene.duration, Boolean(scene.hasVideoReference), scene.inputVideoSeconds ?? 0, scene.inputImageCount ?? 0,
-), 0))
+const estimatedTotal = computed(() => selectedGenerationScenes.value.reduce((sum, scene) => {
+  const maxRefImages = selectedModel.value?.capabilities.max_reference_images
+  const rawImageCount = scene.inputImageCount ?? 0
+  const effectiveImageCount = scene.mode === 'reference' && maxRefImages != null
+    ? Math.min(rawImageCount, maxRefImages)
+    : rawImageCount
+  return sum + estimateVideoCost(
+    selectedModel.value?.pricing,
+    selectedResolution.value,
+    scene.duration,
+    Boolean(scene.hasVideoReference),
+    scene.inputVideoSeconds ?? 0,
+    effectiveImageCount,
+  )
+}, 0))
 
 function close() {
   emit('close')
@@ -159,10 +171,15 @@ function submit() {
 function normalizeParameters() {
   const model = selectedModel.value
   if (!model) return
-  if (!resolutionOptions.value.includes(selectedResolution.value)) {
-    selectedResolution.value = resolutionOptions.value.includes(props.initialResolution || '')
-      ? props.initialResolution || ''
-      : model.capabilities.default_resolution || resolutionOptions.value[0] || ''
+  const matchedCurrent = matchSupportedOption(resolutionOptions.value, selectedResolution.value)
+  if (matchedCurrent) {
+    selectedResolution.value = matchedCurrent
+  } else {
+    selectedResolution.value = matchSupportedOption(resolutionOptions.value, props.initialResolution)
+      ?? matchSupportedOption(resolutionOptions.value, model.capabilities.default_resolution)
+      ?? model.capabilities.default_resolution
+      ?? resolutionOptions.value[0]
+      ?? ''
   }
   if (!aspectRatioOptions.value.includes(selectedAspectRatio.value)) {
     selectedAspectRatio.value = aspectRatioOptions.value.includes(props.initialAspectRatio || '')

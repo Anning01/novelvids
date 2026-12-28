@@ -1,6 +1,7 @@
 import type { AutoAudioEnhancement, AutoEnhancement, ModelPricing, SeedAudioModelOption, Video } from '@/types'
 import { tr } from '@/i18n'
 import type { EnhancementModel } from '@/features/video-export/api'
+import { pricingDiscount } from './modelPricing'
 
 export function resolutionShortSide(value: string): number {
   const normalized = value.toLowerCase()
@@ -90,6 +91,7 @@ export function preserveAutoEnhancement(previous: Video | undefined, current: Vi
 export function enhancementEstimate(pricing: ModelPricing | null | undefined, shortSide: number, seconds: number) {
   const tiers = (pricing?.tiers || []).filter(tier => tier.short_side_max >= shortSide)
   const smallest = Math.min(...tiers.map(tier => tier.short_side_max))
-  const costs = tiers.filter(tier => tier.short_side_max === smallest).map(tier => tier.price * seconds / 60 * (pricing?.discount ?? 1))
+  const mult = pricingDiscount(pricing)
+  const costs = tiers.filter(tier => tier.short_side_max === smallest).map(tier => tier.price * seconds / 60 * mult)
   return costs.length ? { min: Math.min(...costs), max: Math.max(...costs) } : null
 }

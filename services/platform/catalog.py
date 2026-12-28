@@ -40,6 +40,8 @@ def public_tariff(raw):
         data["billing_unit"] = raw["billing_unit"]
     if raw.get("reference_video_rounding") == "nearest_second":
         data["reference_video_rounding"] = "nearest_second"
+    if raw.get("reference_video_free") is True:
+        data["reference_video_free"] = True
     for k in ("prices","video_reference_prices"):
         if isinstance(raw.get(k), dict):
             data[k] = {str(tier):v for tier,v in raw[k].items() if number(v)}

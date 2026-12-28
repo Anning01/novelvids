@@ -1090,11 +1090,17 @@ async function saveConfig() {
         }
       }
     } else {
+      const baseSyncedVideoPricing = editingSyncedItem.value?.platform_pricing || editingSyncedItem.value?.pricing
+      const preservedRounding = baseSyncedVideoPricing?.reference_video_rounding
+        || selectedVideoPricingPreset.value?.reference_video_rounding
+      const preservedRefFree = !referenceVideoTiers.value.length && baseSyncedVideoPricing?.reference_video_free === true
       pricing = {
         type: 'video',
         currency: 'CNY',
         billing_unit: videoBillingUnit.value,
         prices: tierPriceEntries(tierPrices.value),
+        ...(preservedRounding === 'nearest_second' ? { reference_video_rounding: 'nearest_second' as const } : {}),
+        ...(preservedRefFree ? { reference_video_free: true } : {}),
         ...(referenceVideoTiers.value.length ? { video_reference_prices: tierPriceEntries(videoRefPrices.value, referenceVideoTiers.value) } : {}),
       }
       if (showReferenceImagePricing.value) {

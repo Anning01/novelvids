@@ -70,13 +70,13 @@ async def create_clip(payload: ExperienceGenerateIn, ctx: AuthContext):
             aspect_ratio=payload.aspect_ratio, duration=payload.duration, output_format=None, generate_audio=None)
         resolution = selected.resolution
     else:
-        selected = image_selection(config.image_model_type, clarity=payload.resolution, aspect_ratio=payload.aspect_ratio,
+        selected = image_selection(config, clarity=payload.resolution, aspect_ratio=payload.aspect_ratio,
             output_format=payload.output_format, generation_count=1, frame_count=payload.frame_count, frame_duration_ms=payload.frame_duration_ms)
         resolution = selected.clarity
     image_config = config if payload.task_type == 'image' else None
     if payload.mode == 'reference':
         image_config = await ai_model_config_controller.get_active(AiTaskTypeEnum.reference_image.value, team_id=ctx.team_id)
-        image_selection(image_config.image_model_type, clarity=None, aspect_ratio=payload.aspect_ratio,
+        image_selection(image_config, clarity=None, aspect_ratio=payload.aspect_ratio,
             output_format='png', generation_count=1)
     user_id = ctx.user.id if ctx.user else None
     key = 'clip:' + str(uuid5(NAMESPACE_URL, f'{ctx.team_id}:{user_id}:{payload.request_id}'))

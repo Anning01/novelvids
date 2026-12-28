@@ -47,7 +47,7 @@ import { sceneHasRunningVideo } from '../graph/videoVersions'
 import { deduplicateReferenceMedia, referencesMatch, sceneReferenceFromNode, shotCompletedActiveVideo } from '../graph/sceneReferenceMediaSync'
 import { videoAspectRatio, videoCoverUrl, videoPixelSize, videoResolution } from '../graph/videoMedia'
 import { useWorkbenchStore } from '../store/workbenchStore'
-import { estimateVideoCost } from '@/shared/modelPricing'
+import { estimateVideoCost, matchSupportedOption } from '@/shared/modelPricing'
 import { toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
 import { buildVideoInputImageReferences, readVideoReferenceMedia, referencedVideoMedia, videoReferenceMentionSyntax } from '@/shared/scenePromptReferences'
 import { normalizeSequentialReferenceMedia } from '@/shared/referenceMediaNaming'
@@ -538,6 +538,71 @@ async function generate() {
   }
 }
 
+const shotEstimateInputs = computed(() => {
+  const effectiveDuration = normalizeShotDuration(
+    config.value.duration,
+    selectedModel.value?.capabilities,
+    config.value.resolution,
+  )
+  if (generationMode.value === 'keyframes') {
+    return {
+      duration: effectiveDuration,
+      hasVideoReference: false,
+      inputVideoSeconds: 0,
+      inputImageCount: Number(Boolean(config.value.firstFrameUrl)) + Number(Boolean(config.value.lastFrameUrl)),
+    }
+  }
+  const imageSources = referenceEdges.value.flatMap((edge) => {
+    const node = store.nodeByKey(edge.source)
+    if (!node || node.kind !== 'asset' || referenceMode(edge, node) !== 'reference_image') return []
+    const asset = assetForWorkbenchNode(node)
+    if (!asset) return []
+    return [{
+      assetId: asset.id,
+      label: asset.canonical_name,
+      mentionNames: [asset.canonical_name, ...(asset.aliases || [])],
+      imageUrls: assetSelectedImageCandidates(asset).map(item => item.url),
+    }]
+  })
+  const nonLibraryConnected = store.connectedShotReferenceMedia(scene.value.id)
+    .filter(item => !item.library_resource_id)
+  const savedReferences = sceneMedia(scene.value, sheetExcluded.value)
+    .filter(item => !item.library_resource_id)
+  const mergedNonLibrary = normalizeSequentialReferenceMedia(
+    deduplicateReferenceMedia([
+      ...withBlockingReference(scene.value, savedReferences),
+      ...nonLibraryConnected,
+    ]),
+  )
+  const candidateMedia = deduplicateReferenceMedia([
+    ...mergedNonLibrary,
+    ...store.libraryVideoReferences(scene.value.id),
+  ])
+  const referenceText = activePromptModel.value
+    ? `${genericPrompt(scene.value)}\n${prompt.value}`
+    : prompt.value
+  const assetPrompt = activePromptModel.value
+    ? (genericPrompt(scene.value) || prompt.value)
+    : prompt.value
+  const referencedVideos = referencedVideoMedia(referenceText, candidateMedia)
+    .filter(item => item.type === 'video')
+  const maxImages = selectedModel.value?.capabilities.max_reference_images
+  const referencedImages = buildVideoInputImageReferences(
+    assetPrompt,
+    imageSources,
+    candidateMedia,
+    maxImages == null ? Infinity : maxImages,
+    Boolean(activePromptModel.value),
+    referenceText,
+  )
+  return {
+    duration: effectiveDuration,
+    hasVideoReference: referencedVideos.length > 0,
+    inputVideoSeconds: referencedVideos.reduce((sum, item) => sum + (Number(item.duration) || 0), 0),
+    inputImageCount: referencedImages.length,
+  }
+})
+
 registerWorkbenchPromptAction(props.id, {
   id: 'shot-video-generation',
   get label() { return tr('生成视频') },
@@ -548,10 +613,10 @@ registerWorkbenchPromptAction(props.id, {
   cost: computed(() => estimateVideoCost(
     selectedModel.value?.pricing,
     config.value.resolution,
-    config.value.duration,
-    referenceVideoCount.value > 0,
-    0,
-    generationMode.value === 'keyframes' ? 2 : referenceImageCount.value,
+    shotEstimateInputs.value.duration,
+    shotEstimateInputs.value.hasVideoReference,
+    shotEstimateInputs.value.inputVideoSeconds,
+    shotEstimateInputs.value.inputImageCount,
   )),
   costPricing: computed(() => selectedModel.value?.pricing),
   controls: [
@@ -652,10 +717,12 @@ watch([selectedModel, generationMode], ([model]) => {
   const capabilities = model?.capabilities
   if (!capabilities) return
   const ratios = capabilities.aspect_ratios_by_mode[generationMode.value] || capabilities.aspect_ratios
-  if (!capabilities.resolutions.includes(config.value.resolution)) {
-    config.value.resolution = (capabilities.resolutions.includes(capabilities.default_resolution)
-      ? capabilities.default_resolution
-      : capabilities.resolutions[0]) as ShotWorkbenchConfig['resolution']
+  const matchedRes = matchSupportedOption(capabilities.resolutions, config.value.resolution)
+  if (matchedRes) {
+    config.value.resolution = matchedRes as ShotWorkbenchConfig['resolution']
+  } else {
+    config.value.resolution = (matchSupportedOption(capabilities.resolutions, capabilities.default_resolution)
+      ?? capabilities.resolutions[0]) as ShotWorkbenchConfig['resolution']
   }
   if (!ratios.includes(config.value.aspectRatio)) {
     config.value.aspectRatio = (ratios.includes(capabilities.default_aspect_ratio)

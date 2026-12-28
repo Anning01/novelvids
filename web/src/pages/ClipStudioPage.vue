@@ -46,7 +46,9 @@ function quoteInput(kind: 'image' | 'video'): Omit<ClipInput, 'request_id'> | nu
   return { task_type: kind, mode: 'direct', model_config_id: modelId, prompt: value.prompt, aspect_ratio: value.aspect_ratio,
     resolution, duration: value.duration, output_format: kind === 'image' ? (asset?.metadata?.output_format === 'gif' || value.output_format === 'gif' ? 'gif' : 'png') : 'png',
     ...(kind === 'image' && (asset?.metadata?.output_format === 'gif' || value.output_format === 'gif') ? { frame_count: Number(asset?.metadata?.frame_count ?? value.frame_count ?? 9), frame_duration_ms: Number(asset?.metadata?.frame_duration_ms ?? value.frame_duration_ms ?? 200) } : {}),
-    reference_media: kind === 'video' ? value.reference_media : [] }
+    reference_media: kind === 'video'
+      ? value.reference_media
+      : (value.task_type === 'image' ? value.reference_media.filter(item => item.type === 'image') : []) }
 }
 const imageQuote = useClipQuote(computed(() => quoteInput('image')), quoteScope)
 const videoQuote = useClipQuote(computed(() => quoteInput('video')), quoteScope)

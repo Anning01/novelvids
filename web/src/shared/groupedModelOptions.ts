@@ -344,7 +344,8 @@ export function extractPerkNote(
       perks.push(`前${inputImg.first_free}张参考图免费`)
     }
   }
-  if (desc.includes('参考视频不额外加价') || desc.includes('参考视频不加价')) {
+  const refVideoFree = Boolean(raw && typeof raw === 'object' && (raw as ModelPricing).reference_video_free === true)
+  if (refVideoFree || desc.includes('参考视频不额外加价') || desc.includes('参考视频不加价')) {
     perks.push('参考视频不加价')
   }
   if (desc.includes('不降智')) {

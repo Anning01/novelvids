@@ -16,6 +16,20 @@ export function pricingTiers(pricing: ModelPricing | null | undefined): string[]
   return pricing?.prices ? Object.keys(pricing.prices) : []
 }
 
+export function matchSupportedOption(supported: readonly string[] | null | undefined, candidate: string | null | undefined): string | undefined {
+  if (!supported?.length || !candidate) return undefined
+  if (supported.includes(candidate)) return candidate
+  const lower = candidate.toLowerCase()
+  return supported.find(item => item.toLowerCase() === lower)
+}
+
+function lookupTierPrice(prices: Record<string, number> | null | undefined, tier: string | null | undefined): number | undefined {
+  if (!prices || !tier) return undefined
+  if (Object.hasOwn(prices, tier)) return prices[tier]
+  const matchedKey = matchSupportedOption(Object.keys(prices), tier)
+  return matchedKey !== undefined ? prices[matchedKey] : undefined
+}
+
 export function estimateImageCost(
   pricing: ModelPricing | null | undefined,
   clarity: string | null | undefined,
@@ -29,7 +43,8 @@ export function estimateImageCost(
   const input = pricing.input_image
   const fee = input ? Math.max(0, inputCount - input.first_free) * input.price_per_image : 0
   if (pricing.billing_unit === 'token') {
-    const approxOutTokens = (clarity === '4K' ? 4096 : clarity === '2K' ? 2048 : 1290) * count
+    const normalizedClarity = (clarity ?? '').toUpperCase()
+    const approxOutTokens = (normalizedClarity === '4K' ? 4096 : normalizedClarity === '2K' ? 2048 : 1290) * count
     const outCost = ((Number(pricing.output_price_per_1m) || 0) * approxOutTokens) / 1_000_000
     return applyMult(outCost + fee)
   }
@@ -41,7 +56,7 @@ export function estimateImageCost(
     else if (pixels <= 4_630_000) tier = low ? 'low' : 'high_capped'
     else return NaN
   }
-  const unit = pricing.prices?.[tier] ?? pricing.prices?.['default'] ?? (pricing.billing_unit === 'pixel_tier' ? NaN : 0)
+  const unit = lookupTierPrice(pricing.prices, tier) ?? pricing.prices?.['default'] ?? (pricing.billing_unit === 'pixel_tier' ? NaN : 0)
   return applyMult(unit * count + fee)
 }
 
@@ -52,9 +67,10 @@ export function estimateAssetImageCost(
   if (model.pricing.billing_unit === 'token') {
     return estimateImageCost(model.pricing, params.clarity, params.generationCount, inputs)
   }
-  if (model.pricing.billing_unit !== 'pixel_tier' && model.pricing.prices?.[params.clarity] == null && model.pricing.prices?.['default'] == null) return NaN
+  if (model.pricing.billing_unit !== 'pixel_tier' && lookupTierPrice(model.pricing.prices, params.clarity) == null && model.pricing.prices?.['default'] == null) return NaN
   const caps = model.capabilities
-  const size = caps?.sizes?.[params.clarity]?.[caps.aspect_ratios.indexOf(params.aspectRatio)]
+  const clarityKey = (caps?.sizes ? matchSupportedOption(Object.keys(caps.sizes), params.clarity) : undefined) ?? params.clarity
+  const size = caps?.sizes?.[clarityKey]?.[caps.aspect_ratios.indexOf(params.aspectRatio)]
   const [width, height] = size?.split('x').map(Number) ?? []
   return estimateImageCost(model?.pricing, params.clarity, params.generationCount, inputs, width && height ? width * height : undefined)
 }
@@ -89,23 +105,26 @@ export function estimateVideoCost(
   const mult = pricingDiscount(pricing)
   const applyMult = (v: number) => (mult === 1 ? v : v * mult)
   const resolutionKey = resolution ?? ''
-  const outputPrice = pricing.prices?.[resolutionKey] ?? 0
+  const outputPrice = lookupTierPrice(pricing.prices, resolutionKey) ?? 0
   if (pricing.billing_unit === 'per_video') return applyMult(outputPrice)
-  const referencePrice = pricing.video_reference_prices?.[resolutionKey] ?? outputPrice
+  const refVideoFree = pricing.reference_video_free === true
+  const referencePrice = lookupTierPrice(pricing.video_reference_prices, resolutionKey) ?? outputPrice
   const imageFee = pricing.input_image
     ? applyMult(Math.max(0, Number(inputImageCount || 0) - pricing.input_image.first_free) * pricing.input_image.price_per_image)
     : 0
   if (pricing.billing_unit === 'second') {
     const outputCost = Number(outputPrice || 0) * Number(durationSeconds || 0)
     const billedInputSeconds = pricing.reference_video_rounding === 'nearest_second' ? Math.round(inputVideoSeconds) : inputVideoSeconds
-    const inputVideoCost = hasVideoReference
+    const inputVideoCost = hasVideoReference && !refVideoFree
       ? Number(referencePrice || 0) * Number(billedInputSeconds || 0)
       : 0
     return applyMult(outputCost + inputVideoCost) + imageFee
   }
-  const table = hasVideoReference ? (pricing.video_reference_prices || pricing.prices) : pricing.prices
-  const tokenPrice = table?.[resolutionKey] ?? 0
+  const effectiveHasVideoRef = Boolean(hasVideoReference && !refVideoFree)
+  const table = effectiveHasVideoRef ? (pricing.video_reference_prices || pricing.prices) : pricing.prices
+  const tokenPrice = lookupTierPrice(table, resolutionKey) ?? 0
   const tokensPerSecond = VIDEO_TOKENS_PER_SECOND[resolutionKey.toLowerCase()] ?? 0
-  const tokens = tokensPerSecond * (Number(durationSeconds || 0) + Number(inputVideoSeconds || 0))
+  const billedInputSeconds = effectiveHasVideoRef ? Number(inputVideoSeconds || 0) : 0
+  const tokens = tokensPerSecond * (Number(durationSeconds || 0) + billedInputSeconds)
   return applyMult(Number(tokenPrice || 0) * tokens / 1_000_000) + imageFee
 }

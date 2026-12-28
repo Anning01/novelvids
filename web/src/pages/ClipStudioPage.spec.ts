@@ -150,7 +150,14 @@ it('shows a retry action after the session request times out', async () => {
 
 it('shows image generation details and correctly matches actual cost across billing pages', async () => {
   vi.useFakeTimers()
-  vi.mocked(clipApi.session).mockResolvedValue(ok({ ...session, task_type:'image', asset_id:9, image_model_config_id:2, resolution:'2K' }))
+  vi.mocked(clipApi.session).mockResolvedValue(ok({
+    ...session,
+    task_type:'image',
+    asset_id:9,
+    image_model_config_id:2,
+    resolution:'2K',
+    reference_media:[{ type:'image', url:'/media/ref1.png', mention_name:'图片1' }],
+  }))
   vi.mocked(api.assets).mockResolvedValue(page([{ id:9,novel_id:17,asset_type:2,canonical_name:'画面参考',main_image:'/media/result.png',base_traits:'竹林剑客',metadata:{resolution:'2K'},created_at:'',updated_at:'' } as Asset]))
   vi.mocked(api.assetGenerationHistory).mockResolvedValue(ok([{ id:'image-task', status:3, images:['/media/result.png'],
     clarity:'2K', aspect_ratio:'16:9', created_at:'2026-11-10T00:00:00Z', finished_at:'2026-11-10T00:00:29Z' } as AssetGenerationRecord]))
@@ -165,7 +172,13 @@ it('shows image generation details and correctly matches actual cost across bill
   expect(wrapper.get('.studio-cost-summary').text()).toContain('¥2.18')
   expect(wrapper.get('.clip-media-result__cost').text()).toBe('¥0.1600')
   expect(wrapper.get('time').text()).toBe('29 秒')
-  expect(clipApi.quote).toHaveBeenCalledWith(expect.objectContaining({task_type:'image',model_config_id:2,resolution:'2K',mode:'direct'}),expect.any(AbortSignal))
+  expect(clipApi.quote).toHaveBeenCalledWith(expect.objectContaining({
+    task_type:'image',
+    model_config_id:2,
+    resolution:'2K',
+    mode:'direct',
+    reference_media:[{ type:'image', url:'/media/ref1.png', mention_name:'图片1' }],
+  }),expect.any(AbortSignal))
   expect(api.billingRecords).toHaveBeenCalledWith({novel_id:17,page:2,page_size:100})
   expect(clipApi.start).not.toHaveBeenCalled()
 })

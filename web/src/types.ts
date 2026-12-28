@@ -304,6 +304,7 @@ export interface ModelPricing {
   input_image?: { first_free: number; price_per_image: number }
   video_reference_prices?: Record<string, number>
   reference_video_rounding?: 'nearest_second'
+  reference_video_free?: boolean
   billing_unit?: 'pixel_tier' | 'token' | 'second' | 'per_video' | 'minute'
   tiers?: Array<{ short_side_max: number; fps_max: number; price: number }>
   discount?: number

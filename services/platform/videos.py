@@ -225,8 +225,11 @@ def measured(inputs, metadata, rates):
 
 def video_cost(usage,rates):
     if "video_tokens" in usage:
-        prices = (rates.get("video_reference_prices") or rates["prices"]) if usage["has_video_reference"] else rates["prices"]
-        charge = Decimal(usage["video_tokens"]) * Decimal(str(prices[usage["resolution"]])) / Decimal(1000000)
+        effective_video_ref = bool(usage["has_video_reference"] and rates.get("reference_video_free") is not True)
+        prices = (rates.get("video_reference_prices") or rates["prices"]) if effective_video_ref else rates["prices"]
+        res = usage["resolution"]
+        res_key = res if res in prices else next((k for k in prices if str(k).lower() == str(res or "").lower()), res)
+        charge = Decimal(usage["video_tokens"]) * Decimal(str(prices[res_key])) / Decimal(1000000)
         charge *= Decimal(str(rates.get("discount") or 1))
         return charge.quantize(Decimal("0.000001"),rounding=ROUND_HALF_UP) + compute_input_image_cost(usage["input_image_count"],rates)
     return compute_video_cost(usage["seconds"],usage["resolution"],rates,usage["input_video_seconds"],

@@ -157,4 +157,46 @@ describe('ShortDramaBatchVideoDialog', () => {
     expect(wrapper.get('.batch-video-dialog__submit').attributes('disabled')).toBeDefined()
     wrapper.unmount()
   })
+
+  it('matches initial 720p against 720P, caps excess images to max_reference_images, and applies 1.2x multiplier once', async () => {
+    const pricedModel: VideoGenerationModel = {
+      ...models[0]!,
+      capabilities: {
+        ...models[0]!.capabilities,
+        resolutions: ['480P', '720P', '1080P'],
+        default_resolution: '1080P',
+        max_reference_images: 4,
+      },
+      pricing: {
+        type: 'video',
+        currency: 'CNY',
+        billing_unit: 'second',
+        prices: { '480p': 0.1, '720p': 0.18, '1080p': 0.36 },
+        video_reference_prices: { '720p': 0.18, '1080p': 0.36 },
+        input_image: { first_free: 2, price_per_image: 0.2 },
+        discount: 1.2,
+      },
+    }
+    const wrapper = mount(ShortDramaBatchVideoDialog, {
+      props: {
+        open: true,
+        initialResolution: '720p',
+        models: [pricedModel],
+        scenes: [{
+          id: 99,
+          sequence: 1,
+          mode: 'reference',
+          duration: 15,
+          hasVideoReference: true,
+          inputVideoSeconds: 5,
+          inputImageCount: 7, // capped to max_reference_images = 4 -> 2 billable images
+        }],
+      },
+      global,
+    })
+    await wrapper.get('.batch-video-dialog__select-all').trigger('click')
+    // (15*0.18 + 5*0.18 + (4-2)*0.20) * 1.2 = (2.70 + 0.90 + 0.40) * 1.2 = 4.80
+    expect(wrapper.get('.batch-video-dialog__submit').text()).toContain('¥4.80')
+    wrapper.unmount()
+  })
 })
