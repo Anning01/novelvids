@@ -48,7 +48,7 @@ const props = withDefaults(defineProps<{
   initialAssistantModelId: '',
   initialVideoModelId: '',
   initialShotDurationMax: 15,
-  initialAutoOptimize: true,
+  initialAutoOptimize: false,
   initialBlockingMaps: false,
   initialStoryboardEnabled: false,
   initialSheetModelId: '',
@@ -81,7 +81,7 @@ const loadingAssistantModels = ref(true)
 const assistantError = ref('')
 
 const selectedVideoId = ref('')
-const autoOptimize = ref(true)
+const autoOptimize = ref(false)
 const shotDurationMax = ref(15)
 const customDurationActive = ref(false)
 const blockingMaps = ref(false)
@@ -307,6 +307,10 @@ watch(() => props.initialSkillId, value => {
 
 watch(() => props.initialStoryboardEnabled, enabled => {
   storyboardEnabled.value = enabled
+})
+
+watch(() => props.initialAutoOptimize, enabled => {
+  autoOptimize.value = enabled
 })
 
 watch(() => props.initialSheetModelId, value => {

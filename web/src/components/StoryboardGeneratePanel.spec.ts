@@ -187,12 +187,32 @@ describe('StoryboardGeneratePanel', () => {
       await wrapper.setProps({ initialVideoModelId: '103' })
       await flushPromises()
       expect(wrapper.get('[data-test="sb-optimizer-bar"]').text()).toContain('happywan-pe')
+      // 默认关闭直出提示词优化
+      const optimizeSwitch = wrapper.get('[data-test="sb-optimizer-bar"] [role="switch"]')
+      expect(optimizeSwitch.attributes('aria-checked')).toBe('false')
       expect(wrapper.get('[data-test="sb-duration-45"]').attributes('disabled')).toBeUndefined()
       await wrapper.get('[data-test="sb-duration-45"]').trigger('click')
       expect(wrapper.get('[data-test="sb-duration-45"]').attributes('aria-checked')).toBe('true')
 
+      // 默认未开启时提交 autoOptimizeVideoPrompts: false
       await wrapper.get('[data-test="sb-confirm-generate"]').trigger('click')
       expect(wrapper.emitted('confirm')?.[0]?.[0]).toEqual({
+        skillId: 12,
+        assistantModelConfigId: 33,
+        videoModelConfigId: 103,
+        shotDurationMax: 45,
+        autoOptimizeVideoPrompts: false,
+        generateBlockingMaps: false,
+        storyboardEnabled: false,
+        sheetModelConfigId: undefined,
+        replaceExisting: false,
+      })
+
+      // 手动打开开关后提交 autoOptimizeVideoPrompts: true
+      await optimizeSwitch.trigger('click')
+      expect(optimizeSwitch.attributes('aria-checked')).toBe('true')
+      await wrapper.get('[data-test="sb-confirm-generate"]').trigger('click')
+      expect(wrapper.emitted('confirm')?.[1]?.[0]).toEqual({
         skillId: 12,
         assistantModelConfigId: 33,
         videoModelConfigId: 103,
