@@ -23,7 +23,7 @@ from prompts.voice_design import render_voice_design
 from schemas.creation_agent import AgentConfiguration
 from schemas.media_library import AudioReferenceAutoDesignIn
 from schemas.voice_design import VoiceAudioOptions, VoiceDesignRequest, VoiceMessage
-from services.audio_references import _create_reference, _validate_audio_file
+from services.audio_references import _create_reference, normalize_auto_voice_sample
 from services.billing.pricing import validate_voice_design_pricing
 from services.billing.voice_design import run_voice_model
 from services.catalog_applications import bound_voice_metadata, metadata_dict
@@ -180,7 +180,7 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
     with TemporaryDirectory(prefix="voice-design-") as directory:
         path = Path(directory) / "sample.wav"
         await asyncio.to_thread(path.write_bytes, sample.data)
-        duration = await _validate_audio_file(path)
+        duration = await normalize_auto_voice_sample(path)
         return await _bind_sample(
             payload,
             ctx,

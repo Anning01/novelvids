@@ -2394,7 +2394,16 @@ onUnmounted(() => {
       </form>
     </Transition>
   </Teleport>
-  <AudioReferencePicker :open="voicePickerOpen" :selected-id="voiceReferenceId" :novel-id="props.asset?.novel_id" @close="voicePickerOpen = false" @choose="selectVoiceReference" />
+  <AudioReferencePicker
+    :open="voicePickerOpen"
+    :selected-id="voiceReferenceId"
+    :novel-id="props.novelId || props.asset?.novel_id"
+    :default-name="selectedVariant ? `${name || props.asset?.canonical_name || ''}·${selectedVariant.name}` : (name || props.asset?.canonical_name || '')"
+    :default-gender="gender"
+    :initial-chapter-id="props.chapterId ?? null"
+    @close="voicePickerOpen = false"
+    @choose="selectVoiceReference"
+  />
   <CatalogResourcePicker v-if="resourcePickerOpen" :open="resourcePickerOpen" kind="image" :max-selection="10 - referenceImagePreviews.length" @close="resourcePickerOpen = false" @choose="chooseReferenceResources" />
   <ImageLightbox :images="lightboxHistory ? [] : previewGallery" :open="Boolean(lightboxImage)" :src="lightboxImage" :alt="lightboxAlt" :format="lightboxFormat" @close="closeImageLightbox" />
   <ImageAnnotationEditor

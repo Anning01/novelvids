@@ -758,6 +758,18 @@ export const api = {
     method: 'POST',
     body: JSON.stringify({ start, end, novel_id: novelId }),
   }),
+  projectVoiceVideos: (novelId: number) => request<SingleResponse<import('./types').ProjectVoiceVideoSource[]>>(`/media-library/audio-references/project-videos${qs({ novel_id: novelId })}`),
+  extractAudioReferenceFromVideo: (payload: {
+    novel_id: number
+    video_id: number
+    start: number
+    end: number
+    nickname: string
+    gender: string
+  }) => request<SingleResponse<AudioReference>>('/media-library/audio-references/extract-from-video', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  }),
   autoDesignVoice: (payload: {
     asset_id: number
     variant_id: number | null

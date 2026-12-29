@@ -13,13 +13,17 @@ from models.audio_reference import AudioReference
 from models.digital_human import DigitalHuman
 from models.novel import Novel
 from schemas.media_library import (
-    AudioReferenceAutoDesignIn, AudioReferenceAutoDesignOut, AudioReferenceOssFinalizeIn,
+    AudioReferenceAutoDesignIn, AudioReferenceAutoDesignOut,
+    AudioReferenceExtractFromVideoIn, AudioReferenceOssFinalizeIn,
     AudioReferenceOut, AudioReferenceTrimIn, DigitalHumanOut,
+    ProjectVoiceVideoSourceOut,
 )
 from services.audio_references import (
     audio_reference_accessible,
     audio_reference_scope_query,
+    extract_audio_reference_from_video,
     finalize_oss_audio_reference,
+    list_project_voice_video_sources,
     save_uploaded_audio_reference,
     trim_audio_reference,
 )
@@ -170,6 +174,44 @@ async def trim_uploaded_audio_reference(
         created_by=ctx.user.id if ctx.user else None,
     )
     return ResponseSchema(data=AudioReferenceOut.model_validate(clipped))
+
+
+@router.get(
+    "/audio-references/project-videos",
+    summary="获取项目各分镜可用于截取音色的视频列表",
+    response_model=ResponseSchema[list[ProjectVoiceVideoSourceOut]],
+)
+async def list_audio_reference_project_videos(
+    novel_id: int = Query(..., ge=1),
+    ctx: AuthContext = Depends(get_auth_context),
+):
+    await _audio_project_scope(novel_id, ctx)
+    sources = await list_project_voice_video_sources(novel_id)
+    return ResponseSchema(data=[ProjectVoiceVideoSourceOut.model_validate(item) for item in sources])
+
+
+@router.post(
+    "/audio-references/extract-from-video",
+    summary="从项目分镜视频截取片段并保存为角色音色",
+    response_model=ResponseSchema[AudioReferenceOut],
+)
+async def extract_audio_reference_from_project_video(
+    payload: AudioReferenceExtractFromVideoIn,
+    ctx: AuthContext = Depends(get_auth_context),
+    _: AuthContext = _EDITOR,
+):
+    team_id, _ = await _audio_project_scope(payload.novel_id, ctx)
+    reference = await extract_audio_reference_from_video(
+        novel_id=payload.novel_id,
+        video_id=payload.video_id,
+        start=payload.start,
+        end=payload.end,
+        nickname=payload.nickname,
+        gender=payload.gender,
+        team_id=team_id,
+        created_by=ctx.user.id if ctx.user else None,
+    )
+    return ResponseSchema(data=AudioReferenceOut.model_validate(reference))
 
 
 @router.get(

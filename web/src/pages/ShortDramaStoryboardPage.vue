@@ -1150,6 +1150,29 @@ const selectedAssetVoiceReferenceId = computed(() => {
   return Number.isInteger(referenceId) && referenceId > 0 ? referenceId : null
 })
 
+const selectedAssetVoiceDefaultName = computed(() => {
+  const target = assetVoicePickerTarget.value
+  if (!target) return ''
+  const asset = assets.value.find(item => item.id === target.assetId)
+  if (!asset) return ''
+  const variant = target.variantId ? asset.variants?.find(item => item.id === target.variantId) : null
+  return variant ? `${asset.canonical_name}·${variant.name}` : asset.canonical_name
+})
+
+const selectedAssetVoiceDefaultGender = computed(() => {
+  const target = assetVoicePickerTarget.value
+  if (!target) return ''
+  const asset = assets.value.find(item => item.id === target.assetId)
+  if (!asset) return ''
+  const variantMeta = target.variantId
+    ? metadataRecord(asset.variants?.find(item => item.id === target.variantId)?.metadata)
+    : {}
+  const variantForm = metadataRecord(variantMeta.editor_form)
+  const assetMeta = metadataRecord(asset.metadata)
+  const raw = variantForm.gender || variantMeta.gender || assetMeta.gender
+  return typeof raw === 'string' ? raw : ''
+})
+
 function replaceAssetVariant(asset: Asset, variant: AssetVariant) {
   const variants = asset.variants || []
   const nextAsset = {
@@ -3590,6 +3613,10 @@ onBeforeUnmount(() => {
       :open="Boolean(assetVoicePickerTarget)"
       :selected-id="selectedAssetVoiceReferenceId"
       :novel-id="projectId"
+      :default-name="selectedAssetVoiceDefaultName"
+      :default-gender="selectedAssetVoiceDefaultGender"
+      :initial-chapter-id="activeChapter?.id ?? null"
+      :initial-scene-id="assetVoicePickerTarget?.sceneId ?? null"
       @close="closeAssetVoicePicker"
       @choose="selectAssetVoiceReference"
     />

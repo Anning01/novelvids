@@ -1105,7 +1105,7 @@ onBeforeUnmount(() => {
       <AppButton v-if="selectedEpisodeBrief" class="continue-button" variant="primary" size="lg" block type="button" @click="continueToSettings"><span><Sparkles :size="18" />{{ tr('进入资产设定') }}</span><ArrowRight :size="18" /></AppButton>
       </template>
       </section>
-    <AudioReferencePicker :open="narratorPickerOpen" :selected-id="projectDraft?.narratorAudioReferenceId || novel?.narrator_audio_reference_id" :novel-id="novel?.id" @close="narratorPickerOpen = false" @choose="selectNarratorVoice" />
+    <AudioReferencePicker :open="narratorPickerOpen" :selected-id="projectDraft?.narratorAudioReferenceId || novel?.narrator_audio_reference_id" :novel-id="novel?.id" :default-name="tr('旁白')" :initial-chapter-id="selectedEpisode?.id ?? null" @close="narratorPickerOpen = false" @choose="selectNarratorVoice" />
     <ImageLightbox :open="Boolean(coverPreviewSrc)" :src="coverPreviewSrc" :alt="coverAlt" animated @close="coverPreviewSrc = ''" />
     </template>
   </ShortDramaWorkspaceShell>
