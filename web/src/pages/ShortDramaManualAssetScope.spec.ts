@@ -364,6 +364,51 @@ it('uses image-first cards with three hover actions and opens upload in the draw
   expect(drawer.props('initialMode')).toBe('upload')
 })
 
+it('does not split UTF-16 characters when truncating visible asset text', async () => {
+  const response = await api.assets(9, 1, 100)
+  const items = response.data.items.map((asset) => {
+    if (asset.id === 31) {
+      return { ...asset, description: `${'a'.repeat(31)}😀tail` }
+    }
+    if (asset.id === 33) {
+      return {
+        ...asset,
+        source_chapters: [1],
+        canonical_name: `${'n'.repeat(15)}😀tail`,
+        description: 'd'.repeat(32),
+        main_image: '/base.png',
+      }
+    }
+    if (asset.id === 32) {
+      return {
+        ...asset,
+        asset_type: AssetTypeEnum.PERSON,
+        canonical_name: '普通文本',
+        description: 'x'.repeat(33),
+        source_chapters: [1],
+      }
+    }
+    return asset
+  })
+  vi.mocked(api.assets).mockResolvedValue({
+    ...response,
+    data: { ...response.data, items },
+  })
+  const wrapper = await mountInCurrentChapterScope()
+  try {
+    const cards = wrapper.findAll('.asset-card')
+    const descriptionBoundaryCard = cards.find(card => card.get('.asset-card-title').text() === '宫平')!
+    const exactLimitCard = cards.find(card => card.get('.asset-card-title').text() === `${'n'.repeat(15)}😀tail`)!
+    const ordinaryTextCard = cards.find(card => card.get('.asset-card-title').text() === '普通文本')!
+    expect(descriptionBoundaryCard.get('.asset-card-info p').text()).toBe(`${'a'.repeat(31)}...`)
+    expect(exactLimitCard.get('.asset-card-info p').text()).toBe('d'.repeat(32))
+    expect(exactLimitCard.get('.asset-card-info strong').text()).toBe(`${'n'.repeat(15)}...`)
+    expect(ordinaryTextCard.get('.asset-card-info p').text()).toBe(`${'x'.repeat(32)}...`)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('keeps the current chapter filter when the toolbar refreshes assets', async () => {
   const wrapper = await mountInCurrentChapterScope()
   vi.mocked(api.assets).mockClear()
