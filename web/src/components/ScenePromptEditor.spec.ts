@@ -769,3 +769,78 @@ it('keeps the caret after the edited duration pill when the parent rewrites the 
     wrapper.unmount()
   }
 })
+
+function mountScrollingDurationEditor() {
+  const original = '【禁止项】\n无字幕\n\n【镜头1 · @{镜头时长:5s} · 中景】\n时间范围：0s-5s\n@{林舟}站在雨夜当铺柜台前。'
+  const Host = defineComponent({
+    components: { ScenePromptEditor },
+    setup() {
+      const value = ref(original)
+      return { value, options, sync: (next: string) => { value.value = syncStoryboardSegmentTimeRanges(next) } }
+    },
+    template: '<ScenePromptEditor :model-value="value" :options="options" :scene="{ id: 721 }" @update:model-value="sync" />',
+  })
+  const wrapper = mount(Host, { attachTo: document.body, global: { components: { AppButton }, stubs: { Teleport: true } } })
+  const editor = wrapper.get('.scene-prompt-editor__input').element as HTMLElement
+  let scrollTop = 0
+  Object.defineProperty(editor, 'scrollTop', { configurable: true, get: () => scrollTop, set: (value: number) => { scrollTop = value } })
+  return { wrapper, editor, setScrollTop: (value: number) => { scrollTop = value } }
+}
+
+it('keeps the editor scroll position when confirming a duration re-renders the editor', async () => {
+  const { wrapper, editor, setScrollTop } = mountScrollingDurationEditor()
+  try {
+    setScrollTop(530)
+    await wrapper.find('[data-mention-kind="duration"]').trigger('click')
+    await wrapper.find('.scene-duration-editor input').setValue('7')
+    await wrapper.find('.scene-duration-editor form, .scene-duration-editor').trigger('submit')
+
+    expect(wrapper.getComponent(ScenePromptEditor).props('modelValue')).toContain('时间范围：0s-7s')
+    expect(document.activeElement).toBe(editor)
+    // 重建内容会把滚动条重置到顶部，用户会看到视图跳回第一行「【禁止项】」
+    expect(editor.scrollTop).toBe(530)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('restores the caret to the nearest repeated line instead of the first one', async () => {
+  const line = '林舟的手指敲击柜台。'
+  const original = `【镜头1 · @{镜头时长:5s} · 中景】\n时间范围：0s-5s\n${line}\n\n【镜头2 · @{镜头时长:5s} · 中景】\n时间范围：5s-10s\n${line}`
+  // 模拟分镜页：输入被父组件改写后编辑器重建，而相同句式在分镜里反复出现
+  const Host = defineComponent({
+    components: { ScenePromptEditor },
+    setup() {
+      // 编辑器序列化会去掉尾部换行，因此首次回写必然与初始值不同并触发重建
+      const value = ref(`${original}\n`)
+      return { value, options, sync: (next: string) => { value.value = next.replace('敲X击', '敲击') } }
+    },
+    template: '<ScenePromptEditor :model-value="value" :options="options" :scene="{ id: 721 }" @update:model-value="sync" />',
+  })
+  const wrapper = mount(Host, { attachTo: document.body, global: { components: { AppButton }, stubs: { Teleport: true } } })
+  try {
+    const editor = wrapper.get('.scene-prompt-editor__input').element as HTMLElement
+    editor.focus()
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT)
+    let last: Text | null = null
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if ((node as Text).data === line) last = node as Text
+    }
+    last!.data = '林舟的手指敲X击柜台。'
+    const range = document.createRange()
+    range.setStart(last!, '林舟的手指敲X'.length)
+    range.collapse(true)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    await wrapper.get('.scene-prompt-editor__input').trigger('input')
+    expect(wrapper.getComponent(ScenePromptEditor).props('modelValue')).toBe(original)
+    const repeats = [...editor.childNodes].filter(node => node.nodeType === Node.TEXT_NODE && (node as Text).data === line)
+    expect(repeats).toHaveLength(2)
+    expect(window.getSelection()!.anchorNode).toBe(repeats[1])
+    expect(window.getSelection()!.anchorOffset).toBe('林舟的手指敲'.length)
+  } finally {
+    wrapper.unmount()
+  }
+})
