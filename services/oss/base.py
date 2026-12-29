@@ -402,6 +402,15 @@ def configure_oss_from_raw(raw: dict) -> OSSProvider:
     return provider
 
 
+def should_keep_cat_media_local(is_cat_or_platform: bool = True) -> bool:
+    """当系统设置显式启用云存储（aliyun_oss / s3 / hybrid）时，平台模型产物直存 OSS，不再强制留存本地磁盘。"""
+    if not is_cat_or_platform:
+        return False
+    if oss.enabled and getattr(oss, "studio_direct_enabled", False) is True:
+        return False
+    return True
+
+
 def resolve_media_url(raw: str | None) -> str | None:
     """对外暴露的媒体地址解析入口：落库存 key，读取时拼接公共读 URL。"""
     if (settings.DEPLOYMENT_ROLE == "studio" and not oss.enabled and raw

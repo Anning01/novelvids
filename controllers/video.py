@@ -548,9 +548,10 @@ class VideoController(CRUDBase[Video, dict, dict]):
                 scene = await Scene.get(id=video.scene_id)
                 chapter = await Chapter.get(id=scene.chapter_id)
                 novel = await Novel.get(id=chapter.novel_id)
+                from services.oss import should_keep_cat_media_local
                 try:
                     frame = await last_frame_service.extract_and_store(video.url, video.id, team_id=novel.team_id,
-                        **({"keep_local":True} if metadata.get("platform_request_key") else {}))
+                        **({"keep_local": True} if should_keep_cat_media_local(bool(metadata.get("platform_request_key"))) else {}))
                 except Exception as error:
                     logger.warning("Last frame recovery failed: video_id=%s error=%s", video.id, type(error).__name__)
                     raise HTTPException(503, detail=localized_message('尾帧提取失败，原视频未更改，请稍后重试')) from error
@@ -1262,10 +1263,12 @@ class VideoController(CRUDBase[Video, dict, dict]):
         video.status = new_status
 
         # 视频完成时，下载到本地替换临时 URL
+        from services.oss import should_keep_cat_media_local
+        keep_cat_local = should_keep_cat_media_local(is_cat_media_model(config))
         remote_url = result.get("url")
         if remote_url:
             try:
-                options = {"keep_local": True} if is_cat_media_model(config) else {}
+                options = {"keep_local": True} if keep_cat_local else {}
                 if config.api_protocol == "video_tasks":
                     remote_url, options["download_headers"] = generator.download(remote_url)
                 downloaded = await _download_video(remote_url, video.id, **options)
@@ -1320,7 +1323,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                     persisted_last_frame_url = await _download_last_frame(
                         provider_last_frame_url,
                         video.id,
-                        **({"keep_local": True} if is_cat_media_model(config) else {}),
+                        **({"keep_local": True} if keep_cat_local else {}),
                     )
                     last_frame_source = "provider"
             except Exception as error:
@@ -1339,7 +1342,7 @@ class VideoController(CRUDBase[Video, dict, dict]):
                         video_source,
                         video.id,
                         team_id=metadata.get("team_id"),
-                        **({"keep_local": True} if is_cat_media_model(config) else {}),
+                        **({"keep_local": True} if keep_cat_local else {}),
                     )
                     last_frame_source = "ffmpeg"
                 except Exception as error:

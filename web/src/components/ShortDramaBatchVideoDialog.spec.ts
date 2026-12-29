@@ -200,3 +200,25 @@ describe('ShortDramaBatchVideoDialog', () => {
     wrapper.unmount()
   })
 })
+
+describe('ShortDramaBatchVideoDialog autosave switch', () => {
+  const parametersOnly = { open: true, parametersOnly: true, scenes, models } as const
+
+  it('reflects the browser autosave preference and emits changes without applying parameters', async () => {
+    const wrapper = mount(ShortDramaBatchVideoDialog, { props: parametersOnly, global })
+    const autosave = () => wrapper.get('.batch-video-remember [role="switch"]')
+    expect(autosave().attributes('aria-checked')).toBe('true')
+    await autosave().trigger('click')
+    expect(wrapper.emitted('update:autoSave')).toEqual([[false]])
+    expect(wrapper.emitted('applyDefaults')).toBeUndefined()
+    await wrapper.setProps({ autoSave: false })
+    expect(autosave().attributes('aria-checked')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('hides the autosave switch outside the parameters dialog', () => {
+    const wrapper = mount(ShortDramaBatchVideoDialog, { props: { ...parametersOnly, parametersOnly: false }, global })
+    expect(wrapper.text()).not.toContain('自动保存分镜修改')
+    wrapper.unmount()
+  })
+})

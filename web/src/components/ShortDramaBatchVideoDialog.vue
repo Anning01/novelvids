@@ -41,7 +41,7 @@ export interface BatchVideoGenerationRequest {
   autoAudioEnhancement?: AutoAudioEnhancement | null
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   scenes: BatchVideoSceneOption[]
   models: VideoGenerationModel[]
@@ -56,12 +56,14 @@ const props = defineProps<{
   audioEnhancementModels?: SeedAudioModelOption[]
   parametersOnly?: boolean
   saving?: boolean
-}>()
+  autoSave?: boolean
+}>(), { autoSave: true })
 
 const emit = defineEmits<{
   close: []
   generate: [request: BatchVideoGenerationRequest]
   applyDefaults: [settings: VideoDefaults, remember: boolean]
+  'update:autoSave': [value: boolean]
 }>()
 
 const dialog = ref<HTMLElement | null>(null)
@@ -322,6 +324,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown))
           </div>
 
           <div v-if="parametersOnly" class="batch-video-remember">
+            <AppSwitch :model-value="autoSave" size="sm" :label="tr('自动保存分镜修改')" @update:model-value="emit('update:autoSave', $event)" />
             <AppSwitch v-model="rememberDefaults" size="sm" :label="tr('保存为本项目后续章节的默认参数')" />
           </div>
 

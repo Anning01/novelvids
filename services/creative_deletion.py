@@ -25,7 +25,7 @@ from models.video import Video
 from models.video_edit import ChapterCanvasSnapshot, ChapterEditDraft
 from models.work_sync import WorkSyncObject
 from services.creation_objects import ACTIVE_TASK_STATUSES, project_write
-from services.deleted_media import MEDIA_FIELDS, enqueue_media
+from services.deleted_media import MEDIA_FIELDS, derivatives, enqueue_media, media_refs, strip_media_refs
 from services.extraction.context import normalize_source_chapters
 from services.oss import oss
 from services.reference.dependencies import REFERENCE_KEY
@@ -114,6 +114,23 @@ async def delete_export(export_id, novel_id):
             await _remove_exports([export], (await Novel.get(id=novel_id)).team_id)
 
 
+async def _release_terminal_task_media(task_ids: list, target_values) -> None:
+    if not task_ids:
+        return
+    targets = set(media_refs(target_values))
+    for ref in tuple(targets):
+        targets.update(derivatives(ref))
+    if not targets:
+        return
+    rows = await AiTask.filter(id__in=task_ids).exclude(status__in=ACTIVE_TASK_STATUSES).only("id", "response_data")
+    for row in rows:
+        if not row.response_data:
+            continue
+        cleaned, changed = strip_media_refs(row.response_data, targets)
+        if changed:
+            await AiTask.filter(id=row.id).update(response_data=cleaned)
+
+
 async def delete_video(video_id, novel_id):
     async with project_write(novel_id):
         video = await Video.filter(id=video_id).select_for_update().get()
@@ -126,10 +143,16 @@ async def delete_video(video_id, novel_id):
             Q(source_video_id=video.id) | Q(id=origin_export), novel_id=novel_id, chapter_id=scene.chapter_id,
         ).select_for_update()
         await _remove_exports(exports, team_id)
-        tasks = [task for task in await AiTask.filter(status__in=ACTIVE_TASK_STATUSES)
-                 if (task.request_params or {}).get("video_id") == video.id]
-        await _stop_tasks(tasks)
-        await enqueue_media(_values(Video, video), team_id, video_ids=[video.id])
+        all_video_tasks = [
+            task for task in await AiTask.all().only("id", "status", "request_params", "response_data")
+            if (task.request_params or {}).get("video_id") == video.id
+            or ((task.request_params or {}).get("scene_id") == scene.id
+                and f"/media/videos/{video.id}.mp4" in set(media_refs(task.response_data)))
+        ]
+        await _stop_tasks([t for t in all_video_tasks if t.status in ACTIVE_TASK_STATUSES])
+        video_values = _values(Video, video)
+        await _release_terminal_task_media([t.id for t in all_video_tasks], video_values)
+        await enqueue_media(video_values, team_id, video_ids=[video.id])
         await video.delete()
         metadata = dict(scene.metadata or {})
         workbench = dict(metadata.get("workbench") or {})
@@ -218,10 +241,12 @@ async def delete_chapter(chapter_id, novel_id):
                 await enqueue_media([result.get(key) for key in ("merged_url", "poster_url", "poster_thumbnail_url")], project.team_id)
                 await AiTask.filter(id=task.id).update(response_data=None)
                 await AgentOperation.filter(task=task, key="media:compose").update(result={})
-        await enqueue_media([
+        chapter_media = [
             *[_values(model, row) for model, rows in models.items() for row in rows],
             *composition_paths(chapter_id, project.team_id),
-        ], project.team_id, video_ids=video_ids)
+        ]
+        await _release_terminal_task_media([task.id for task in tasks], chapter_media)
+        await enqueue_media(chapter_media, project.team_id, video_ids=video_ids)
         await _remove_exports(exports, project.team_id)
         await RemakeUpload.filter(team_id=project.team_id, status="committed",
             object_key__in=[row.object_key for row in models[RemakeSource]]).delete()

@@ -316,12 +316,71 @@ async def test_public_voice_protocol_catalog_dedup_and_studio_settlement(monkeyp
     assert await BalanceTransaction.filter(usage_record_id=row.id).count() == 1
 
 
-@pytest.mark.parametrize("language, expected", [("en", "short English"), ("zh", "中文台词")])
-def test_voice_prompt_keeps_facts_separate_and_uses_project_language(language, expected):
+@pytest.mark.parametrize(
+    "language, expected, duration_rule",
+    [
+        ("en", "short English", "3 to 6 seconds"),
+        ("zh", "中文台词", "3 到 6 秒"),
+    ],
+)
+def test_voice_prompt_keeps_facts_separate_and_uses_project_language(language, expected, duration_rule):
     system, user = render_voice_design({"name": "阿宁"}, language)
     assert expected in system
+    assert duration_rule in system
     assert "阿宁" not in system
     assert json.loads(user) == {"name": "阿宁"}
+
+
+@pytest.mark.asyncio
+async def test_auto_design_clamps_long_synthesized_voice_to_safe_reference_duration(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr(voice_design, "oss", SimpleNamespace(enabled=False))
+    ctx, team = await make_context(monkeypatch, "clamp-long")
+    project, asset, form = await make_project(team.id)
+    await config("text", AiTaskTypeEnum.project_analysis, pricing=TEXT_PRICE)
+    await config("voice", AiTaskTypeEnum.voice_design, protocol="mimo_voice_design", pricing=VOICE_PRICE)
+    long_wav = wav(22)
+
+    def respond(request):
+        if request.url.host == "text.example":
+            return httpx.Response(200, json=text_response())
+        return httpx.Response(200, json=voice_response(long_wav))
+
+    mock_provider(monkeypatch, respond)
+    reference, metadata = await voice_design.auto_design_voice_for_asset(
+        AudioReferenceAutoDesignIn(asset_id=asset.id, variant_id=form.id, expected_voice_reference_id=None),
+        ctx,
+    )
+    assert 5.8 <= (reference.duration or 0) <= 6.2
+    assert metadata["editor_form"]["voice_reference_id"] == reference.id
+    saved_file = tmp_path / reference.audio_url.removeprefix("/media/")
+    assert saved_file.is_file()
+    assert saved_file.stat().st_size < len(long_wav)
+    usage = {row.billing_type: row for row in await ModelUsageRecord.filter(novel_id=project.id)}
+    assert usage["voice_design"].usage == {"seconds": 22}
+
+
+@pytest.mark.asyncio
+async def test_auto_design_pads_sub_2s_voice_for_video_model_compatibility(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "MEDIA_PATH", str(tmp_path))
+    monkeypatch.setattr(voice_design, "oss", SimpleNamespace(enabled=False))
+    ctx, team = await make_context(monkeypatch, "pad-short")
+    project, asset, form = await make_project(team.id)
+    await config("text", AiTaskTypeEnum.project_analysis, pricing=TEXT_PRICE)
+    await config("voice", AiTaskTypeEnum.voice_design, protocol="mimo_voice_design", pricing=VOICE_PRICE)
+    short_wav = wav(1)
+
+    def respond(request):
+        if request.url.host == "text.example":
+            return httpx.Response(200, json=text_response())
+        return httpx.Response(200, json=voice_response(short_wav))
+
+    mock_provider(monkeypatch, respond)
+    reference, _ = await voice_design.auto_design_voice_for_asset(
+        AudioReferenceAutoDesignIn(asset_id=asset.id, variant_id=form.id, expected_voice_reference_id=None),
+        ctx,
+    )
+    assert 2.0 <= (reference.duration or 0) <= 2.4
 
 
 @pytest.mark.parametrize("status", [200, 402, 422])

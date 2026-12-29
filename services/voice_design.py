@@ -23,12 +23,12 @@ from prompts.voice_design import render_voice_design
 from schemas.creation_agent import AgentConfiguration
 from schemas.media_library import AudioReferenceAutoDesignIn
 from schemas.voice_design import VoiceAudioOptions, VoiceDesignRequest, VoiceMessage
-from services.audio_references import _create_reference, _validate_audio_file
+from services.audio_references import _create_reference, normalize_auto_voice_sample
 from services.billing.pricing import validate_voice_design_pricing
 from services.billing.voice_design import run_voice_model
 from services.catalog_applications import bound_voice_metadata, metadata_dict
 from services.creation_agent.handler import configured_model
-from services.oss import make_upload_key, oss
+from services.oss import make_upload_key, oss, should_keep_cat_media_local
 from services.voice_design_protocol import VOICE_PROTOCOLS, synthesize_voice
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
 from utils.image_protocol import is_cat_media_model
@@ -180,7 +180,7 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
     with TemporaryDirectory(prefix="voice-design-") as directory:
         path = Path(directory) / "sample.wav"
         await asyncio.to_thread(path.write_bytes, sample.data)
-        duration = await _validate_audio_file(path)
+        duration = await normalize_auto_voice_sample(path)
         return await _bind_sample(
             payload,
             ctx,
@@ -188,7 +188,7 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
             path,
             duration,
             draft,
-            keep_local=is_cat_media_model(voice_config),
+            keep_local=should_keep_cat_media_local(is_cat_media_model(voice_config)),
         )
 
 

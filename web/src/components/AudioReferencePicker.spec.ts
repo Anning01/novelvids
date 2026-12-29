@@ -14,6 +14,8 @@ vi.mock('@/api', async (importOriginal) => {
       audioReferences: vi.fn(),
       uploadAudioReference: vi.fn(),
       trimAudioReference: vi.fn(),
+      projectVoiceVideos: vi.fn(),
+      extractAudioReferenceFromVideo: vi.fn(),
     },
   }
 })
@@ -32,9 +34,13 @@ const voice: AudioReference = {
   updated_at: '',
 }
 
-function mountPicker(startInUpload = false, novelId?: number) {
+function mountPicker(
+  startInUpload = false,
+  novelId?: number,
+  extraProps: Record<string, unknown> = {},
+) {
   return mount(AudioReferencePicker, {
-    props: { open: true, startInUpload, novelId },
+    props: { open: true, startInUpload, novelId, ...extraProps },
     global: {
       components: { AppButton },
       stubs: { Teleport: true },
@@ -111,5 +117,116 @@ describe('AudioReferencePicker', () => {
 
     expect(api.trimAudioReference).toHaveBeenCalledWith(9, 1, 3.5, 17)
     expect(wrapper.emitted('choose')?.at(-1)).toEqual([clipped])
+  })
+
+  it('支持选择第几集、第几个分镜、第几个版本并按起止秒数截取绑定为角色音色', async () => {
+    vi.mocked(api.projectVoiceVideos).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: [
+        {
+          video_id: 91,
+          chapter_id: 1,
+          chapter_number: 1,
+          chapter_name: '初入武科',
+          scene_id: 21,
+          scene_sequence: 1,
+          scene_description: '@{陈凡}在教室思考报名费',
+          version_number: 1,
+          is_current: true,
+          tag: '',
+          video_url: '/media/videos/91.mp4',
+          duration: 8,
+        },
+        {
+          video_id: 101,
+          chapter_id: 2,
+          chapter_number: 2,
+          chapter_name: '雨夜质问',
+          scene_id: 31,
+          scene_sequence: 1,
+          scene_description: '@{陆衍}推门质问',
+          version_number: 1,
+          is_current: true,
+          tag: '',
+          video_url: '/media/videos/101.mp4',
+          duration: 8,
+        },
+        {
+          video_id: 102,
+          chapter_id: 2,
+          chapter_number: 2,
+          chapter_name: '雨夜质问',
+          scene_id: 31,
+          scene_sequence: 1,
+          scene_description: '@{陆衍}推门质问',
+          version_number: 2,
+          is_current: false,
+          tag: '',
+          video_url: '/media/videos/102.mp4',
+          duration: 10,
+        },
+      ],
+    })
+    const extracted: AudioReference = {
+      ...voice,
+      id: 25,
+      nickname: '陆衍 · 第2集分镜1原声',
+      gender: '男',
+      duration: 4.5,
+    }
+    vi.mocked(api.extractAudioReferenceFromVideo).mockResolvedValue({
+      code: 0,
+      message: 'ok',
+      data: extracted,
+    })
+
+    const wrapper = mountPicker(false, 17, {
+      defaultName: '陆衍',
+      defaultGender: '男',
+      initialChapterId: 1,
+    })
+    await flushPromises()
+
+    const extractBtn = wrapper.findAll('button').find(btn => btn.text().includes('从分镜视频截取'))
+    expect(extractBtn).toBeTruthy()
+    await extractBtn!.trigger('click')
+    await flushPromises()
+
+    expect(api.projectVoiceVideos).toHaveBeenCalledWith(17)
+    // 初始定位到第 1 集，且分镜文案清理了 @{...} 标记
+    expect(wrapper.find('.audio-picker__video-extract video.audio-range__video').attributes('src')).toBe('/media/videos/91.mp4')
+    expect(wrapper.text()).toContain('陈凡在教室思考报名费')
+    expect(wrapper.text()).not.toContain('@{陈凡}')
+
+    // 三级联动：切换到第 2 集 -> 分镜 1 -> 第 2 个版本
+    const findSelect = (label: string) =>
+      wrapper.findAllComponents({ name: 'AppSelect' }).find(item => item.props('ariaLabel') === label)!
+    findSelect('选择集数').vm.$emit('update:modelValue', '2')
+    await flushPromises()
+    expect(wrapper.find('.audio-picker__video-extract video.audio-range__video').attributes('src')).toBe('/media/videos/101.mp4')
+
+    findSelect('选择视频版本').vm.$emit('update:modelValue', '102')
+    await flushPromises()
+
+    expect(wrapper.find('.audio-picker__video-extract video.audio-range__video').attributes('src')).toBe('/media/videos/102.mp4')
+    const ranges = wrapper.findAll<HTMLInputElement>('.audio-picker__video-extract input[type="range"]')
+    expect(ranges).toHaveLength(2)
+    await ranges[0]!.setValue('1.5')
+    await wrapper.findAll<HTMLInputElement>('.audio-picker__video-extract input[type="range"]')[1]!.setValue('6')
+    expect(wrapper.text()).toContain('已选 4.5s')
+
+    await wrapper.get('form.audio-picker__video-extract').trigger('submit')
+    await flushPromises()
+
+    expect(api.extractAudioReferenceFromVideo).toHaveBeenCalledWith({
+      novel_id: 17,
+      video_id: 102,
+      start: 1.5,
+      end: 6,
+      nickname: '陆衍 · 第2集分镜1原声',
+      gender: '男',
+    })
+    expect(wrapper.emitted('choose')?.at(-1)).toEqual([extracted])
   })
 })

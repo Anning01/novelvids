@@ -77,6 +77,59 @@ class AudioReferenceTrimIn(BaseModel):
         return self
 
 
+class ProjectVoiceVideoSourceOut(BaseModel):
+    video_id: int
+    chapter_id: int
+    chapter_number: int
+    chapter_name: str
+    scene_id: int
+    scene_sequence: int
+    scene_description: str = ""
+    version_number: int
+    is_current: bool = False
+    tag: str = ""
+    video_url: str
+    duration: float | None = None
+
+    @model_validator(mode="after")
+    def _resolve_video_url(self):
+        self.video_url = resolve_media_url(self.video_url) or ""
+        return self
+
+
+class AudioReferenceExtractFromVideoIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    novel_id: int = Field(ge=1)
+    video_id: int = Field(ge=1)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    nickname: str = Field(min_length=1, max_length=100)
+    gender: str = Field(default="未设置", max_length=32)
+
+    @field_validator("nickname")
+    @classmethod
+    def _validate_nickname(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError(localized_message('音色名称不能为空'))
+        return stripped
+
+    @field_validator("gender")
+    @classmethod
+    def _strip_gender(cls, value: str) -> str:
+        return value.strip() or "未设置"
+
+    @model_validator(mode="after")
+    def _validate_range(self):
+        duration = self.end - self.start
+        if duration < 1:
+            raise ValueError(localized_message('截取片段不能少于 1 秒'))
+        if duration > 30:
+            raise ValueError(localized_message('截取片段不能超过 30 秒'))
+        return self
+
+
 class DigitalHumanOut(BaseResponse):
     model_config = ConfigDict(from_attributes=True)
 

@@ -7,11 +7,18 @@ from fastapi import HTTPException, UploadFile
 
 from services.audio_references import (
     audio_reference_accessible,
+    extract_audio_reference_from_video,
     finalize_oss_audio_reference,
+    list_project_voice_video_sources,
     save_uploaded_audio_reference,
     trim_audio_reference,
 )
 from models.audio_reference import AudioReference
+from models.chapter import Chapter
+from models.novel import Novel
+from models.scene import Scene
+from models.video import Video
+from utils.enums import TaskStatusEnum
 
 
 @pytest.mark.asyncio
@@ -209,3 +216,112 @@ async def test_oss音色裁剪通过内网下载并上传副本(monkeypatch, tmp
     fake_oss.download_to_file.assert_awaited_once_with("uploads/7/voice.mp3", ANY)
     fake_oss.put_file.assert_awaited_once()
     assert clipped.audio_url.startswith("uploads/7/")
+
+
+@pytest.mark.asyncio
+async def test_列出项目分镜视频版本并支持从指定版本截取角色音色(monkeypatch, tmp_path):
+    media_root = tmp_path / "media"
+    video_dir = media_root / "videos"
+    video_dir.mkdir(parents=True)
+    (video_dir / "shot1_v1.mp4").write_bytes(b"video-v1")
+    (video_dir / "shot1_v2.mp4").write_bytes(b"video-v2")
+
+    novel = await Novel.create(name="原声沿用测试剧", team_id=7)
+    chapter = await Chapter.create(novel_id=novel.id, number=1, name="第一集", content="正文")
+    scene1 = await Scene.create(chapter_id=chapter.id, sequence=1, description="主角在雨夜开口质问", duration=8.0)
+    scene2 = await Scene.create(chapter_id=chapter.id, sequence=2, description="空镜未完成", duration=5.0)
+
+    v1 = await Video.create(
+        scene_id=scene1.id,
+        model_type=1,
+        url="/media/videos/shot1_v1.mp4",
+        status=TaskStatusEnum.completed.value,
+        metadata={"duration": 6.0},
+    )
+    v2 = await Video.create(
+        scene_id=scene1.id,
+        model_type=1,
+        url="/media/videos/shot1_v2.mp4",
+        status=TaskStatusEnum.completed.value,
+        metadata={"duration": 8.5, "audio_enhanced": True},
+    )
+    await Video.create(
+        scene_id=scene2.id,
+        model_type=1,
+        url=None,
+        status=TaskStatusEnum.pending.value,
+    )
+    scene1.metadata = {"current_video_id": v1.id}
+    await scene1.save(update_fields=["metadata"])
+
+    sources = await list_project_voice_video_sources(novel.id)
+    assert [
+        (item["scene_sequence"], item["version_number"], item["video_id"], item["is_current"], item["tag"])
+        for item in sources
+    ] == [
+        (1, 1, v1.id, True, ""),
+        (1, 2, v2.id, False, "音频增强"),
+    ]
+
+    monkeypatch.setattr("services.audio_references.settings.MEDIA_PATH", str(media_root))
+    monkeypatch.setattr("services.audio_references.oss", SimpleNamespace(enabled=False))
+    monkeypatch.setattr("services.audio_references._probe_audio", lambda _: 8.5)
+    captured_trim: dict[str, float] = {}
+
+    def fake_trim(_source, destination, *, start: float, duration: float):
+        captured_trim["start"] = start
+        captured_trim["duration"] = duration
+        destination.write_bytes(b"extracted-wav")
+
+    monkeypatch.setattr("services.audio_references._trim_audio_file", fake_trim)
+    monkeypatch.setattr("services.audio_references._validate_audio_file", AsyncMock(return_value=4.0))
+
+    extracted = await extract_audio_reference_from_video(
+        novel_id=novel.id,
+        video_id=v2.id,
+        start=1.5,
+        end=5.5,
+        nickname="  陆衍 · 分镜1原声  ",
+        gender="男",
+        team_id=7,
+        created_by=9,
+    )
+
+    assert captured_trim == {"start": 1.5, "duration": 4.0}
+    assert extracted.nickname == "陆衍 · 分镜1原声"
+    assert extracted.gender == "男"
+    assert extracted.duration == 4.0
+    assert extracted.team_id == 7
+    assert (media_root / extracted.audio_url.removeprefix("/media/")).read_bytes() == b"extracted-wav"
+
+    # 拒绝跨项目截取
+    other_novel = await Novel.create(name="其他项目", team_id=7)
+    with pytest.raises(HTTPException) as cross_err:
+        await extract_audio_reference_from_video(
+            novel_id=other_novel.id,
+            video_id=v2.id,
+            start=1.0,
+            end=4.0,
+            nickname="越权测试",
+            gender="男",
+            team_id=7,
+            created_by=9,
+        )
+    assert cross_err.value.status_code == 404
+
+    # 拒绝无音轨视频并给出清晰提示
+    def raise_no_audio(_path):
+        raise HTTPException(400, detail="上传文件中没有可用音轨")
+
+    monkeypatch.setattr("services.audio_references._probe_audio", raise_no_audio)
+    with pytest.raises(HTTPException, match="所选分镜视频没有可用音轨"):
+        await extract_audio_reference_from_video(
+            novel_id=novel.id,
+            video_id=v2.id,
+            start=1.0,
+            end=4.0,
+            nickname="静音视频测试",
+            gender="男",
+            team_id=7,
+            created_by=9,
+        )

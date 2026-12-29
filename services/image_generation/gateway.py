@@ -320,7 +320,11 @@ async def generate_images(
             f"生图供应商返回错误（{error_code}{status_suffix}{request_suffix}）"
         )
 
-    images = _parse_images(payload, keep_local=api_protocol == ImageApiProtocol.novelvids.value)
+    from services.oss import should_keep_cat_media_local
+    images = _parse_images(
+        payload,
+        keep_local=should_keep_cat_media_local(api_protocol == ImageApiProtocol.novelvids.value),
+    )
     keys = sorted(payload.keys()) if isinstance(payload, dict) else []
     logger.info(
         "image_generation_inbound protocol=%s endpoint=%s status=%s request_id=%s keys=%s image_count=%s",

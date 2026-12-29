@@ -15,6 +15,7 @@ from utils.messages import localized_message as msg
 
 
 VOICE_PROTOCOLS = {"mimo_voice_design", "openai_compatible", "novelvids"}
+MAX_RAW_VOICE_BYTES = max(MAX_AUDIO_BYTES, 50 * 1024 * 1024)
 
 
 @dataclass(frozen=True)
@@ -44,13 +45,13 @@ async def synthesize_voice(client: httpx.AsyncClient, config, request: VoiceDesi
             raise HTTPException(502, platform_error_text(choice, secret=config.api_key,
                                 request_id=response.headers.get("X-Cat-Request-Id")))
         encoded = choice["message"]["audio"]["data"]
-        if not isinstance(encoded, str) or len(encoded) > ((MAX_AUDIO_BYTES + 2) // 3) * 4:
+        if not isinstance(encoded, str) or len(encoded) > ((MAX_RAW_VOICE_BYTES + 2) // 3) * 4:
             raise ValueError("Invalid WAV size")
         data = base64.b64decode(encoded, validate=True)
         with wave.open(BytesIO(data), "rb") as audio:
             frames = audio.getnframes()
             size = frames * audio.getsampwidth() * audio.getnchannels()
-            if not frames or len(audio.readframes(frames)) != size or len(data) > MAX_AUDIO_BYTES:
+            if not frames or len(audio.readframes(frames)) != size or len(data) > MAX_RAW_VOICE_BYTES:
                 raise ValueError("Invalid WAV data")
             seconds = frames / audio.getframerate()
     except (KeyError, IndexError, TypeError, ValueError, wave.Error, EOFError):
