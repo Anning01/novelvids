@@ -1136,5 +1136,15 @@
   "请至少提供一项要更新的项目信息": "Provide at least one project field to update.",
   "项目名称不能为空": "Project name cannot be empty.",
   "项目分析任务仍在执行中": "Project analysis task is still running.",
-  "本轮未启用所需写入能力；执行删除请先调用 get_creation_context(capabilities=['delete']) 声明删除能力": "Required write capability is not enabled for this turn; declare capabilities=['delete'] via get_creation_context before deleting."
+  "本轮未启用所需写入能力；执行删除请先调用 get_creation_context(capabilities=['delete']) 声明删除能力": "Required write capability is not enabled for this turn; declare capabilities=['delete'] via get_creation_context before deleting.",
+  "截取片段不能少于 1 秒": "Extracted clip must be at least 1 second",
+  "截取片段不能超过 30 秒": "Extracted clip cannot exceed 30 seconds",
+  "截取片段必须为 1-30 秒": "Extracted clip must be between 1 and 30 seconds",
+  "分镜视频不存在": "Shot video not found",
+  "该分镜视频尚未生成完成，暂时无法截取音色": "This shot video has not finished generating yet",
+  "原分镜视频文件不存在": "Source shot video file not found",
+  "原分镜视频地址无法读取": "Unable to read source shot video URL",
+  "原视频过大，无法在线截取音色": "Source video is too large to extract audio online",
+  "所选分镜视频没有可用音轨，请选择包含角色说话声音的视频": "The selected shot video has no audio track. Choose a video where the character speaks.",
+  "截取范围超出视频时长 {p1} 秒": "Selected range exceeds video duration ({p1}s)"
 }
