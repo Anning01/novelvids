@@ -1228,6 +1228,8 @@
     "暂无可用增强服务，请先完成配置": "Configure an enhancement service first",
     "批量修改本章参数": "Edit chapter video settings",
     "保存为本项目后续章节的默认参数": "Use as defaults for future chapters in this project",
+    "自动保存分镜修改": "Autosave storyboard edits",
+    "保存分镜修改": "Save storyboard edits",
     "应用到本章": "Apply to this chapter",
     "批量参数": "Batch settings",
     "请先保存或核对未保存的分镜修改": "Save or review unsaved storyboard changes first",

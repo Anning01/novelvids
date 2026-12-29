@@ -322,9 +322,16 @@ function appendRichSegment(target: DocumentFragment | HTMLElement, segment: stri
   }
 }
 
-function renderValue(value = props.modelValue) {
+function renderValue(value = props.modelValue, preserveCaret = true) {
   if (!editor.value) return
   closeHoverPreview()
+  // Rebuilding the DOM drops the native selection; keep the caret where the user was typing.
+  const caret = preserveCaret && editor.value.contains(document.activeElement) ? currentSerializedSelection() : null
+  const previousValue = caret ? editorValue() : ''
+  // Emptying the element also resets its scroll position, which makes the view jump back to the first line.
+  const previousScrollTop = editor.value.scrollTop
+  const previousScrollLeft = editor.value.scrollLeft
+  const previousCaretTop = caret ? caretOffsetInContent() : null
   editor.value.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon, .scene-prompt-editor__kind-icon').forEach(host => render(null, host))
   const fragment = document.createDocumentFragment()
   if (value) {
@@ -346,6 +353,74 @@ function renderValue(value = props.modelValue) {
   }
   editor.value.replaceChildren(fragment)
   editor.value.dataset.empty = value ? 'false' : 'true'
+  if (caret) placeCaretAtSerializedOffset(preservedCaretOffset(previousValue, caret.start, value))
+  editor.value.scrollLeft = previousScrollLeft
+  if (caret && previousCaretTop !== null) {
+    const caretTop = caretOffsetInContent()
+    if (caretTop !== null) {
+      editor.value.scrollTop = previousScrollTop + (caretTop - previousCaretTop)
+      return
+    }
+  }
+  editor.value.scrollTop = previousScrollTop
+}
+
+// Caret line position measured inside the scrollable content, so it survives scroll offsets.
+function caretOffsetInContent(): number | null {
+  const root = editor.value
+  const rect = caretRect()
+  if (!root || !rect) return null
+  return rect.top - root.getBoundingClientRect().top + root.scrollTop
+}
+
+function caretRect(): DOMRect | null {
+  const root = editor.value
+  const selection = window.getSelection()
+  if (!root || !selection?.rangeCount) return null
+  const range = selection.getRangeAt(0)
+  if (!root.contains(range.startContainer)) return null
+  // jsdom implements neither geometry API; without a rect there is simply nothing to keep in view.
+  const rects = typeof range.getClientRects === 'function' ? range.getClientRects() : []
+  const rect = rects[0] || (typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null)
+  return rect && (rect.width || rect.height) ? rect : null
+}
+
+// Scroll just enough to bring the caret line back into the visible area.
+function revealCaret() {
+  const root = editor.value
+  const rect = caretRect()
+  if (!root || !rect) return
+  const top = rect.top - root.getBoundingClientRect().top
+  if (top < 0) root.scrollTop += top - 4
+  else if (top + rect.height > root.clientHeight) root.scrollTop += top + rect.height - root.clientHeight + 4
+}
+
+// Locate the old caret inside the rebuilt text by its surrounding context first; fall back to
+// the raw offset when the edit changed the text right around the caret.
+function preservedCaretOffset(previous: string, start: number, next: string) {
+  const contextBefore = previous.slice(Math.max(0, start - 24), start)
+  const contextAfter = previous.slice(start, start + 24)
+  const anchored = next.indexOf(`${contextBefore}${contextAfter}`)
+  if (anchored >= 0) return anchored + contextBefore.length
+  // Storyboard lines repeat, so always take the occurrence closest to where the caret was.
+  if (contextAfter) {
+    const after = nearestIndex(next, contextAfter, start)
+    if (after >= 0) return after
+  }
+  for (const length of [24, 16, 8]) {
+    if (contextBefore.length < length) continue
+    const before = nearestIndex(next, contextBefore.slice(-length), start)
+    if (before >= 0) return before + length
+  }
+  return Math.min(start, next.length)
+}
+
+function nearestIndex(value: string, needle: string, position: number) {
+  let best = -1
+  for (let index = value.indexOf(needle); index >= 0; index = value.indexOf(needle, index + 1)) {
+    if (best < 0 || Math.abs(index - position) < Math.abs(best - position)) best = index
+  }
+  return best
 }
 
 function serializeNode(node: Node): string {
@@ -675,7 +750,7 @@ function handleEditorFocusout(event: FocusEvent) {
   if (!(related instanceof Element) || (!editor.value?.contains(related) && !related.closest('.scene-prompt-mentions') && !related.closest('.scene-duration-editor'))) {
     const current = editorValue()
     if (current.includes('@')) {
-      renderValue(current)
+      renderValue(current, false)
       emitEditorValue()
     }
   }
@@ -774,10 +849,22 @@ function confirmDuration() {
   if (label) label.textContent = `${normalized}s`
   emitEditorValue()
   closeDurationEditor()
+  // The parent may rewrite other lines (time ranges) in response, which rebuilds the editor and
+  // replaces this pill; remember its position so the caret still lands right after the new one.
+  const durationIndex = [...(editor.value?.querySelectorAll('[data-mention-kind="duration"]') ?? [])].indexOf(anchor)
   void nextTick(() => {
-    if (!editor.value?.contains(anchor)) return
-    editor.value.focus()
-    setCaretAfter(anchor)
+    const root = editor.value
+    if (!root) return
+    const target = root.contains(anchor)
+      ? anchor
+      : root.querySelectorAll<HTMLElement>('[data-mention-kind="duration"]')[durationIndex]
+    if (!target || !root.contains(target)) return
+    const scrollTop = root.scrollTop
+    root.focus()
+    setCaretAfter(target)
+    // Focusing can scroll the editor; keep the line the user was editing in view.
+    if (root.scrollTop !== scrollTop) root.scrollTop = scrollTop
+    revealCaret()
   })
 }
 
