@@ -2385,7 +2385,6 @@ async function flushSceneBeforeAuxGenerate(scene: Scene) {
   if (sceneSavePending(scene.id)) {
     clearTimeout(sceneAutoSaveTimers.get(scene.id))
     sceneAutoSaveTimers.delete(scene.id)
-    manualSaveSceneIds.delete(scene.id)
     await saveScene(scene, false)
   } else if (sceneSaveQueues.has(scene.id)) {
     await sceneSaveQueues.get(scene.id)
@@ -2708,12 +2707,15 @@ onMounted(() => window.addEventListener('studio-before-refresh', guardReleaseRef
 onBeforeUnmount(() => window.removeEventListener('studio-before-refresh', guardReleaseRefresh))
 
 async function flushPendingSceneSaves() {
+  const activeIds = new Set(scenes.value.map(scene => scene.id))
+  for (const id of [...manualSaveSceneIds]) {
+    if (!activeIds.has(id)) manualSaveSceneIds.delete(id)
+  }
   const pendingScenes = [...new Set([...sceneAutoSaveTimers.keys(), ...manualSaveSceneIds])]
     .map(sceneId => scenes.value.find(scene => scene.id === sceneId))
     .filter((scene): scene is Scene => Boolean(scene))
   for (const timer of sceneAutoSaveTimers.values()) clearTimeout(timer)
   sceneAutoSaveTimers.clear()
-  manualSaveSceneIds.clear()
   const saved = await Promise.all([...sceneSaveQueues.values(), ...pendingScenes.map(scene => saveScene(scene))])
   return saved.every(Boolean)
 }
