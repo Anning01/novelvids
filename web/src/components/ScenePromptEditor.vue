@@ -322,9 +322,12 @@ function appendRichSegment(target: DocumentFragment | HTMLElement, segment: stri
   }
 }
 
-function renderValue(value = props.modelValue) {
+function renderValue(value = props.modelValue, preserveCaret = true) {
   if (!editor.value) return
   closeHoverPreview()
+  // Rebuilding the DOM drops the native selection; keep the caret where the user was typing.
+  const caret = preserveCaret && editor.value.contains(document.activeElement) ? currentSerializedSelection() : null
+  const previousValue = caret ? editorValue() : ''
   editor.value.querySelectorAll<HTMLElement>('.scene-prompt-editor__duration-icon, .scene-prompt-editor__audio-icon, .scene-prompt-editor__kind-icon').forEach(host => render(null, host))
   const fragment = document.createDocumentFragment()
   if (value) {
@@ -346,6 +349,25 @@ function renderValue(value = props.modelValue) {
   }
   editor.value.replaceChildren(fragment)
   editor.value.dataset.empty = value ? 'false' : 'true'
+  if (caret) placeCaretAtSerializedOffset(preservedCaretOffset(previousValue, caret.start, value))
+}
+
+// Locate the old caret inside the rebuilt text by its surrounding context first; fall back to
+// the raw offset when the edit changed the text right around the caret.
+function preservedCaretOffset(previous: string, start: number, next: string) {
+  const contextBefore = previous.slice(Math.max(0, start - 24), start)
+  const contextAfter = previous.slice(start, start + 24)
+  const anchored = next.indexOf(`${contextBefore}${contextAfter}`)
+  if (anchored >= 0) return anchored + contextBefore.length
+  if (contextAfter) {
+    const after = next.indexOf(contextAfter)
+    if (after >= 0) return after
+  }
+  if (contextBefore) {
+    const before = next.lastIndexOf(contextBefore)
+    if (before >= 0) return before + contextBefore.length
+  }
+  return Math.min(start, next.length)
 }
 
 function serializeNode(node: Node): string {
@@ -675,7 +697,7 @@ function handleEditorFocusout(event: FocusEvent) {
   if (!(related instanceof Element) || (!editor.value?.contains(related) && !related.closest('.scene-prompt-mentions') && !related.closest('.scene-duration-editor'))) {
     const current = editorValue()
     if (current.includes('@')) {
-      renderValue(current)
+      renderValue(current, false)
       emitEditorValue()
     }
   }
@@ -774,10 +796,16 @@ function confirmDuration() {
   if (label) label.textContent = `${normalized}s`
   emitEditorValue()
   closeDurationEditor()
+  // The parent may rewrite other lines (time ranges) in response, which rebuilds the editor and
+  // replaces this pill; remember its position so the caret still lands right after the new one.
+  const durationIndex = [...(editor.value?.querySelectorAll('[data-mention-kind="duration"]') ?? [])].indexOf(anchor)
   void nextTick(() => {
-    if (!editor.value?.contains(anchor)) return
+    const target = editor.value?.contains(anchor)
+      ? anchor
+      : editor.value?.querySelectorAll<HTMLElement>('[data-mention-kind="duration"]')[durationIndex]
+    if (!target || !editor.value?.contains(target)) return
     editor.value.focus()
-    setCaretAfter(anchor)
+    setCaretAfter(target)
   })
 }
 

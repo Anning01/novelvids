@@ -1,5 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, ref } from 'vue'
+import { syncStoryboardSegmentTimeRanges } from '@/shared/directorPromptTokens'
 import AppButton from './AppButton.vue'
 import ScenePromptEditor, { type ScenePromptMentionOption } from './ScenePromptEditor.vue'
 
@@ -681,6 +683,88 @@ it('supports Ctrl+Z / Cmd+Z undo and redo across paste, typing, and mention pill
     // Cmd+Z（macOS）同样可以撤销
     await input.trigger('keydown', { key: 'z', metaKey: true })
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toBe(original)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+function mountCaretEditor() {
+  const original = '【禁止项】\n无字幕、无水印。\n\n【人物台词】\n@{林舟}：当铺打烊了。'
+  const wrapper = mount(ScenePromptEditor, {
+    props: {
+      modelValue: original,
+      scene: { id: 720 } as never,
+      options: [{ id: 'person-1', kind: 'person', label: '林舟', syntax: '@{林舟}', group: '角色' }],
+    },
+    attachTo: document.body,
+    global: { components: { AppButton }, stubs: { Teleport: true } },
+  })
+  const input = wrapper.get('.scene-prompt-editor__input')
+  const walker = document.createTreeWalker(input.element, NodeFilter.SHOW_TEXT)
+  while (walker.nextNode()) { if ((walker.currentNode as Text).data.includes('当铺打烊')) break }
+  const speech = walker.currentNode as Text
+  return { wrapper, input, speech, caretOffset: speech.data.indexOf('打') }
+}
+
+it('keeps the caret in place when an external update re-renders the editor while typing', async () => {
+  const { wrapper, input, speech, caretOffset } = mountCaretEditor()
+  try {
+    (input.element as HTMLElement).focus()
+    const range = document.createRange()
+    range.setStart(speech, caretOffset)
+    range.collapse(true)
+    const selection = window.getSelection()!
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    // 父组件改写了光标之前的内容（如时间范围同步），编辑器整体重建后光标应仍停在"打烊"之前
+    await wrapper.setProps({ modelValue: '【禁止项】\n无字幕、无水印。\n\n【风格定调】\n冷色调\n\n【人物台词】\n@{林舟}：当铺打烊了。' })
+    expect(speech.isConnected).toBe(false)
+    expect(document.activeElement).toBe(input.element)
+    const anchor = window.getSelection()!.anchorNode as Text
+    expect(anchor.data.endsWith('当铺打烊了。')).toBe(true)
+    expect(window.getSelection()!.anchorOffset).toBe(caretOffset)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('does not move focus into the editor on external updates while it is unfocused', async () => {
+  const { wrapper, input } = mountCaretEditor()
+  try {
+    expect(document.activeElement).not.toBe(input.element)
+    await wrapper.setProps({ modelValue: '【禁止项】\n无字幕、无水印。\n\n【人物台词】\n@{林舟}：当铺打烊了。' })
+    expect(document.activeElement).not.toBe(input.element)
+    expect(window.getSelection()?.rangeCount ?? 0).toBe(0)
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('keeps the caret after the edited duration pill when the parent rewrites the time range line', async () => {
+  const original = '【禁止项】\n无字幕\n\n【镜头1 · @{镜头时长:5s} · 中景】\n时间范围：0s-5s\n@{林舟}站在雨夜当铺柜台前。'
+  // 模拟分镜页：时长变化后由父组件同步改写「时间范围」行，导致编辑器整体重建
+  const Host = defineComponent({
+    components: { ScenePromptEditor },
+    setup() {
+      const value = ref(original)
+      return { value, options, sync: (next: string) => { value.value = syncStoryboardSegmentTimeRanges(next) } }
+    },
+    template: '<ScenePromptEditor :model-value="value" :options="options" :scene="{ id: 721 }" @update:model-value="sync" />',
+  })
+  const wrapper = mount(Host, { attachTo: document.body, global: { components: { AppButton }, stubs: { Teleport: true } } })
+  try {
+    await wrapper.find('[data-mention-kind="duration"]').trigger('click')
+    await wrapper.find('.scene-duration-editor input').setValue('7')
+    await wrapper.find('.scene-duration-editor form, .scene-duration-editor').trigger('submit')
+
+    const editor = wrapper.get('.scene-prompt-editor__input').element
+    expect(wrapper.getComponent(ScenePromptEditor).props('modelValue')).toContain('时间范围：0s-7s')
+    expect(document.activeElement).toBe(editor)
+    const pill = wrapper.find('[data-mention-kind="duration"]').element
+    const range = window.getSelection()!.getRangeAt(0)
+    expect(range.startContainer).toBe(editor)
+    expect(range.startOffset).toBe([...editor.childNodes].indexOf(pill) + 1)
   } finally {
     wrapper.unmount()
   }
