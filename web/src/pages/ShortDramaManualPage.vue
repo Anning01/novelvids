@@ -683,9 +683,13 @@ function addReusedAsset(asset: Asset, chapter: Chapter) {
 
 function truncateText(value: string | undefined, maxLength: number) {
   const normalized = value?.trim() || ''
-  return normalized.length > maxLength
-    ? `${normalized.slice(0, maxLength).trimEnd()}...`
-    : normalized
+  if (normalized.length <= maxLength) return normalized
+  const truncated = normalized.slice(0, maxLength)
+  const lastCodeUnit = truncated.charCodeAt(truncated.length - 1)
+  const nextCodeUnit = normalized.charCodeAt(truncated.length)
+  const cutsSurrogatePair = lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF
+    && nextCodeUnit >= 0xDC00 && nextCodeUnit <= 0xDFFF
+  return `${(cutsSurrogatePair ? truncated.slice(0, -1) : truncated).trimEnd()}...`
 }
 
 async function removeAsset(asset: Asset) {
