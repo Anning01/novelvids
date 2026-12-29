@@ -8,6 +8,7 @@ from hashlib import md5, sha256
 from io import BytesIO
 import json
 import mimetypes
+import os
 import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -112,6 +113,11 @@ class OriginalWriter:
         dest = temp.with_name(self.digest.hexdigest())
         if not dest.exists():
             temp.replace(dest)
+        else:
+            try:
+                os.utime(dest, None)
+            except OSError:
+                pass
         checksum = base64.b64encode(self.checksum.digest()).decode()
         return Original(dest, self.content_type, self.size, checksum)
 
@@ -132,6 +138,33 @@ def retain_original(source, directory):
         while chunk := stream.read(BLOCK):
             writer.write(chunk)
         return writer.finish()
+
+
+async def retain_oss(object_key: str, directory: Path):
+    from services.oss import oss
+
+    mime = (
+        "application/x-subrip"
+        if object_key.lower().endswith(".srt")
+        else (mimetypes.guess_type(object_key)[0] or "application/octet-stream")
+    )
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=directory, suffix=Path(object_key).suffix, delete=False) as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        await oss.download_to_file(object_key, tmp_path)
+        def _ingest():
+            with tmp_path.open("rb") as stream, original_writer(directory, mime) as writer:
+                while chunk := stream.read(BLOCK):
+                    writer.write(chunk)
+                return writer.finish()
+        return await asyncio.to_thread(_ingest)
+    except VideoProviderError:
+        raise
+    except Exception:
+        raise VideoProviderError("对象存储参考素材读取失败") from None
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 async def retain_remote(source, directory):
@@ -230,8 +263,24 @@ class StudioMediaClient:
         return ref
 
     async def _resolve(self, source, trace):
+        from services.oss import oss
+
         originals = self.directory / "originals"
-        if isinstance(source, str) and source.startswith(("https://", "http://")):
+        oss_key: str | None = None
+        if oss.enabled and isinstance(source, str):
+            if source.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
+                oss_key = source
+            elif source.startswith(("https://", "http://")) and hasattr(oss, "normalize_media_ref"):
+                normalized = oss.normalize_media_ref(source)
+                if (
+                    isinstance(normalized, str)
+                    and normalized != source
+                    and normalized.startswith(("uploads/", "remake/", "resources/", "oss-temp/"))
+                ):
+                    oss_key = normalized
+        if oss_key is not None:
+            obj = await trace.run("oss", lambda: retain_oss(oss_key, originals))
+        elif isinstance(source, str) and source.startswith(("https://", "http://")):
             obj = await trace.run("remote", lambda: retain_remote(source, originals))
         else:
             obj = await trace.run("local", lambda: asyncio.to_thread(retain_original, source, originals))
@@ -321,3 +370,57 @@ def studio_client(team_id, *, base_url=None, api_key=None):
     if not base_url and not api_key and settings.STUDIO_PLATFORM_BASE_URL and settings.STUDIO_PLATFORM_API_KEY:
         return StudioMediaClient(settings.STUDIO_PLATFORM_BASE_URL, settings.STUDIO_PLATFORM_API_KEY, team_id)
     return None
+
+
+def prune_studio_media_cache(
+    *,
+    now_ts: float | None = None,
+    original_max_age_seconds: int = 24 * 3600,
+) -> int:
+    """清理过期的平台上传租约 JSON 与长期未复用的本地缓存副本（data/studio-media）。"""
+    current = time.time() if now_ts is None else float(now_ts)
+    cache_root = Path(settings.STUDIO_MEDIA_CACHE_PATH).resolve()
+    media_root = Path(settings.MEDIA_PATH).resolve()
+    if not cache_root.is_dir() or cache_root.is_relative_to(media_root) or media_root.is_relative_to(cache_root):
+        return 0
+    removed = 0
+    cutoff = current - max(60, original_max_age_seconds)
+    for account_dir in list(cache_root.iterdir()):
+        if not account_dir.is_dir():
+            continue
+        for lease_file in list(account_dir.glob("*.json")):
+            should_remove = False
+            try:
+                payload = json.loads(lease_file.read_text())
+                expires_at = int(payload.get("expires_at", 0)) if isinstance(payload, dict) else 0
+                should_remove = expires_at <= current
+            except (OSError, ValueError, TypeError, OverflowError):
+                try:
+                    should_remove = lease_file.stat().st_mtime < cutoff
+                except OSError:
+                    should_remove = False
+            if should_remove:
+                lease_file.unlink(missing_ok=True)
+                removed += 1
+        originals_dir = account_dir / "originals"
+        if originals_dir.is_dir():
+            for binary in list(originals_dir.iterdir()):
+                if not binary.is_file():
+                    continue
+                try:
+                    if binary.stat().st_mtime < cutoff:
+                        binary.unlink(missing_ok=True)
+                        removed += 1
+                except OSError:
+                    continue
+            try:
+                if not any(originals_dir.iterdir()):
+                    originals_dir.rmdir()
+            except OSError:
+                pass
+        try:
+            if not any(account_dir.iterdir()):
+                account_dir.rmdir()
+        except OSError:
+            pass
+    return removed

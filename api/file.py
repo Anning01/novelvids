@@ -55,7 +55,7 @@ async def get_upload_policy(
 
             raise HTTPException(status_code=404, detail=localized_message('项目不存在'))
         team_id = novel.team_id
-    if model_config_id is not None:
+    if model_config_id is not None and not studio_direct:
         platform_storage = settings.STUDIO_PLATFORM_BASE_URL and settings.STUDIO_PLATFORM_API_KEY
         if platform_storage or await AiModelConfig.filter(
             Q(team_id__isnull=True) | Q(team_id=team_id),

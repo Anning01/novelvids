@@ -7,6 +7,7 @@ from services.oss.base import (
     oss,
     resolve_media_url,
     resolve_verified_media_url,
+    should_keep_cat_media_local,
 )
 
 __all__ = [
@@ -17,4 +18,5 @@ __all__ = [
     "oss",
     "resolve_media_url",
     "resolve_verified_media_url",
+    "should_keep_cat_media_local",
 ]

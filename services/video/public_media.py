@@ -43,6 +43,10 @@ class PublicMediaResolver:
     async def resolve(self, source: str) -> str:
         if source in self._resolved:
             return self._resolved[source]
+        if oss.enabled and source.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
+            resolved_oss = oss.resolve_url(source)
+            if resolved_oss and resolved_oss != source:
+                source = resolved_oss
         local = source.startswith(("data:", "/media/"))
         platform = is_cat_media_model(self.model_config)
         if platform or (self.model_config is None and local):

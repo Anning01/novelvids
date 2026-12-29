@@ -28,7 +28,7 @@ from services.billing.pricing import validate_voice_design_pricing
 from services.billing.voice_design import run_voice_model
 from services.catalog_applications import bound_voice_metadata, metadata_dict
 from services.creation_agent.handler import configured_model
-from services.oss import make_upload_key, oss
+from services.oss import make_upload_key, oss, should_keep_cat_media_local
 from services.voice_design_protocol import VOICE_PROTOCOLS, synthesize_voice
 from utils.enums import AiTaskTypeEnum, AssetTypeEnum
 from utils.image_protocol import is_cat_media_model
@@ -188,7 +188,7 @@ async def auto_design_voice_for_asset(payload: AudioReferenceAutoDesignIn, ctx: 
             path,
             duration,
             draft,
-            keep_local=is_cat_media_model(voice_config),
+            keep_local=should_keep_cat_media_local(is_cat_media_model(voice_config)),
         )
 
 
