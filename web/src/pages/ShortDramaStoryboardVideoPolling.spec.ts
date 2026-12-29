@@ -847,3 +847,34 @@ it('polls video status every 3 seconds and renders live CatAPI progress percenta
   expect(api.queryVideo).toHaveBeenCalledTimes(3)
   expect(wrapper.get('[data-testid="preview"]').attributes('src')).toBe('/media/finished.mp4')
 })
+
+it('saves prompt edits only on demand when this browser turns storyboard autosave off', async () => {
+  localStorage.setItem('storyboard-scene-autosave', 'off')
+  vi.mocked(api.updateScene).mockImplementation(async (_id, update) => ({ data: { ...scene, ...update } }) as never)
+  const { wrapper } = await render()
+  try {
+    wrapper.getComponent(ScenePromptEditor).vm.$emit('update:modelValue', '人物向前走，然后停下')
+    await flushPromises(); await vi.advanceTimersByTimeAsync(1000); await flushPromises()
+    expect(api.updateScene).not.toHaveBeenCalled()
+    const save = wrapper.get('.prompt-actions .prompt-manual-save')
+    expect(save.text()).toBe('保存')
+    await save.trigger('click'); await flushPromises()
+    expect(api.updateScene).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(api.updateScene).mock.calls[0]![1]).toMatchObject({ prompt: '人物向前走，然后停下' })
+    expect(wrapper.find('.prompt-manual-save').exists()).toBe(false)
+    expect(wrapper.getComponent(ShortDramaBatchVideoDialog).props('autoSave')).toBe(false)
+  } finally {
+    localStorage.removeItem('storyboard-scene-autosave')
+  }
+})
+
+it('autosaves prompt edits after a short pause and hides the manual save button by default', async () => {
+  vi.mocked(api.updateScene).mockImplementation(async (_id, update) => ({ data: { ...scene, ...update } }) as never)
+  const { wrapper } = await render()
+  wrapper.getComponent(ScenePromptEditor).vm.$emit('update:modelValue', '人物向前走，然后停下')
+  await flushPromises()
+  expect(wrapper.find('.prompt-manual-save').exists()).toBe(false)
+  await vi.advanceTimersByTimeAsync(700); await flushPromises()
+  expect(api.updateScene).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(api.updateScene).mock.calls[0]![1]).toMatchObject({ prompt: '人物向前走，然后停下' })
+})

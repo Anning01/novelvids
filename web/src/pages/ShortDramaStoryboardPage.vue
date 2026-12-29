@@ -13,7 +13,7 @@ import VideoEnhanceButton from '@/features/video-export/VideoEnhanceButton.vue'
 import VideoAudioEnhanceButton from '@/features/video-export/VideoAudioEnhanceButton.vue'
 import VideoLastFrameButton from '@/components/VideoLastFrameButton.vue'
 
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   Boxes,
@@ -334,6 +334,20 @@ let sceneScrollUnlockTimer: ReturnType<typeof setTimeout> | undefined
 let programmaticSceneId = 0
 const sceneAutoSaveTimers = new Map<number, ReturnType<typeof setTimeout>>()
 const sceneSaveQueues = new Map<number, Promise<boolean>>()
+// Autosave preference is per browser, not per project; manual mode parks edited scenes here until the user clicks save.
+const SCENE_AUTOSAVE_STORAGE_KEY = 'storyboard-scene-autosave'
+const sceneAutoSaveEnabled = ref((typeof localStorage !== 'undefined' ? localStorage.getItem(SCENE_AUTOSAVE_STORAGE_KEY) : null) !== 'off')
+const manualSaveSceneIds = reactive(new Set<number>())
+function sceneSavePending(sceneId: number) { return sceneAutoSaveTimers.has(sceneId) || manualSaveSceneIds.has(sceneId) }
+function updateSceneAutoSave(value: boolean) {
+  sceneAutoSaveEnabled.value = value
+  try { localStorage.setItem(SCENE_AUTOSAVE_STORAGE_KEY, value ? 'on' : 'off') } catch { /* Storage may be disabled. */ }
+  if (value) for (const sceneId of [...manualSaveSceneIds]) {
+    manualSaveSceneIds.delete(sceneId)
+    const scene = scenes.value.find(item => item.id === sceneId)
+    if (scene) scheduleSceneSave(scene)
+  }
+}
 
 const isAgent = computed(() => true)
 const workspaceView = computed<'workflow' | 'storyboard'>(() => route.query.view === 'workflow' ? 'workflow' : 'storyboard')
@@ -373,6 +387,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
             const timer = sceneAutoSaveTimers.get(scene.id)
             if (timer) clearTimeout(timer)
             sceneAutoSaveTimers.delete(scene.id)
+            manualSaveSceneIds.delete(scene.id)
             conflicts.push(tr('分镜 {p0}', { p0: scene.sequence }))
           }
         } else sceneDrafts.value[scene.id] = makeSceneDraft(scene)
@@ -382,6 +397,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         const timer = sceneAutoSaveTimers.get(old.id)
         if (timer) clearTimeout(timer)
         sceneAutoSaveTimers.delete(old.id)
+        manualSaveSceneIds.delete(old.id)
         // Retain orphaned drafts for a subsequent restore; never autosave them.
       }
       const isReverted = changes.every(change => Boolean(change.reverted_at))
@@ -413,6 +429,7 @@ async function refreshAgentChanges(changes: AgentChange[]) {
         const timer = sceneAutoSaveTimers.get(id)
         if (timer) clearTimeout(timer)
         sceneAutoSaveTimers.delete(id)
+        manualSaveSceneIds.delete(id)
         notice.info(tr('分镜 {p0} 的助手修改已保存。你的本地草稿已保留，请检查后再保存。', { p0: current.sequence }))
       } else if (draft) { draft.prompt = updated.prompt || ''; draft.basePrompt = updated.prompt ?? null }
       scenes.value = scenes.value.map(scene => scene.id === id ? updated : scene)
@@ -2301,6 +2318,10 @@ function setupSceneTracking() {
 }
 
 function scheduleSceneSave(scene: Scene, delay = 600) {
+  if (!sceneAutoSaveEnabled.value) {
+    manualSaveSceneIds.add(scene.id)
+    return
+  }
   const existing = sceneAutoSaveTimers.get(scene.id)
   if (existing) clearTimeout(existing)
   sceneAutoSaveTimers.set(scene.id, setTimeout(() => {
@@ -2338,9 +2359,10 @@ function replaceBlockingScene(updated: Scene) {
 }
 
 async function flushSceneBeforeAuxGenerate(scene: Scene) {
-  if (sceneAutoSaveTimers.has(scene.id)) {
+  if (sceneSavePending(scene.id)) {
     clearTimeout(sceneAutoSaveTimers.get(scene.id))
     sceneAutoSaveTimers.delete(scene.id)
+    manualSaveSceneIds.delete(scene.id)
     await saveScene(scene, false)
   } else if (sceneSaveQueues.has(scene.id)) {
     await sceneSaveQueues.get(scene.id)
@@ -2400,7 +2422,7 @@ async function monitorPromptBatch(task: AiTask, controller: AbortController) {
     for (const id of ids) {
       if (refreshed.has(id)) continue
       const before = scenes.value.find(scene => scene.id === id)
-      if (!before || sceneSaveQueues.has(id) || sceneAutoSaveTimers.has(id)) continue
+      if (!before || sceneSaveQueues.has(id) || sceneSavePending(id)) continue
       if (state.request_params?.model_type && before.metadata?.video_prompt_model === state.request_params.model_type) {
         refreshed.add(id)
         continue
@@ -2409,7 +2431,7 @@ async function monitorPromptBatch(task: AiTask, controller: AbortController) {
       if (JSON.stringify(draft) !== JSON.stringify(makeSceneDraft(before))) continue
       const original = JSON.stringify(draft)
       const updated = (await api.scene(id)).data
-      if (controller.signal.aborted || original !== JSON.stringify(draft) || sceneSaveQueues.has(id) || sceneAutoSaveTimers.has(id)) continue
+      if (controller.signal.aborted || original !== JSON.stringify(draft) || sceneSaveQueues.has(id) || sceneSavePending(id)) continue
       scenes.value = scenes.value.map(scene => scene.id === id ? updated : scene)
       sceneDrafts.value[id] = makeSceneDraft(updated)
       refreshed.add(id)
@@ -2463,7 +2485,7 @@ function optimizeChapterPrompts() {
   })
   batchPromptProgress.value = {total: targets.length, finished: 0, failed: 0, running: true}
   void trackPromptBatch(async () => {
-    if ((sceneAutoSaveTimers.size || sceneSaveQueues.size) && !await flushPendingSceneSaves()) {
+    if ((sceneAutoSaveTimers.size || manualSaveSceneIds.size || sceneSaveQueues.size) && !await flushPendingSceneSaves()) {
       throw new Error(tr('分镜内容已修改，请按当前内容重新优化'))
     }
     const shots = targets.map(({draft, input}) => ({...input, expected_prompt: draft.basePrompt}))
@@ -2638,6 +2660,7 @@ async function saveScene(
         updated = (await persist()).data
       }
       draft.basePrompt = updated.prompt ?? null
+      manualSaveSceneIds.delete(scene.id)
       scenes.value = scenes.value.map(item => item.id === updated.id ? updated : item)
       if (showNotice) notice.success(tr('分镜已保存'))
       return true
@@ -2653,7 +2676,7 @@ async function saveScene(
 }
 
 function guardReleaseRefresh(event: Event) {
-  if (promptOptimizations.value.size || sceneSaveQueues.size || sceneAutoSaveTimers.size || scenes.value.some(scene => {
+  if (promptOptimizations.value.size || sceneSaveQueues.size || sceneAutoSaveTimers.size || manualSaveSceneIds.size || scenes.value.some(scene => {
     const draft = sceneDrafts.value[scene.id]
     return draft && JSON.stringify(draft) !== JSON.stringify(makeSceneDraft(scene))
   })) event.preventDefault()
@@ -2662,11 +2685,12 @@ onMounted(() => window.addEventListener('studio-before-refresh', guardReleaseRef
 onBeforeUnmount(() => window.removeEventListener('studio-before-refresh', guardReleaseRefresh))
 
 async function flushPendingSceneSaves() {
-  const pendingScenes = [...sceneAutoSaveTimers.keys()]
+  const pendingScenes = [...new Set([...sceneAutoSaveTimers.keys(), ...manualSaveSceneIds])]
     .map(sceneId => scenes.value.find(scene => scene.id === sceneId))
     .filter((scene): scene is Scene => Boolean(scene))
   for (const timer of sceneAutoSaveTimers.values()) clearTimeout(timer)
   sceneAutoSaveTimers.clear()
+  manualSaveSceneIds.clear()
   const saved = await Promise.all([...sceneSaveQueues.values(), ...pendingScenes.map(scene => saveScene(scene))])
   return saved.every(Boolean)
 }
@@ -2992,7 +3016,7 @@ async function applyVideoDefaults(settings: VideoDefaults, remember: boolean) {
   savingVideoDefaults.value = true
   try {
     // Drain existing autosaves before atomically merging parameters; prompts remain untouched.
-    for (const scene of scenes.value.filter(item => sceneAutoSaveTimers.has(item.id))) {
+    for (const scene of scenes.value.filter(item => sceneSavePending(item.id))) {
       if (!await saveScene(scene)) throw new Error(tr('请先保存或检查未保存的分镜修改'))
     }
     await Promise.all([...sceneSaveQueues.values()])
@@ -3472,6 +3496,7 @@ onBeforeUnmount(() => {
                     />
                   </div>
                   <div class="prompt-actions">
+                    <AppButton v-if="!sceneAutoSaveEnabled && manualSaveSceneIds.has(scene.id)" class="prompt-manual-save" variant="soft" size="md" :aria-label="tr('保存分镜修改')" @click="saveScene(scene, true)">{{ tr('保存') }}</AppButton>
                     <span v-if="draftFor(scene).autoEnhancement || draftFor(scene).autoAudioEnhancement?.enabled" class="scene-video-cost">{{ sceneEnhancementEstimate(scene) }}</span>
                     <AppButton class="prompt-version-toggle" variant="soft" size="md"
                       :aria-pressed="Boolean(draftFor(scene).promptModel)" :loading="promptOptimizations.has(scene.id)"
@@ -3561,6 +3586,8 @@ onBeforeUnmount(() => {
       :models="videoModels"
       :parameters-only="batchParametersOnly"
       :saving="savingVideoDefaults"
+      :auto-save="sceneAutoSaveEnabled"
+      @update:auto-save="updateSceneAutoSave"
       :enhancement-models="enhancementModels"
       :audio-enhancement-models="audioEnhancementModels"
       :initial-output-format="project?.video_generation_defaults?.output_format || undefined"
