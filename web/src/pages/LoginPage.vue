@@ -4,6 +4,7 @@ import { ArrowRight, Clapperboard, CirclePlay, Eye, EyeOff, QrCode, ScanLine, Us
 import { useRoute, useRouter } from 'vue-router'
 import QilingLogin from '@/features/auth/QilingLogin.vue'
 import { useAuthStore } from '@/features/auth/authStore'
+import { useTurnstile } from '@/features/auth/useTurnstile'
 import { refreshPublicSiteSettings, siteSettings } from '@/features/system/siteSettingsStore'
 import { tr } from '@/i18n'
 import { api, API_BASE, setAuthToken } from '@/api'
@@ -35,28 +36,6 @@ const showPassword = ref(false)
 const showConfirmPassword = ref(false)
 const submitting = ref(false)
 
-// Cloudflare Turnstile 状态
-interface TurnstileApi {
-  render: (
-    container: HTMLElement,
-    options: {
-      sitekey: string
-      action?: string
-      theme?: 'light' | 'dark' | 'auto'
-      callback?: (token: string) => void
-      'expired-callback'?: () => void
-      'error-callback'?: () => void
-    },
-  ) => string
-  reset: (widgetId?: string) => void
-  remove: (widgetId?: string) => void
-}
-const turnstileContainer = ref<HTMLElement | null>(null)
-const turnstileToken = ref('')
-const turnstileError = ref('')
-let turnstileWidgetId: string | null = null
-let turnstileScriptPromise: Promise<TurnstileApi | null> | null = null
-
 // 找回密码状态
 const isResetMode = ref(false)
 const resetEmail = ref('')
@@ -84,6 +63,18 @@ const effectiveTurnstileSiteKey = computed(() =>
 const effectiveTurnstileEnabled = computed(() =>
   Boolean(siteSettings.data?.turnstile_enabled && effectiveTurnstileSiteKey.value),
 )
+const turnstileContainer = ref<HTMLElement | null>(null)
+const { turnstileToken, turnstileError, resetTurnstileWidget } = useTurnstile({
+  container: turnstileContainer,
+  siteKey: effectiveTurnstileSiteKey,
+  theme: 'dark',
+  action: 'signup',
+  onVerified: () => {
+    if (errorMessage.value === tr('请先完成 Cloudflare 人机安全验证')) {
+      errorMessage.value = ''
+    }
+  },
+})
 const passwordMismatch = computed(() =>
   isRegistration.value && Boolean(confirmPassword.value) && confirmPassword.value !== password.value,
 )
@@ -294,93 +285,6 @@ async function submitPassword() {
   }
   await executePasswordAuth()
 }
-
-function getTurnstileGlobal(): TurnstileApi | null {
-  const w = window as Window & { turnstile?: TurnstileApi }
-  return w.turnstile ?? null
-}
-
-function loadTurnstileScript(): Promise<TurnstileApi | null> {
-  const existing = getTurnstileGlobal()
-  if (existing) return Promise.resolve(existing)
-  if (turnstileScriptPromise) return turnstileScriptPromise
-  turnstileScriptPromise = new Promise((resolve) => {
-    const scriptId = 'cf-turnstile-api-script'
-    const existingEl = document.getElementById(scriptId) as HTMLScriptElement | null
-    if (existingEl) {
-      existingEl.addEventListener('load', () => resolve(getTurnstileGlobal()), { once: true })
-      existingEl.addEventListener('error', () => resolve(null), { once: true })
-      return
-    }
-    const script = document.createElement('script')
-    script.id = scriptId
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-    script.async = true
-    script.defer = true
-    script.onload = () => resolve(getTurnstileGlobal())
-    script.onerror = () => resolve(null)
-    document.head.appendChild(script)
-  })
-  return turnstileScriptPromise
-}
-
-function teardownTurnstileWidget() {
-  turnstileToken.value = ''
-  turnstileError.value = ''
-  if (turnstileWidgetId !== null) {
-    try { getTurnstileGlobal()?.remove(turnstileWidgetId) } catch { /* ignore */ }
-    turnstileWidgetId = null
-  }
-}
-
-function resetTurnstileWidget() {
-  turnstileToken.value = ''
-  if (turnstileWidgetId !== null) {
-    try { getTurnstileGlobal()?.reset(turnstileWidgetId) } catch { /* ignore */ }
-  }
-}
-
-// out-in 切换时，注册表单会在登录表单退场后才挂载。
-watch([turnstileContainer, effectiveTurnstileSiteKey], async ([el, sitekey], _, onCleanup) => {
-  if (!el || !sitekey) return
-  let active = true
-  onCleanup(() => {
-    active = false
-    teardownTurnstileWidget()
-  })
-  const apiObj = await loadTurnstileScript()
-  if (!active) return
-  if (!apiObj) {
-    turnstileError.value = tr('人机验证组件加载失败，请刷新页面重试')
-    return
-  }
-  try {
-    turnstileWidgetId = apiObj.render(el, {
-      sitekey,
-      action: 'signup',
-      theme: 'dark',
-      callback: (token: string) => {
-        if (!active) return
-        turnstileToken.value = token
-        turnstileError.value = ''
-        if (errorMessage.value === tr('请先完成 Cloudflare 人机安全验证')) {
-          errorMessage.value = ''
-        }
-      },
-      'expired-callback': () => {
-        if (!active) return
-        turnstileToken.value = ''
-      },
-      'error-callback': () => {
-        if (!active) return
-        turnstileToken.value = ''
-        turnstileError.value = tr('人机验证加载异常，请检查网络或刷新重试')
-      },
-    })
-  } catch {
-    turnstileError.value = tr('人机验证初始化失败，请刷新页面重试')
-  }
-}, { flush: 'post' })
 
 function switchMode(mode: 'login' | 'register') {
   if (submitting.value) return
