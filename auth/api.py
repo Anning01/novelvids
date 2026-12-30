@@ -87,7 +87,9 @@ def password_provider():
 
 @router.post("/login", response_model=ResponseSchema[LoginOut], dependencies=[Depends(password_provider)])
 async def password_login(data: LoginIn, request: Request):
-    attempt = await login_throttle.before_attempt(request, data.username)
+    attempt = await login_throttle.before_attempt(
+        request, data.username, credential=data.password
+    )
     try:
         result = await auth_service.login(data)
     except HTTPException:
@@ -103,7 +105,10 @@ async def password_register(data: RegisterIn, request: Request):
 
     ip = await registration_guard.before_register(request, honeypot=data.website)
     await verify_turnstile_if_enabled(request, data.turnstile_token, expected_action="signup")
-    attempt = await login_throttle.before_attempt(request, data.username or data.email or "register")
+    reg_target = f"register:{data.username or data.email or 'register'}"
+    attempt = await login_throttle.before_attempt(
+        request, reg_target, failure_limit=5
+    )
     try:
         result = await auth_service.register(data)
     except HTTPException:
@@ -112,6 +117,7 @@ async def password_register(data: RegisterIn, request: Request):
     await login_throttle.record_success(attempt)
     if data.invite_token is None:
         await registration_guard.record_registered(ip)
+    await login_throttle.clear_account_failures(data.username or data.email or "")
     return ResponseSchema(data=result)
 
 
@@ -175,14 +181,11 @@ async def send_email_code(data: SendEmailCodeIn, request: Request):
     from services.security.registration_guard import registration_guard
     from services.system_settings import send_registration_email_code
 
-    target_key = f"email-code:{data.email.strip().lower()}"
-    attempt = await login_throttle.before_attempt(request, target_key)
     await registration_guard.before_send_email_code(request, data.email)
     try:
         res = await send_registration_email_code(data.email)
     except HTTPException:
         await registration_guard.clear_email_cooldown(data.email)
-        await login_throttle.record_failure(attempt)
         raise
     return ResponseSchema(data=res)
 
@@ -198,14 +201,11 @@ async def send_password_reset_code(data: SendEmailCodeIn, request: Request):
     from services.security.registration_guard import registration_guard
     from services.system_settings import send_password_reset_email_code
 
-    target_key = f"pwd-reset-code:{data.email.strip().lower()}"
-    attempt = await login_throttle.before_attempt(request, target_key)
     await registration_guard.before_send_email_code(request, data.email)
     try:
         res = await send_password_reset_email_code(data.email)
     except HTTPException:
         await registration_guard.clear_email_cooldown(data.email)
-        await login_throttle.record_failure(attempt)
         raise
     return ResponseSchema(data=res)
 
@@ -219,6 +219,7 @@ async def confirm_password_reset(data: PasswordResetConfirmIn, request: Request)
         await login_throttle.record_failure(attempt)
         raise
     await login_throttle.record_success(attempt)
+    await login_throttle.clear_account_failures(data.email)
     return ResponseSchema(data=login_out, message="密码已重置并自动登录")
 
 

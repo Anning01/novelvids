@@ -7,7 +7,7 @@ import { useAuthStore } from '@/features/auth/authStore'
 import { useTurnstile } from '@/features/auth/useTurnstile'
 import { refreshPublicSiteSettings, siteSettings } from '@/features/system/siteSettingsStore'
 import { tr } from '@/i18n'
-import { api, API_BASE, setAuthToken } from '@/api'
+import { api, API_BASE, ApiRequestError, setAuthToken } from '@/api'
 import AppButton from '@/components/AppButton.vue'
 import type { LoginResult } from '@/types'
 
@@ -35,6 +35,30 @@ const confirmPassword = ref('')
 const showPassword = ref(false)
 const showConfirmPassword = ref(false)
 const submitting = ref(false)
+const lastRejectedLogin = ref<{ email: string; password: string } | null>(null)
+const throttleCountdown = ref(0)
+let throttleTimer: ReturnType<typeof setInterval> | null = null
+
+function clearThrottleCountdown() {
+  throttleCountdown.value = 0
+  if (throttleTimer) {
+    clearInterval(throttleTimer)
+    throttleTimer = null
+  }
+}
+
+function startThrottleCountdown(seconds: number) {
+  const safeSeconds = Math.max(1, Math.min(3600, Math.ceil(seconds)))
+  clearThrottleCountdown()
+  throttleCountdown.value = safeSeconds
+  throttleTimer = setInterval(() => {
+    throttleCountdown.value = Math.max(0, throttleCountdown.value - 1)
+    if (throttleCountdown.value <= 0 && throttleTimer) {
+      clearInterval(throttleTimer)
+      throttleTimer = null
+    }
+  }, 1000)
+}
 
 // 找回密码状态
 const isResetMode = ref(false)
@@ -126,6 +150,13 @@ const cardSubheading = computed(() => {
   return tr(isRegistration.value ? '让你的第一个故事，从这里开始。' : '登录后继续创作')
 })
 
+const primarySubmitLabel = computed(() => {
+  if (throttleCountdown.value > 0) {
+    return tr('请稍候 ({p0}s)', { p0: throttleCountdown.value })
+  }
+  return tr(isRegistration.value ? '创建账号，开始创作' : '登录')
+})
+
 function requestModalAgreement(nextAction: () => void | Promise<void>) {
   pendingAgreedAction = nextAction
   showAgreementModal.value = true
@@ -191,7 +222,7 @@ async function sendResetVerifyCode() {
 }
 
 async function submitPasswordReset() {
-  if (!resetEmail.value.trim() || !resetCode.value.trim() || resetNewPassword.value.length < 8 || submitting.value) return
+  if (!resetEmail.value.trim() || !resetCode.value.trim() || resetNewPassword.value.length < 8 || submitting.value || throttleCountdown.value > 0) return
   submitting.value = true
   errorMessage.value = ''
   successMessage.value = ''
@@ -201,8 +232,13 @@ async function submitPasswordReset() {
       email_code: resetCode.value.trim(),
       new_password: resetNewPassword.value,
     })
+    lastRejectedLogin.value = null
+    clearThrottleCountdown()
     await router.replace(destination())
   } catch (error) {
+    if (error instanceof ApiRequestError && (error.code === 429 || error.httpStatus === 429)) {
+      startThrottleCountdown(error.retryAfterSeconds ?? 30)
+    }
     errorMessage.value = error instanceof Error ? error.message : tr('密码重置失败，请检查验证码后重试')
   } finally {
     submitting.value = false
@@ -213,6 +249,8 @@ function enterResetMode() {
   if (submitting.value) return
   errorMessage.value = ''
   successMessage.value = ''
+  lastRejectedLogin.value = null
+  clearThrottleCountdown()
   if (!resetEmail.value.trim() && email.value.trim().includes('@')) {
     resetEmail.value = email.value.trim()
   }
@@ -222,6 +260,7 @@ function enterResetMode() {
 function exitResetMode() {
   if (submitting.value) return
   errorMessage.value = ''
+  clearThrottleCountdown()
   isResetMode.value = false
 }
 
@@ -254,10 +293,21 @@ async function executePasswordAuth() {
     } else {
       await auth.login(email.value.trim(), password.value)
     }
+    lastRejectedLogin.value = null
+    clearThrottleCountdown()
     await router.replace(destination())
   } catch (error) {
     if (isRegistration.value && effectiveTurnstileEnabled.value) {
       resetTurnstileWidget()
+    }
+    if (error instanceof ApiRequestError && (error.code === 429 || error.httpStatus === 429)) {
+      startThrottleCountdown(error.retryAfterSeconds ?? 30)
+    } else if (
+      !isRegistration.value &&
+      ((error instanceof ApiRequestError && error.code === 401) ||
+        (error instanceof Error && error.message.includes('用户名或密码错误')))
+    ) {
+      lastRejectedLogin.value = { email: email.value.trim(), password: password.value }
     }
     errorMessage.value = error instanceof Error ? error.message : tr(isRegistration.value ? '注册失败，请重试' : '登录失败，请重试')
   } finally {
@@ -266,7 +316,18 @@ async function executePasswordAuth() {
 }
 
 async function submitPassword() {
-  if (!email.value.trim() || !password.value || submitting.value) return
+  if (!email.value.trim() || !password.value || submitting.value || throttleCountdown.value > 0) return
+  if (
+    !isRegistration.value &&
+    lastRejectedLogin.value &&
+    lastRejectedLogin.value.email === email.value.trim() &&
+    lastRejectedLogin.value.password === password.value
+  ) {
+    errorMessage.value = canRegister.value
+      ? tr('用户名或密码错误，请修改后重试；如未注册请先创建账号')
+      : tr('用户名或密码错误，请修改后重试')
+    return
+  }
   if (isRegistration.value && password.value.length < 8) return
   if (isRegistration.value && confirmPassword.value !== password.value) {
     errorMessage.value = tr('两次输入的密码不一致')
@@ -293,6 +354,8 @@ function switchMode(mode: 'login' | 'register') {
   successMessage.value = ''
   confirmPassword.value = ''
   honeypotWebsite.value = ''
+  lastRejectedLogin.value = null
+  clearThrottleCountdown()
   void router.replace({ path: mode === 'register' ? '/register' : '/login', query: route.query })
 }
 
@@ -301,6 +364,8 @@ watch(isRegistration, () => {
   showPassword.value = false
   errorMessage.value = ''
   successMessage.value = ''
+  lastRejectedLogin.value = null
+  clearThrottleCountdown()
 })
 
 function syncMotionPreference() {
@@ -343,6 +408,7 @@ onUnmounted(() => {
   motion.value?.removeEventListener('change', syncMotionPreference)
   if (countdownTimer) clearInterval(countdownTimer)
   if (resetCountdownTimer) clearInterval(resetCountdownTimer)
+  clearThrottleCountdown()
 })
 
 function destination() {
@@ -437,7 +503,7 @@ async function qilingAuthenticated(session: LoginResult) {
                   <button type="button" :aria-label="tr(showResetPassword ? '隐藏密码' : '显示密码')" aria-controls="reset-new-password" :disabled="submitting" @click="showResetPassword = !showResetPassword"><component :is="showResetPassword ? EyeOff : Eye" :size="18" aria-hidden="true" /></button>
                 </div>
               </div>
-              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!resetEmail.trim() || !resetCode.trim() || resetNewPassword.length < 8">{{ tr('重置密码并进入') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="throttleCountdown > 0 || !resetEmail.trim() || !resetCode.trim() || resetNewPassword.length < 8">{{ throttleCountdown > 0 ? tr('请稍候 ({p0}s)', { p0: throttleCountdown }) : tr('重置密码并进入') }}<ArrowRight v-if="!submitting && throttleCountdown <= 0" :size="17" aria-hidden="true" /></AppButton>
               <button type="button" class="cinematic-login__back-btn" :disabled="submitting" @click="exitResetMode">{{ tr('返回账号登录') }}</button>
             </form>
             <form v-else :key="isRegistration ? 'register' : 'login'" class="cinematic-login__password" :aria-label="tr(isRegistration ? '注册账号' : '账号登录')" :aria-busy="submitting" @submit.prevent="submitPassword">
@@ -503,7 +569,17 @@ async function qilingAuthenticated(session: LoginResult) {
                 <div ref="turnstileContainer" class="cinematic-login__turnstile-box" />
                 <small v-if="turnstileError" class="cinematic-login__field-error">{{ turnstileError }}</small>
               </div>
-              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="!email.trim() || !password || (isRegistration && (!confirmPassword || confirmPassword !== password)) || (isRegistration && effectiveEmailVerifyEnabled && !emailCode.trim()) || (isRegistration && effectiveTurnstileEnabled && !turnstileToken) || (effectiveLegalReady && !isModalAgreement && !agreed)">{{ tr(isRegistration ? '创建账号，开始创作' : '登录') }}<ArrowRight v-if="!submitting" :size="17" aria-hidden="true" /></AppButton>
+              <AppButton type="submit" variant="primary" size="lg" :loading="submitting" :disabled="throttleCountdown > 0 || !email.trim() || !password || (isRegistration && (!confirmPassword || confirmPassword !== password)) || (isRegistration && effectiveEmailVerifyEnabled && !emailCode.trim()) || (isRegistration && effectiveTurnstileEnabled && !turnstileToken) || (effectiveLegalReady && !isModalAgreement && !agreed)">{{ primarySubmitLabel }}<ArrowRight v-if="!submitting && throttleCountdown <= 0" :size="17" aria-hidden="true" /></AppButton>
+              <p v-if="canRegister" class="cinematic-login__mode-hint">
+                <template v-if="!isRegistration">
+                  <span>{{ tr('还没有账号？') }}</span>
+                  <button type="button" class="cinematic-login__mode-link" data-action="switch-to-register" :disabled="submitting" @click="switchMode('register')">{{ tr('立即注册') }}</button>
+                </template>
+                <template v-else>
+                  <span>{{ tr('已有账号？') }}</span>
+                  <button type="button" class="cinematic-login__mode-link" data-action="switch-to-login" :disabled="submitting" @click="switchMode('login')">{{ tr('去登录') }}</button>
+                </template>
+              </p>
               <div v-if="isRegistration" class="cinematic-login__hp" aria-hidden="true">
                 <label for="auth-company-site">Website</label>
                 <input
@@ -844,6 +920,10 @@ async function qilingAuthenticated(session: LoginResult) {
 .cinematic-login__turnstile { display: grid; gap: 6px; }
 .cinematic-login__turnstile-box { min-height: 65px; display: flex; justify-content: center; }
 .cinematic-login__field-error { color: #fca5a5; font-size: 12px; line-height: 1.4; }
+.cinematic-login__mode-hint { margin: -3px 0 0; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 12.5px; color: var(--login-muted); }
+.cinematic-login__mode-link { padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: var(--login-accent); font: inherit; font-weight: 600; cursor: pointer; }
+.cinematic-login__mode-link:hover:not(:disabled) { color: var(--login-text); text-decoration: underline; text-underline-offset: 3px; }
+.cinematic-login__mode-link:disabled { opacity: .55; cursor: not-allowed; }
 .cinematic-login__beian { margin: 4px 0 0; text-align: center; font-size: 11px; color: rgb(226 232 240 / 56%); }
 .cinematic-login__beian a { color: inherit; text-decoration: none; }
 .cinematic-login__beian a:hover { color: #e2e8f0; text-decoration: underline; }

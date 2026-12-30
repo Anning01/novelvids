@@ -85,20 +85,21 @@ async def test_login_rate_limit_returns_http_429_and_retry_after(
     await login_throttle.reset()
 
     await _create_user()
-    for _ in range(2):
+    for idx in range(2):
         response = await client.post(
             "/api/auth/login",
-            json={"username": "alice", "password": "wrong-password"},
+            json={"username": "alice", "password": f"wrong-password-{idx}"},
         )
         assert response.status_code == 200
         assert response.json()["code"] == 401
 
     limited = await client.post(
         "/api/auth/login",
-        json={"username": "alice", "password": "wrong-password"},
+        json={"username": "alice", "password": "wrong-password-3"},
     )
     assert limited.status_code == 429
     assert limited.json()["code"] == 429
+    assert "登录尝试过于频繁" in limited.json()["message"]
     assert int(limited.headers["Retry-After"]) > 0
 
 
@@ -326,3 +327,161 @@ async def test_update_profile_nickname_and_bio(client: AsyncClient):
     assert me["data"]["user"]["nickname"] == "猫影总导演"
     assert me["data"]["user"]["bio"] == "专注奇幻与古风 AIGC 漫剧制作"
     assert me["data"]["user"]["email"] == "creator@studio.cn"
+
+
+@pytest.mark.asyncio
+async def test_login_rate_limit_debounces_rapid_identical_wrong_password_clicks(
+    client: AsyncClient, monkeypatch
+):
+    from services.security.login_throttle import login_throttle
+
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_IP_ATTEMPTS", 100)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURES", 2)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS", 45)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURE_DEBOUNCE_SECONDS", 2.0)
+    await login_throttle.reset()
+
+    await _create_user()
+    # 同一错误密码在 2 秒内连续快速点击多次，仅计为 1 次失败，不应立即 429 锁死
+    for _ in range(5):
+        res = await client.post(
+            "/api/auth/login",
+            json={"username": "alice", "password": "same-wrong-password"},
+        )
+        assert res.status_code == 200
+        assert res.json()["code"] == 401
+
+    # 更换不同错误密码时正常累计第 2 次失败，再试触发 429 且消息带剩余秒数
+    second_distinct = await client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "another-wrong-password"},
+    )
+    assert second_distinct.status_code == 200
+    assert second_distinct.json()["code"] == 401
+
+    limited = await client.post(
+        "/api/auth/login",
+        json={"username": "alice", "password": "third-wrong-password"},
+    )
+    assert limited.status_code == 429
+    assert "秒后重试" in limited.json()["message"]
+
+
+@pytest.mark.asyncio
+async def test_login_and_register_rate_limits_do_not_lock_each_other(
+    client: AsyncClient, monkeypatch
+):
+    from services.security import registration_guard as reg_mod
+    from services.security.login_throttle import login_throttle
+
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_IP_ATTEMPTS", 100)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURES", 2)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS", 180)
+    await login_throttle.reset()
+    await reg_mod.registration_guard.reset()
+
+    async def _fake_raw_settings():
+        return {
+            "registration_enabled": True,
+            "email_verify_enabled": False,
+            "turnstile_enabled": False,
+        }
+
+    monkeypatch.setattr(
+        "services.system_settings.load_raw_system_settings", _fake_raw_settings
+    )
+
+    # 1. 新用户先在登录页连续误试导致该邮箱登录 429，切到注册页仍可正常注册并进入系统
+    new_email = "fresh-user@studio.cn"
+    for idx in range(2):
+        r = await client.post(
+            "/api/auth/login",
+            json={"username": new_email, "password": f"guess-{idx}"},
+        )
+        assert r.json()["code"] == 401
+
+    locked_login = await client.post(
+        "/api/auth/login",
+        json={"username": new_email, "password": "guess-final"},
+    )
+    assert locked_login.status_code == 429
+
+    reg_ok = await client.post(
+        "/api/auth/register",
+        json={"email": new_email, "password": "validPassword123"},
+    )
+    assert reg_ok.status_code == 200
+    assert reg_ok.json()["code"] == 0
+
+    # 2. 已有账号误在注册页连续提交报错（邮箱已注册），切回登录页用正确密码仍可正常登录
+    for _ in range(3):
+        dup_reg = await client.post(
+            "/api/auth/register",
+            json={"email": new_email, "password": "validPassword123"},
+        )
+        assert dup_reg.json()["code"] == 400
+
+    login_ok = await client.post(
+        "/api/auth/login",
+        json={"username": new_email, "password": "validPassword123"},
+    )
+    assert login_ok.status_code == 200
+    assert login_ok.json()["code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_password_reset_clears_existing_login_lockout(
+    client: AsyncClient, monkeypatch
+):
+    from services.security.login_throttle import login_throttle
+
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_IP_ATTEMPTS", 100)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURES", 2)
+    monkeypatch.setattr(settings, "LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS", 180)
+    await login_throttle.reset()
+
+    user = await _create_user(username="locked@studio.cn", password="oldPassword123")
+    await User.filter(id=user.id).update(email="locked@studio.cn")
+
+    for idx in range(2):
+        await client.post(
+            "/api/auth/login",
+            json={"username": "locked@studio.cn", "password": f"wrong-{idx}"},
+        )
+    locked = await client.post(
+        "/api/auth/login",
+        json={"username": "locked@studio.cn", "password": "oldPassword123"},
+    )
+    assert locked.status_code == 429
+
+    async def _fake_raw_settings():
+        return {"password_reset_enabled": True}
+
+    monkeypatch.setattr(
+        "services.system_settings.load_raw_system_settings", _fake_raw_settings
+    )
+    monkeypatch.setattr(
+        "services.system_settings.verify_password_reset_email_code",
+        lambda email, code: email == "locked@studio.cn" and code == "665544",
+    )
+
+    reset_res = await client.post(
+        "/api/auth/password-reset/confirm",
+        json={
+            "email": "locked@studio.cn",
+            "email_code": "665544",
+            "new_password": "newPassword456",
+        },
+    )
+    assert reset_res.status_code == 200
+    assert reset_res.json()["code"] == 0
+
+    relogin = await client.post(
+        "/api/auth/login",
+        json={"username": "locked@studio.cn", "password": "newPassword456"},
+    )
+    assert relogin.status_code == 200
+    assert relogin.json()["code"] == 0

@@ -82,10 +82,13 @@ class Settings:
         1, int(os.getenv("LOGIN_RATE_LIMIT_IP_WINDOW_SECONDS", "60"))
     )
     LOGIN_RATE_LIMIT_FAILURES: int = max(
-        1, int(os.getenv("LOGIN_RATE_LIMIT_FAILURES", "5"))
+        1, int(os.getenv("LOGIN_RATE_LIMIT_FAILURES", "8"))
     )
     LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS: int = max(
-        1, int(os.getenv("LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS", "900"))
+        1, int(os.getenv("LOGIN_RATE_LIMIT_FAILURE_WINDOW_SECONDS", "180"))
+    )
+    LOGIN_RATE_LIMIT_FAILURE_DEBOUNCE_SECONDS: float = max(
+        0.0, float(os.getenv("LOGIN_RATE_LIMIT_FAILURE_DEBOUNCE_SECONDS", "2.0"))
     )
     LOGIN_RATE_LIMIT_MAX_KEYS: int = max(
         100, int(os.getenv("LOGIN_RATE_LIMIT_MAX_KEYS", "10000"))

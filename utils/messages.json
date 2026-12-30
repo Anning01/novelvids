@@ -418,6 +418,8 @@
   "LLM 返回内容中没有可解析的 JSON": "No parseable JSON in the model response",
   "LLM 未返回内容": "The model returned no content",
   "登录尝试过于频繁，请稍后重试": "Too many login attempts. Please try again later.",
+  "登录尝试过于频繁，请在 {p0} 秒后重试": "Too many login attempts. Please try again in {p0}s.",
+  "登录尝试过于频繁，请约 {p0} 分钟后重试": "Too many login attempts. Please try again in about {p0} min.",
   "max_characters 不能小于 {p1}": "max_characters must be at least {p1}",
   "至少需要注册一个分镜策略": "At least one storyboard strategy must be registered",
   "默认分镜策略未注册：{p1}": "Default storyboard strategy not registered: {p1}",
