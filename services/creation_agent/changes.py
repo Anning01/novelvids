@@ -419,6 +419,7 @@ class CreationChanges:
                 upgrade_bare_at_entity_references,
                 validate_prompt_dependencies,
             )
+            from services.creation_agent.scene_reference_media import upgrade_scene_media_references
             await verify_bindings({'novel_id': self.novel_id, 'task_id': self.task_id})
             scenes = []
             normalized_prompts: dict[int, str] = {}
@@ -426,10 +427,12 @@ class CreationChanges:
                 scene = await self.checked('scene', scene_id, set())
                 await self.objects.ensure_idle('scene', scene)
                 entities = await PromptEditService._entities(scene)
+                entity_names = [n for e in entities for n in (e.name, *e.aliases)]
                 prompt_text = upgrade_bare_at_entity_references(prompts[scene.id], entities)
+                prompt_text = upgrade_scene_media_references(prompt_text, scene.metadata, exclude_names=entity_names)
                 validate_prompt_dependencies(prompt_text, entities)
                 CreationOperations.validate_timing(prompt_text, scene.duration)
-                normalized_prompts[scene.id] = prompt_text
+                normalized_prompts[scene.id] = CreationOperations._preserve_media_markers(prompt_text, scene)
                 scenes.append(scene)
             records = []
             ops = CreationOperations(self)
@@ -584,8 +587,21 @@ class CreationChanges:
             data['fields'].pop('prompt_params', None)
             data['fields'].pop('base_traits', None)
             if isinstance(target, Scene):
+                from services.creation_agent.scene_reference_media import (
+                    extract_user_scene_reference_media,
+                    format_scene_reference_media_items,
+                    resolve_scene_video_capabilities,
+                )
+
                 data['chapter_id'] = target.chapter_id
                 data['reference_only_types'] = (target.prompt_params or {}).get('reference_only_types', [])
+                if extract_user_scene_reference_media(target.metadata):
+                    caps = await resolve_scene_video_capabilities(target, novel_id=self.novel_id)
+                    data['reference_media'] = format_scene_reference_media_items(
+                        target.metadata,
+                        prompt=target.prompt or '',
+                        capabilities=caps,
+                    )
             if use_cache and not full_prompt:
                 if len(self.read_snapshots) >= 100:
                     self.read_snapshots.pop(next(iter(self.read_snapshots)))

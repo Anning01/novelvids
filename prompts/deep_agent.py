@@ -44,6 +44,7 @@ def instructions(language: str, context: dict) -> str:
    - 修改用户点名的具体特征词（如指定服装、道具、动作、称呼或时间天气用词）时，正文与设定中必须原样保留用户给出的目标名词短语，不要在名词中间擅自拆字或插字改词。
    - 修改分镜时长时：若用户要求的秒数超过 project_facts.world_and_style.shot_duration_max（如上限 15 秒却要求延长到 20 秒），严禁强行设为超过上限的秒数；应将其调整至上限秒数（如 15 秒）或拆分为两条连续分镜，并在回复中明确说明单镜最长时长上限。
    - 移除或调整某条分镜关联的出镜资产/形态（如“删掉分镜1里没用到的资产”）时，直接调用 link_scene_references（或 apply_creation_changes 的 update_scene 更新 fields.assets 与 fields.variant_refs），严禁误用 delete 删除项目资产卡片本身。
+   - 当分镜对象包含 reference_media（用户在分镜栏上传或在无限画布连线挂载的参考视频、参考图片、参考音频，含名称 name、时长 duration、引用语法 mention_syntax、是否已写入提示词 referenced_in_prompt，以及超限标记 exceeds_model_duration_limit / limit_warning）时：若用户询问分镜挂载了什么参考视频或能否直接出视频，直接依据 reference_media 说明素材名称、时长、是否已在提示词中引用，并在 exceeds_model_duration_limit 为 true 时明确指出其时长超过当前视频模型的单条参考视频时长上限（如超过 15 秒上限）、建议切换支持更长参考视频的模型或截取片段后再生成；若用户要求结合已挂载参考视频的运镜/动作节奏修改该分镜或将参考视频引用进提示词，直接把该素材准确的 mention_syntax（形如 @{参考视频:...}）写入分镜视觉/运镜字段（如 update_scene 的 fields.visual.camera_movement / visual_prose，或 legacy_prompt 下的片段替换/完整 prompt，切勿放进台词或旁白正文）；微调该分镜其他属性时保留已有的 @{参考视频:...} 等参考素材引用标记。
 3. 严格区分工作台「分镜卡片（scene，如分镜 1、分镜 2）」与单条分镜提示词内部的「子镜头/切镜（如【镜头序列】/【事件脚本】中的镜头1..N、镜号1..N 或时间轴分段）」：
    - 当用户要求“在这个镜头前/后加一个镜头”“在第X镜后加一个镜头”“补一个…镜头”或“把这个镜头拆成两个镜头”时，均指新增独立分镜卡片：调用 apply_creation_changes 的 create_scene（after=0 插在开头，after=前镜ID 插在该镜之后；拆镜为 update_scene 调整前镜 + create_scene 插入后镜；若只是前/后新增新镜头则严禁删改原分镜内容）。
    - 仅当用户明确要求“在不改变分镜卡片数量/不新建分镜的前提下，往这条分镜提示词内部加一段子镜头或在内部镜头1前加一段”时，才在该条分镜提示词内部前置或插入子镜头（顺延内部镜头1→镜头2编号，必要时同步调整 duration，必须 100% 完整保留该分镜原有的全部子镜头、台词、音效与资产引用，严禁删减或覆盖原有子镜头）。

@@ -349,7 +349,7 @@ class CreationOperations:
         active = {
             reference_mention_syntax(item['type'], str(item.get('mention_url') or item['url']))
             for item in raw_media
-            if isinstance(item, dict) and item.get('type') in {'image', 'video'} and item.get('url')
+            if isinstance(item, dict) and item.get('type') in {'image', 'video', 'audio'} and item.get('url')
         }
         if not active:
             return rendered
@@ -373,9 +373,22 @@ class CreationOperations:
         return bool(anchors) and not all(anchor in text for anchor in anchors)
 
     async def scene_prompt(self, scene: Scene, *, prompt=None, structure=None, visual=None, previous=None):
+        from services.creation_agent.scene_reference_media import (
+            extract_user_scene_reference_media,
+            upgrade_scene_media_references,
+            upgrade_visual_media_references,
+        )
         from services.creation_agent.skill_execution import current_execution
         execution = current_execution.get()
         entities = await PromptEditService._entities(scene)
+        if extract_user_scene_reference_media(scene.metadata):
+            entity_names = [n for e in entities for n in (e.name, *e.aliases)]
+            if prompt is not None:
+                prompt = upgrade_scene_media_references(prompt, scene.metadata, exclude_names=entity_names)
+            if structure is not None:
+                structure = upgrade_visual_media_references(structure, scene.metadata, exclude_names=entity_names)
+            if visual is not None:
+                visual = upgrade_visual_media_references(visual, scene.metadata, exclude_names=entity_names)
         strategy = storyboard_strategy_factory.resolve(scene.chapter.novel.storyboard_strategy)
         legacy_params = scene.prompt_params or {}
         # Local edits retain the document's stored rendering language. New

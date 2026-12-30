@@ -91,9 +91,19 @@ class CreationCatalog:
                 rows = await query.values('id', 'number', 'name')
                 items.extend({'kind': kind, 'id': row['id'], 'name': f"第{row['number']}章 · {row['name']}", 'chapter_id': row['id']} for row in rows)
             elif kind == 'scene':
-                rows = await query.values('id', 'sequence', 'chapter_id', 'description', 'duration')
-                items.extend({'kind': kind, **row, 'description': (row['description'] or '')[:240],
-                              'name': f"分镜{row['sequence']} · {(row['description'] or '未命名')[:80]}"} for row in rows)
+                from services.creation_agent.scene_reference_media import format_scene_reference_media_items
+
+                rows = await query.values('id', 'sequence', 'chapter_id', 'description', 'duration', 'metadata')
+                for row in rows:
+                    meta = row.pop('metadata', None)
+                    ref_media = format_scene_reference_media_items(meta)
+                    items.append({
+                        'kind': kind,
+                        **row,
+                        'description': (row['description'] or '')[:240],
+                        'name': f"分镜{row['sequence']} · {(row['description'] or '未命名')[:80]}",
+                        **({'reference_media': ref_media} if ref_media else {}),
+                    })
             elif kind == 'asset':
                 rows = await query.values('id', 'canonical_name', 'asset_type', 'source_chapters', 'description')
                 items.extend({'kind': kind, 'id': row['id'], 'name': row['canonical_name'], 'asset_type': row['asset_type'],

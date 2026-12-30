@@ -346,6 +346,115 @@ async def anime_vertical(owner, label):
     return world
 
 
+async def storyboard_video_refs(owner, label):
+    """Storyboard world with canvas-indexed reference videos (6s bound, 8s unbound, 22s >15s limit)."""
+    from models.config import AiModelConfig
+    from services.video.reference_media import reference_mention_syntax
+    from utils.enums import AiTaskTypeEnum, VideoGenerationModelTypeEnum
+
+    video_cfg = await AiModelConfig.filter(
+        task_type=AiTaskTypeEnum.video.value,
+        video_model_type__in=[
+            VideoGenerationModelTypeEnum.seedance_2.value,
+            VideoGenerationModelTypeEnum.seedance_2_fast.value,
+            VideoGenerationModelTypeEnum.seedance_2_mini.value,
+            VideoGenerationModelTypeEnum.seedance_2_5_flash.value,
+            VideoGenerationModelTypeEnum.minimax_h3.value,
+        ],
+        is_active=True,
+    ).first()
+    if video_cfg is None:
+        video_cfg = await AiModelConfig.create(
+            task_type=AiTaskTypeEnum.video.value,
+            name='Seedance 2.0 验收配置',
+            model='doubao-seedance-2.0',
+            api_key='synthetic-key',
+            base_url='https://example.test/v1',
+            api_protocol='volcengine_ark',
+            video_model_type=VideoGenerationModelTypeEnum.seedance_2.value,
+            is_active=True,
+        )
+
+    novel = await _novel(
+        label,
+        owner,
+        story_outline=STORY_OUTLINE,
+        project_setting=PROJECT_SETTING,
+        storyboard_enabled=True,
+        video_model_config_id=video_cfg.id,
+    )
+    world = World('storyboard_video_refs', novel.id)
+    await _chapters(world, novel, (1, 2, 3), screenplay={1, 2, 3})
+    assets = await _assets(world, novel)
+    await _storyboard(world, assets, chapter_numbers=(1, 2))
+
+    # c1s1: 已在提示词中绑定 6 秒参考视频
+    s1 = await Scene.get(id=world.refs['c1s1'][1])
+    s1_url = '/media/ref_fog_push_6s.mp4'
+    s1_marker = reference_mention_syntax('video', s1_url)
+    s1_params = {**(s1.prompt_params or {}), 'camera_movement': f'参考 {s1_marker} 缓慢推镜'}
+    s1_shot = SoraScenePromptConfig.model_validate(s1_params)
+    await s1.fetch_related('assets')
+    s1_prompt = format_storyboard_prompt(s1_shot, entities=[_entity(a) for a in s1.assets])
+    await Scene.filter(id=s1.id).update(
+        prompt=s1_prompt,
+        prompt_params=s1_params,
+        metadata={
+            **(s1.metadata or {}),
+            'video_reference_media': [
+                {
+                    'type': 'video',
+                    'url': s1_url,
+                    'mention_url': s1_url,
+                    'name': '夜雾推镜参考.mp4',
+                    'duration': 6.0,
+                    'width': 1280,
+                    'height': 720,
+                }
+            ],
+        },
+    )
+
+    # c1s2: 画布连线索引了 8 秒参考视频（仅在 metadata.video_reference_media 中，尚未写进 prompt）
+    s2 = await Scene.get(id=world.refs['c1s2'][1])
+    await Scene.filter(id=s2.id).update(
+        metadata={
+            **(s2.metadata or {}),
+            'video_reference_media': [
+                {
+                    'type': 'video',
+                    'url': '/media/ref_side_follow_8s.mp4',
+                    'mention_url': '/media/ref_side_follow_8s.mp4',
+                    'name': '侧面跟拍参考.mp4',
+                    'duration': 8.0,
+                    'width': 1280,
+                    'height': 720,
+                }
+            ],
+        }
+    )
+
+    # c1s3: 画布连线索引了 22 秒（>15s）参考视频（模拟用户反馈：画布索引后分镜出现，测试小助手识别与超限诊断）
+    s3 = await Scene.get(id=world.refs['c1s3'][1])
+    await Scene.filter(id=s3.id).update(
+        metadata={
+            **(s3.metadata or {}),
+            'video_reference_media': [
+                {
+                    'type': 'video',
+                    'url': '/media/ref_long_chase_22s.mp4',
+                    'mention_url': '/media/ref_long_chase_22s.mp4',
+                    'name': '长镜头追逐参考.mp4',
+                    'duration': 22.0,
+                    'width': 1280,
+                    'height': 720,
+                }
+            ],
+        }
+    )
+    return world
+
+
 WORLDS = {
     'blank': blank,
     'outline_only': outline_only,
@@ -355,6 +464,7 @@ WORLDS = {
     'assets_ready': assets_ready,
     'storyboard_ready': storyboard_ready,
     'storyboard_legacy': storyboard_legacy,
+    'storyboard_video_refs': storyboard_video_refs,
     'episodes_managed': episodes_managed,
     'large': large,
     'anime_vertical': anime_vertical,
@@ -369,6 +479,7 @@ WORLD_REFS: dict[str, set[str]] = {
     'assets_ready': {'ch1', 'ch2', 'ch3', 'linlan_raincoat'} | _ASSET_KEYS,
     'storyboard_ready': {'ch1', 'ch2', 'ch3', 'linlan_raincoat'} | _ASSET_KEYS | _SHOT_KEYS,
     'storyboard_legacy': {'ch1', 'ch2', 'ch3', 'linlan_raincoat'} | _ASSET_KEYS | _SHOT_KEYS,
+    'storyboard_video_refs': {'ch1', 'ch2', 'ch3', 'linlan_raincoat'} | _ASSET_KEYS | _SHOT_KEYS,
     'episodes_managed': {f'ch{n}' for n in range(1, 6)} | {'linlan_raincoat'} | _ASSET_KEYS,
     'large': {f'ch{n}' for n in range(1, 31)} | {'linlan_raincoat'} | _ASSET_KEYS | {f'worker{i:02d}' for i in range(1, 33)}
              | {f'c1s{i}' for i in range(1, 7)},
