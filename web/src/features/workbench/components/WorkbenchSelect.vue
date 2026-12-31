@@ -5,7 +5,7 @@ import { ArrowDownWideNarrow, Check, ChevronDown, ChevronLeft, ChevronRight } fr
 import type { Component } from 'vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { claimExclusivePopover } from '@/shared/exclusivePopover'
-import { tokenizePricingDetail, type DiscountTone } from '@/shared/groupedModelOptions'
+import { tokenizePricingDetail, type DiscountTone, type PopularityTone } from '@/shared/groupedModelOptions'
 
 const props = defineProps<{
   modelValue: string
@@ -26,6 +26,8 @@ const props = defineProps<{
     perkNote?: string
     priceBadge?: string
     isDefault?: boolean
+    popularityBadge?: string
+    popularityTone?: PopularityTone
   }>
   label: string
   placeholder?: string
@@ -84,7 +86,7 @@ const filteredOptions = computed(() => {
       if (key !== activeGroup.value) return false
     }
     if (!kw) return true
-    const text = [opt.label, opt.searchKeywords, opt.description, opt.groupName, opt.discountBadge, opt.billingModeBadge, opt.pricingDetail, opt.perkNote, opt.priceBadge].filter(Boolean).join(' ').toLocaleLowerCase()
+    const text = [opt.label, opt.searchKeywords, opt.description, opt.groupName, opt.discountBadge, opt.billingModeBadge, opt.pricingDetail, opt.perkNote, opt.priceBadge, opt.popularityBadge].filter(Boolean).join(' ').toLocaleLowerCase()
     return text.includes(kw)
   })
   if (!sortByDiscount.value) return base
@@ -421,7 +423,7 @@ watch(() => props.disabled, value => { if (value) close() })
         :key="option.value"
         type="button"
         class="workbench-select__item"
-        :class="{ 'is-rich': Boolean(option.pricingDetail || option.discountBadge || option.groupName) }"
+        :class="{ 'is-rich': Boolean(option.pricingDetail || option.discountBadge || option.groupName || option.popularityBadge) }"
         role="option"
         :disabled="option.disabled"
         :aria-selected="option.value === modelValue"
@@ -429,11 +431,16 @@ watch(() => props.disabled, value => { if (value) close() })
         @pointerdown.prevent
         @click="select(option.value)"
       >
-        <span v-if="option.pricingDetail || option.discountBadge" class="workbench-select__rich-card">
+        <span v-if="option.pricingDetail || option.discountBadge || option.popularityBadge" class="workbench-select__rich-card">
           <span class="workbench-select__rich-head">
             <span class="workbench-select__rich-title-wrap">
               <span class="workbench-select__rich-title">{{ option.label }}</span>
               <span v-if="option.isDefault" class="workbench-select__default-badge">★ {{ tr('默认') }}</span>
+              <span
+                v-if="option.popularityBadge"
+                class="workbench-select__hot-badge"
+                :class="`is-${option.popularityTone || 'hot'}`"
+              >{{ tr(option.popularityBadge) }}</span>
             </span>
             <span class="workbench-select__rich-head-right">
               <span v-if="option.discountBadge" class="workbench-select__discount" :class="`tone-${option.discountTone || 'neutral'}`">{{ option.discountBadge }}</span>
@@ -732,6 +739,28 @@ watch(() => props.disabled, value => { if (value) close() })
   font-size: 10px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+.workbench-select__hot-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.workbench-select__hot-badge.is-hot {
+  color: color-mix(in srgb, #ef4444 82%, var(--app-text, #1f2937));
+  background: rgb(239 68 68 / 14%);
+}
+.workbench-select__hot-badge.is-popular {
+  color: color-mix(in srgb, #0284c7 82%, var(--app-text, #1f2937));
+  background: rgb(14 165 233 / 14%);
+}
+.workbench-select__hot-badge.is-recommended {
+  color: var(--app-accent);
+  background: var(--app-accent-soft, rgb(99 102 241 / 12%));
 }
 
 .workbench-select__rich-head-right {

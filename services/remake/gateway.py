@@ -17,7 +17,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from utils.image_protocol import is_cat_media_model
-from utils.model_limits import output_token_settings
+from utils.model_limits import output_token_settings, remember_model_max_tokens, resolve_rejected_max_tokens
 from services.llm.usage import completion_usage
 from services.platform.call_errors import platform_error_text, response_error_body
 
@@ -478,7 +478,9 @@ class RemakeVideoAnalysisGateway:
         request.update(output_token_settings(self.config))
 
         attempts = len(self.retry_delays) + 1
-        for attempt in range(attempts):
+        clamp_attempts = 0
+        attempt = 0
+        while attempt < attempts:
             try:
                 from services.model_concurrency import model_slots
                 async with model_slots.hold(getattr(self.config, 'id', None)):
@@ -498,6 +500,19 @@ class RemakeVideoAnalysisGateway:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if clamp_attempts < 4:
+                    resolved = resolve_rejected_max_tokens(error, request.get("max_tokens"))
+                    if resolved is not None:
+                        new_limit, cacheable = resolved
+                        clamp_attempts += 1
+                        if cacheable:
+                            remember_model_max_tokens(
+                                getattr(self.config, "base_url", None),
+                                getattr(self.config, "model", None),
+                                new_limit,
+                            )
+                        request["max_tokens"] = new_limit
+                        continue
                 if attempt >= attempts - 1 or not _is_retryable(error):
                     self._record_timing(
                         index=index,
@@ -520,6 +535,7 @@ class RemakeVideoAnalysisGateway:
                         usage=dict(self.usage),
                     ) from None
                 await asyncio.sleep(self.retry_delays[attempt])
+                attempt += 1
         raise RemakeVideoAnalysisError(localized_message('视频片段分析未完成'), usage=dict(self.usage))
 
     def _record_timing(

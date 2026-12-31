@@ -214,7 +214,7 @@ export interface AiTask {
 export type ImageApiProtocol = 'novelvids' | 'openai_compatible' | 'openrouter_compatible' | 'volcengine_ark' | 'minimax' | 'autodl' | 'guangying' | 'dashscope' | 'volcengine_mediakit' | 'volcengine_openspeech' | 'mimo_voice_design' | 'wenew_erasure' | 'volcengine_seed_audio'
 export type ImageModelType = 'seedream_5_5' | 'seedream_5_lite' | 'seedream_5_pro' | 'seedream_5_flash' | 'gpt_image_2' | 'gpt_image_2_5' | 'gpt_image_2_6' | 'gpt_image_2_6_sunburst' | 'gpt_image_2_6_flare' | 'nano_banana_pro' | 'grok_imagine_image' | (string & {})
 export interface ImageGenerationCapabilities { sizes?: Record<string, string[]>; clarities: string[]; aspect_ratios: string[]; output_formats: string[]; generation_counts: number[]; default_clarity: string; default_aspect_ratio: string; default_output_format: string; default_generation_count: number; frame_counts?: number[]; default_frame_count?: number; frame_duration_ms_min?: number; frame_duration_ms_max?: number; frame_duration_ms_step?: number; default_frame_duration_ms?: number; clarities_by_format?: Record<string, string[]>; max_reference_images?: number | null; reference_image_max_size_mb?: number | null }
-export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; capabilities: ImageGenerationCapabilities }
+export interface ImageGenerationModel { config_id: number; name: string; model: string; model_type: ImageModelType; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; sort_order?: number | null; popularity_tag?: string | null; capabilities: ImageGenerationCapabilities }
 export type VideoGenerationModelType = 'seedance_2' | 'seedance_2_fast' | 'seedance_2_mini' | 'seedance_2_5' | 'seedance_2_5_flash' | 'minimax_h3' | 'minimax_h3_autodl' | 'guangying_100' | 'wan_3' | 'happywan'
 export interface VideoGenerationOptions {
   auto_enhancement?: AutoEnhancement | null
@@ -291,7 +291,7 @@ export interface VideoGenerationCapabilities {
   default_output_format: string
   default_generate_audio: boolean
 }
-export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; optimizer_skill?: string | null; capabilities: VideoGenerationCapabilities }
+export interface VideoGenerationModel { config_id: number; name: string; model: string; model_type: string; concurrency: number; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; is_default?: boolean; sort_order?: number | null; popularity_tag?: string | null; optimizer_skill?: string | null; capabilities: VideoGenerationCapabilities }
 export interface ModelPricing {
   type: 'text' | 'image' | 'video' | 'media_processing' | 'asr' | 'voice_design' | 'remove_watermark' | 'remove_subtitles' | 'audio_enhancement' | 'drama_dubbing'
   currency: string
@@ -321,7 +321,7 @@ export interface GenerationCapabilities {
   video_protocols?: Partial<Record<VideoGenerationModelType, Array<{ value: ImageApiProtocol; label: string; resolutions: string[] }>>>
   video_pricing?: Partial<Record<VideoGenerationModelType, ModelPricing>>
 }
-export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; is_default?: boolean; local_enabled?: boolean; local_pricing_override?: boolean; platform_pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
+export interface AiModelConfig { id: number; task_type: number; task_types?: number[]; name: string; base_url?: string; api_key?: string; model?: string; api_protocol: string; image_model_type?: ImageModelType | null; video_model_type?: string | null; is_active: boolean; is_default?: boolean; sort_order?: number | null; popularity_tag?: string | null; local_enabled?: boolean; local_pricing_override?: boolean; platform_pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; group_description?: string | null; concurrency: number; supports_json_output: boolean; supports_tool_calls?: boolean; supports_strict_output?: boolean; schema_in_prompt?: boolean; text_api?: 'chat_completions' | 'responses'; max_context_characters?: number | null; thinking?: string | null; reasoning_effort?: string | null; max_tokens?: number | null; pricing?: ModelPricing | null; processing_options?: Record<string, unknown> | null; scope?: 'official' | 'team' | 'studio_platform'; team_id?: number | null; created_at: string; updated_at: string }
 export interface GeneralConfig { id: number; prompt_language: 'zh' | 'en'; created_at: string; updated_at: string }
 export interface AudioReference { id: number; nickname: string; gender: string; audio_url: string; avatar_url: string; asset_id: string; source?: 'system' | 'upload'; duration?: number | null; team_id?: number | null; is_active: boolean; created_at: string; updated_at: string }
 export interface ProjectVoiceVideoSource { video_id: number; chapter_id: number; chapter_number: number; chapter_name: string; scene_id: number; scene_sequence: number; scene_description: string; version_number: number; is_current: boolean; tag: string; video_url: string; duration: number | null }
@@ -342,6 +342,8 @@ export interface EnumItem {
   perkNote?: string
   priceBadge?: string
   isDefault?: boolean
+  popularityBadge?: string
+  popularityTone?: 'hot' | 'popular' | 'recommended'
 }
 export interface ConfigEnumItem { value: string | number; label: string; name?: string }
 export interface AllEnums {
@@ -368,7 +370,7 @@ export interface SingleResponse<T> { code: number; message: string; data: T }
 
 export interface RemakeCapabilities {
   shot_duration?: { default: number; minimum: number; maximum: number }
-  analysis_models: Array<{ id: number; name: string; model?: string; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }>
+  analysis_models: Array<{ id: number; name: string; model?: string; pricing?: ModelPricing | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean; sort_order?: number | null; popularity_tag?: string | null }>
   media: { extensions: string[]; max_bytes: number; max_duration_seconds: number }
   aspect_ratios: string[]
   resolutions: string[]
@@ -1126,6 +1128,33 @@ export interface ErasureTaskItem {
   created_at: string
   updated_at: string
   finished_at?: string | null
+}
+
+export interface PublicLegalSoftwareInfo {
+  site_name: string
+  site_short_name: string
+  site_subtitle: string
+  product_type: string
+  capabilities: string
+  ip_ownership_summary: string
+  version: string
+  site_url: string
+  site_logo: string
+  contact_info: string
+  icp_beian: string
+  updated_at: string
+}
+
+export interface PublicLegalDocumentItem {
+  id: string
+  title: string
+  content_md: string
+  public_url: string
+}
+
+export interface PublicLegalDocumentsPayload {
+  software: PublicLegalSoftwareInfo
+  documents: PublicLegalDocumentItem[]
 }
 
 export interface PublicSystemSettings {

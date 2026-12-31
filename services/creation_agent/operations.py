@@ -3,17 +3,21 @@
 from utils.messages import localized_message
 
 from copy import deepcopy
+from pathlib import Path
 import re
+from urllib.parse import urlparse
 
 from models.asset import Asset
 from models.asset_variant import AssetVariant
+from models.chapter import Chapter
 from models.scene import Scene
 from prompts.creation_standards import validate_storyboard_sections
 from prompts.storyboard import format_storyboard_prompt, normalized_storyboard_reference_fields
 from schemas.creation_agent import AgentTarget, StoryboardPromptEdit
 from schemas.creation_objects import CreateScene, CreateSetting, CreateAssetSetting, CreateVariantSetting, DeleteObject, UpdateScene, UpdateSetting
 from schemas.scene import SoraScenePromptConfig
-from services.creation_agent.object_state import creation_version, object_label, object_state, object_version, write_fields
+from services.creation_agent.object_state import creation_version, media_undo_state, object_label, object_state, object_version, write_fields
+from utils.enums import ImageSourceEnum
 from services.creation_agent.prompt_edits import (
     current_storyboard_structure,
     extract_timeline_intervals,
@@ -55,8 +59,47 @@ class CreationOperations:
             result.append(chapter)
         return result
 
+    def _resolve_image_ref(self, raw: str) -> tuple[str, str | None]:
+        store = getattr(self.service, 'attachment_store', None)
+        if store is not None:
+            return store.resolve_image_reference(raw)
+        cleaned = (raw or '').strip()
+        if cleaned.startswith(('/media/', 'uploads/', 'synthetic/', 'http://', 'https://')):
+            return cleaned, Path(urlparse(cleaned).path).name or None
+        raise ValueError(f'无效的图片路径或附件引用：{cleaned}')
+
+    def _build_scene_media_patch(
+        self,
+        current_meta: dict | None,
+        *,
+        first_frame_url: str | None = None,
+        last_frame_url: str | None = None,
+        reference_images: list[str] | None = None,
+    ) -> dict:
+        patch: dict = {}
+        if first_frame_url is not None:
+            url, _ = self._resolve_image_ref(first_frame_url)
+            patch['first_frame_url'] = url
+        if last_frame_url is not None:
+            url, _ = self._resolve_image_ref(last_frame_url)
+            patch['last_frame_url'] = url
+        if reference_images is not None:
+            existing = list((current_meta or {}).get('video_reference_media') or [])
+            seen_urls = {item.get('url') for item in existing if isinstance(item, dict) and item.get('url')}
+            for item_ref in reference_images:
+                url, display_name = self._resolve_image_ref(item_ref)
+                if url not in seen_urls:
+                    seen_urls.add(url)
+                    existing.append({
+                        'type': 'image',
+                        'url': url,
+                        'name': display_name or Path(urlparse(url).path).name or 'reference.png',
+                    })
+            patch['video_reference_media'] = existing
+        return patch
+
     async def record(self, kind: str, target, operation: str, before: dict, recovery=None):
-        after = await object_state(target)
+        after = {**await object_state(target), **media_undo_state(target)} if operation == 'update' else await object_state(target)
         if operation == 'update':
             before, after = ({key: value for key, value in before.items() if after.get(key) != value},
                              {key: value for key, value in after.items() if before.get(key) != value})
@@ -120,9 +163,18 @@ class CreationOperations:
         raise ValueError(localized_message('不支持的创作操作'))
 
     async def create_setting(self, operation: CreateSetting):
-        chapters = await self.chapters(operation.chapter_ids)
         parent_id = await self.ref(operation.parent, 'asset') if isinstance(operation, CreateVariantSetting) else None
-        await self.service.scope.creation(kind=operation.kind, chapter_ids=[c.id for c in chapters], parent_id=parent_id)
+        has_any_chapter = await Chapter.filter(novel_id=self.objects.novel_id).exists()
+        if (
+            not operation.chapter_ids
+            and self.service.request.write_scope == 'project'
+            and (not has_any_chapter or (isinstance(operation, CreateAssetSetting) and operation.is_global))
+        ):
+            chapters = []
+            await self.service.scope.creation(kind=operation.kind, chapter_ids=[], parent_id=parent_id)
+        else:
+            chapters = await self.chapters(operation.chapter_ids)
+            await self.service.scope.creation(kind=operation.kind, chapter_ids=[c.id for c in chapters], parent_id=parent_id)
         if isinstance(operation, CreateAssetSetting) and operation.is_global and self.service.request.write_scope != 'project':
             raise ValueError(localized_message('全书共用设定需要项目操作范围'))
         validate_image_prompt_edit(operation.prompt, '')
@@ -138,15 +190,38 @@ class CreationOperations:
         prompt = await self.service.prompt_standards.prepare_asset(
             operation.prompt, asset_type=asset_type, layout=layout)
         if isinstance(operation, CreateAssetSetting):
+            meta: dict = {'reference_layout': layout}
+            if operation.generation_reference_images:
+                meta['generation_reference_images'] = [
+                    self._resolve_image_ref(item)[0] for item in operation.generation_reference_images
+                ]
+            extra_media: dict = {}
+            if operation.main_image:
+                extra_media['main_image'] = self._resolve_image_ref(operation.main_image)[0]
+                extra_media['image_source'] = ImageSourceEnum.upload.value
+            if operation.angle_image_1:
+                extra_media['angle_image_1'] = self._resolve_image_ref(operation.angle_image_1)[0]
+            if operation.angle_image_2:
+                extra_media['angle_image_2'] = self._resolve_image_ref(operation.angle_image_2)[0]
             target = await self.objects.create_setting({
                 'canonical_name': operation.name, 'asset_type': operation.asset_type, 'aliases': operation.aliases,
-                'description': operation.description, 'base_traits': prompt, 'is_global': operation.is_global,
-                'metadata': {'reference_layout': layout},
-                'source_chapters': [c.number for c in chapters], 'last_updated_chapter': max(c.number for c in chapters)})
+                'description': operation.description, 'base_traits': prompt,
+                'is_global': True if not chapters else operation.is_global,
+                'metadata': meta,
+                'source_chapters': [c.number for c in chapters],
+                'last_updated_chapter': max((c.number for c in chapters), default=0),
+                **extra_media,
+            })
         else:
-            target = await self.objects.create_variant(parent_id, {
-                'name': operation.name, 'description': operation.description, 'base_traits': prompt,
-                'chapter_numbers': [c.number for c in chapters]})
+            variant_values = {
+                'name': operation.name,
+                'description': operation.description,
+                'base_traits': prompt,
+                'chapter_numbers': [c.number for c in chapters],
+            }
+            if operation.images:
+                variant_values['images'] = [self._resolve_image_ref(item)[0] for item in operation.images]
+            target = await self.objects.create_variant(parent_id, variant_values)
         self.refs[operation.client_ref] = (operation.kind, target.id)
         self.created.add((operation.kind, target.id))
         return await self.record(operation.kind, target, 'create', {})
@@ -349,7 +424,7 @@ class CreationOperations:
         active = {
             reference_mention_syntax(item['type'], str(item.get('mention_url') or item['url']))
             for item in raw_media
-            if isinstance(item, dict) and item.get('type') in {'image', 'video'} and item.get('url')
+            if isinstance(item, dict) and item.get('type') in {'image', 'video', 'audio'} and item.get('url')
         }
         if not active:
             return rendered
@@ -373,9 +448,22 @@ class CreationOperations:
         return bool(anchors) and not all(anchor in text for anchor in anchors)
 
     async def scene_prompt(self, scene: Scene, *, prompt=None, structure=None, visual=None, previous=None):
+        from services.creation_agent.scene_reference_media import (
+            extract_user_scene_reference_media,
+            upgrade_scene_media_references,
+            upgrade_visual_media_references,
+        )
         from services.creation_agent.skill_execution import current_execution
         execution = current_execution.get()
         entities = await PromptEditService._entities(scene)
+        if extract_user_scene_reference_media(scene.metadata):
+            entity_names = [n for e in entities for n in (e.name, *e.aliases)]
+            if prompt is not None:
+                prompt = upgrade_scene_media_references(prompt, scene.metadata, exclude_names=entity_names)
+            if structure is not None:
+                structure = upgrade_visual_media_references(structure, scene.metadata, exclude_names=entity_names)
+            if visual is not None:
+                visual = upgrade_visual_media_references(visual, scene.metadata, exclude_names=entity_names)
         strategy = storyboard_strategy_factory.resolve(scene.chapter.novel.storyboard_strategy)
         legacy_params = scene.prompt_params or {}
         # Local edits retain the document's stored rendering language. New
@@ -567,6 +655,18 @@ class CreationOperations:
                 operation.description,
                 visible_names=operation.structure.visible_asset_names,
             )
+        if (
+            operation.first_frame_url is not None
+            or operation.last_frame_url is not None
+            or operation.reference_images is not None
+        ):
+            media_patch = self._build_scene_media_patch(
+                target.metadata,
+                first_frame_url=operation.first_frame_url,
+                last_frame_url=operation.last_frame_url,
+                reference_images=operation.reference_images,
+            )
+            resolved_bindings['scene_media_metadata'] = media_patch
         await write_fields(self.objects, target, resolved_bindings)
         await self.scene_prompt(target, prompt=operation.prompt, structure=operation.structure)
         self.refs[operation.client_ref] = ('scene', target.id)
@@ -577,7 +677,7 @@ class CreationOperations:
     async def update_scene(self, operation: UpdateScene):
         target = await self.service.checked('scene', operation.scene_id, self.created)
         await self.objects.ensure_idle('scene', target)
-        before = await object_state(target)
+        before = {**await object_state(target), **media_undo_state(target)}
         previous = deepcopy(target)
         old_entities = await PromptEditService._entities(previous)
         old_strategy = storyboard_strategy_factory.resolve(previous.chapter.novel.storyboard_strategy)
@@ -671,8 +771,19 @@ class CreationOperations:
             )
             if reconciled['asset_ids'] != current_bindings['asset_ids']:
                 updates.update(reconciled)
+        if (
+            fields.first_frame_url is not None
+            or fields.last_frame_url is not None
+            or fields.reference_images is not None
+        ):
+            updates['scene_media_metadata'] = self._build_scene_media_patch(
+                target.metadata,
+                first_frame_url=fields.first_frame_url,
+                last_frame_url=fields.last_frame_url,
+                reference_images=fields.reference_images,
+            )
         await write_fields(self.objects, target, updates)
-        if fields.model_fields_set - {'after'}:
+        if fields.model_fields_set - {'after', 'first_frame_url', 'last_frame_url', 'reference_images'}:
             try:
                 await self.scene_prompt(target, prompt=fields.prompt, structure=old_structure, visual=fields.visual, previous=previous)
             except ValueError as exc:
@@ -698,7 +809,7 @@ class CreationOperations:
         kind = operation.target.kind
         target = await self.service.checked(kind, operation.target.id, self.created)
         await self.objects.ensure_idle(kind, target)
-        before = await object_state(target)
+        before = {**await object_state(target), **media_undo_state(target)}
         fields = operation.fields
         if fields.prompt is not None and (kind, target.id) in self.service.partial_prompts:
             raise ValueError(localized_message('当前提示词只读取了片段，请使用精确片段替换以保留未读取的内容'))
@@ -737,6 +848,34 @@ class CreationOperations:
             updates['aliases'] = list(dict.fromkeys([*(fields.aliases if fields.aliases is not None else target.aliases or []), target.canonical_name]))
         elif kind == 'variant' and fields.name is not None and fields.name != target.name:
             reference_changes = await self.rename_references(target, fields.name)
+        if kind == 'asset':
+            if fields.main_image is not None:
+                updates['main_image'] = self._resolve_image_ref(fields.main_image)[0]
+                updates['image_source'] = ImageSourceEnum.upload.value
+            if fields.angle_image_1 is not None:
+                updates['angle_image_1'] = self._resolve_image_ref(fields.angle_image_1)[0]
+            if fields.angle_image_2 is not None:
+                updates['angle_image_2'] = self._resolve_image_ref(fields.angle_image_2)[0]
+            if fields.images is not None and fields.angle_image_1 is None and fields.angle_image_2 is None and fields.main_image is None:
+                resolved_imgs = [self._resolve_image_ref(item)[0] for item in fields.images]
+                if resolved_imgs:
+                    updates['main_image'] = resolved_imgs[0]
+                    updates['image_source'] = ImageSourceEnum.upload.value
+                if len(resolved_imgs) >= 2:
+                    updates['angle_image_1'] = resolved_imgs[1]
+                if len(resolved_imgs) >= 3:
+                    updates['angle_image_2'] = resolved_imgs[2]
+        else:
+            if fields.images is not None:
+                updates['images'] = [self._resolve_image_ref(item)[0] for item in fields.images]
+            elif fields.main_image is not None:
+                updates['images'] = [self._resolve_image_ref(fields.main_image)[0]]
+        if fields.generation_reference_images is not None:
+            next_meta = dict(updates.get('metadata') or target.metadata or {})
+            next_meta['generation_reference_images'] = [
+                self._resolve_image_ref(item)[0] for item in fields.generation_reference_images
+            ]
+            updates['metadata'] = next_meta
         await write_fields(self.objects, target, updates)
         return [await self.record(kind, target, 'update', before), *reference_changes]
 

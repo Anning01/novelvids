@@ -147,6 +147,31 @@ class RecordedAgentModel(WrapperModel):
         body = str(getattr(exc, 'body', '')).lower()
         return any(code in body for code in ('context_length_exceeded', 'context_window_exceeded', 'maximum context length'))
 
+    def _current_output_limit(self, model_settings) -> int | None:
+        if isinstance(model_settings, dict) and isinstance(model_settings.get('max_tokens'), int):
+            return model_settings['max_tokens']
+        wrapped_settings = getattr(self.wrapped, 'settings', None)
+        if isinstance(wrapped_settings, dict) and isinstance(wrapped_settings.get('max_tokens'), int):
+            return wrapped_settings['max_tokens']
+        return None
+
+    def _adjust_rejected_output_limit(self, exc: BaseException, model_settings):
+        from utils.model_limits import remember_model_max_tokens, resolve_rejected_max_tokens
+
+        attempted = self._current_output_limit(model_settings)
+        resolved = resolve_rejected_max_tokens(exc, attempted)
+        if resolved is None:
+            return None
+        new_limit, cacheable = resolved
+        if cacheable:
+            provider = getattr(self.wrapped, '_provider', None)
+            base_url = getattr(provider, 'base_url', None)
+            model_name = getattr(self.wrapped, 'model_name', None) or (
+                (getattr(self.message, 'model_snapshot', None) or {}).get('model')
+            )
+            remember_model_max_tokens(str(base_url) if base_url else None, model_name, new_limit)
+        return {**(model_settings or {}), 'max_tokens': new_limit}
+
     async def request(self, messages, model_settings, model_request_parameters):
         import asyncio
         from services.creation_agent.deep_model import _is_transient_stream_drop
@@ -154,6 +179,7 @@ class RecordedAgentModel(WrapperModel):
         messages = await self.budget.prepare(messages, model_request_parameters) if self.manage_context else messages
         transient_attempts = 0
         max_transient_attempts = 4
+        output_clamp_attempts = 0
         while True:
             call = billing_context = None
             response = None
@@ -170,6 +196,14 @@ class RecordedAgentModel(WrapperModel):
                     response = candidate
                     return response
             except Exception as exc:
+                if output_clamp_attempts < 4:
+                    adjusted_settings = self._adjust_rejected_output_limit(exc, model_settings)
+                    if adjusted_settings is not None:
+                        output_clamp_attempts += 1
+                        if call is not None:
+                            call['transient_error'] = True
+                        model_settings = adjusted_settings
+                        continue
                 if self.manage_context and not self.overflow_retried and self._is_context_overflow(exc):
                     self.overflow_retried = True
                     messages = await self.budget.prepare(messages, model_request_parameters, force=True)
@@ -195,6 +229,7 @@ class RecordedAgentModel(WrapperModel):
     @asynccontextmanager
     async def request_stream(self, messages, model_settings, model_request_parameters, run_context=None):
         messages = await self.budget.prepare(messages, model_request_parameters) if self.manage_context else messages
+        output_clamp_attempts = 0
         while True:
             call = billing_context = None
             response = None
@@ -209,6 +244,14 @@ class RecordedAgentModel(WrapperModel):
                     completed = True
                 return
             except Exception as exc:
+                if not entered and output_clamp_attempts < 4:
+                    adjusted_settings = self._adjust_rejected_output_limit(exc, model_settings)
+                    if adjusted_settings is not None:
+                        output_clamp_attempts += 1
+                        if call is not None:
+                            call['transient_error'] = True
+                        model_settings = adjusted_settings
+                        continue
                 # Once streaming starts the caller may have seen tool deltas.
                 # Never replay a partially consumed model response.
                 if not self.manage_context or entered or self.overflow_retried or not self._is_context_overflow(exc):

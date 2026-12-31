@@ -336,7 +336,7 @@ export const useCreationAgentStore = defineStore('creation-agent', () => {
         if (revision !== epoch) return true
         const localId = -Date.now()
         messages.value.push(
-          { id: localId, role: 'user', content: frozenInput.message, task_id: response.data.task_id, status: response.data.status, changes: [], usage: {}, created_at: new Date().toISOString() },
+          { id: localId, role: 'user', content: frozenInput.message, attachments: frozenInput.attachments || [], task_id: response.data.task_id, status: response.data.status, changes: [], usage: {}, created_at: new Date().toISOString() },
           { id: localId - 1, role: 'assistant', content: response.data.content, task_id: response.data.task_id, status: response.data.status, changes: response.data.changes, usage: response.data.usage, created_at: new Date().toISOString() },
         )
         error.value = tr('要求已提交，对话记录暂时未同步，可重新连接。')

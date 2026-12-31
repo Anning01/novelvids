@@ -181,7 +181,18 @@ async def resolve_active_step_skill(user_id: int, ws_phase: str | None, request)
 
 
 async def stream_deep_agent(*, request, conversation, assistant, deps, recorded, execution, before_request, model_settings):
+    from services.creation_agent.attachments import ConversationAttachmentStore
+
     await before_request()
+    attachment_store = await ConversationAttachmentStore.load_for_conversation(
+        conversation_id=conversation.id,
+        current_task_id=assistant.task_id,
+        current_attachments=getattr(request, 'attachments', None),
+        current_message_id=assistant.id,
+    )
+    deps.attachment_store = attachment_store
+    if deps.changes is not None:
+        deps.changes.attachment_store = attachment_store
     facts, manifest = await load_project_facts(novel_id=conversation.novel_id, chapter_id=request.chapter_id,
         page_size=deps.limits.max_targets, character_budget=deps.limits.context_page_characters, authorize=before_request)
     tools = await business_tools(deps, recorded, before_request)
@@ -213,8 +224,10 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
             {k: v for k, v in item.items() if k not in {'entities', 'references'}}
             for item in base_context['focused_objects']
         ]
+    attachment_summary = attachment_store.context_summary(page_chars=deps.limits.context_page_characters)
     context = {**base_context, 'video_optimizer': {key: value for key, value in optimizer.items() if key != 'files'}, 'project_facts': facts,
         **({'active_step_skill': active_skill_context} if active_skill_context else {}),
+        **({'uploaded_attachments': attachment_summary} if attachment_summary else {}),
         'current_turn': {'run_id': str(assistant.task_id), 'user_request': request.message, 'authorized_scope': scope},
         'recent_run_states': lifecycle}
     async with AsyncSqliteSaver.from_conn_string(str(path)) as saver:
@@ -235,8 +248,18 @@ async def stream_deep_agent(*, request, conversation, assistant, deps, recorded,
                        for item in previous if item.content and not (item.run_input or {}).get('internal_production_step')]
         base_skills = skill_files(execution.snapshot)
         extra_skills = await runtime_extra_skill_files(user_id, reserved_paths=set(base_skills))
-        inputs = {'messages': [*history, HumanMessage(content=user_request(request.message, scope))],
-                  'files': {**base_skills, **extra_skills, **active_skill_mounted,
+        attachment_files = {
+            vpath: create_file_data(content)
+            for vpath, content in attachment_store.virtual_files().items()
+        }
+        vision_blocks = attachment_store.current_vision_blocks()
+        user_msg_content: str | list[dict] = (
+            [{'type': 'text', 'text': user_request(request.message, scope)}, *vision_blocks]
+            if vision_blocks
+            else user_request(request.message, scope)
+        )
+        inputs = {'messages': [*history, HumanMessage(content=user_msg_content)],
+                  'files': {**base_skills, **extra_skills, **active_skill_mounted, **attachment_files,
                     **{f'/skills/{optimizer["skill"]}/{name}': create_file_data(content) for name, content in optimizer.get('files', {}).items()}, CATALOG_PATH: create_file_data(manifest)}}
         try:
             async for event in public_events(graph, inputs, thread_id=thread_id, run_id=str(assistant.task_id)):

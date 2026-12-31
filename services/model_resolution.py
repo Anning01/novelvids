@@ -10,18 +10,32 @@
 from models.config import AiModelConfig
 
 
+def _config_sort_key(config: AiModelConfig) -> tuple:
+    """默认首选模型始终置顶；平台同步模型按上游热度/目录顺序正序排列；手动无序模型按最近更新倒序。"""
+    order = getattr(config, "sort_order", None)
+    has_order = order is not None
+    updated_at = getattr(config, "updated_at", None)
+    ts = updated_at.timestamp() if updated_at is not None else 0.0
+    return (
+        0 if getattr(config, "is_default", False) else 1,
+        0 if has_order else 1,
+        int(order) if has_order else 0,
+        -ts,
+        -(getattr(config, "id", 0) or 0),
+    )
+
+
 async def resolve_scope_configs(
     task_type: int,
     team_id: int | None = None,
     capability_filter=None,
 ) -> list[AiModelConfig]:
-    """返回按任务类型解析后的启用配置候选（按最近更新倒序）。
+    """返回按任务类型解析后的启用配置候选（默认置顶 + 平台热度正序 / 手动最近更新倒序）。
 
     `capability_filter(config) -> bool` 由调用方注入（控制器内聚其能力校验）。
     """
-    official = await AiModelConfig.filter(is_active=True, team_id=None).order_by(
-        "-is_default", "-updated_at", "-id"
-    )
+    official = list(await AiModelConfig.filter(is_active=True, team_id=None))
+    official.sort(key=_config_sort_key)
     official = [c for c in official if task_type in _task_capabilities(c)]
     if capability_filter is not None:
         official = [c for c in official if capability_filter(c)]
@@ -42,9 +56,8 @@ async def resolve_scope_configs(
     if team is not None and team.model_config_source == "official":
         return official
 
-    team_configs = await AiModelConfig.filter(
-        is_active=True, team_id=team_id
-    ).order_by("-is_default", "-updated_at", "-id")
+    team_configs = list(await AiModelConfig.filter(is_active=True, team_id=team_id))
+    team_configs.sort(key=_config_sort_key)
     team_configs = [
         c for c in team_configs if task_type in _task_capabilities(c)
     ]
@@ -54,7 +67,7 @@ async def resolve_scope_configs(
     extras = [c for c in team_configs if (c.processing_options or {}).get("supplemental") is True]
     if extras:
         primary = [c for c in team_configs if c not in extras] or official
-        return sorted(primary + extras, key=lambda c: not c.is_default)
+        return sorted(primary, key=_config_sort_key) + sorted(extras, key=_config_sort_key)
     return team_configs or official
 
 

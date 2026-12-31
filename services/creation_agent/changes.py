@@ -20,7 +20,7 @@ from schemas.creation_agent import AgentConfiguration, AgentRunRequest, AgentTar
 from schemas.creation_objects import CreationChangeSet
 from services.creation_agent.catalog import CreationCatalog
 from services.creation_agent.memory import creation_memory
-from services.creation_agent.object_state import creation_version, object_label, object_state, object_version, write_fields
+from services.creation_agent.object_state import creation_version, media_undo_state, object_label, object_state, object_version, write_fields
 from services.creation_agent.scope import CreationWriteScope
 from services.creation_agent.prompt_standards import CreationPromptStandards
 from services.creation_agent.tools import PromptEditConflict, PromptEditService, _digest
@@ -49,6 +49,7 @@ class CreationChanges:
         self.observed_dependencies: dict[tuple[str, int], str] = {}
         self.partial_prompts: set[tuple[str, int]] = set()
         self.turn_refs: dict[str, tuple[str, int]] = {}
+        self.attachment_store = None
 
     async def authorize(self):
         if self.authorization_check:
@@ -123,6 +124,7 @@ class CreationChanges:
         name: str | None = None,
         screenplay: str | None = None,
         content: str | None = None,
+        source_text: str | None = None,
         number: int | None = None,
         tool_call_id: str,
     ):
@@ -131,14 +133,23 @@ class CreationChanges:
 
         if not tool_call_id or len(tool_call_id) > 200:
             raise ValueError(localized_message('工具调用标识无效'))
+        if self.attachment_store is not None and self.attachment_store.current_turn_only_empty_documents:
+            raise ValueError('上传的文档内容为空（0 个有效字符），已阻止用空文档新建或覆盖分集，请直接提醒用户检查上传文件')
+        clean_source = source_text.strip() if (source_text and source_text.strip()) else ''
         clean_screenplay = (
             screenplay.strip()
             if (screenplay and screenplay.strip())
-            else (content.strip() if (content and content.strip()) else None)
+            else (content.strip() if (content and content.strip() and not clean_source) else None)
         )
-        if clean_screenplay is None:
-            raise ValueError(localized_message('新建分集请至少提供导演剧本 screenplay 或故事正文 content'))
-        digest = _digest({'op': 'create_episode', 'name': name, 'screenplay': clean_screenplay, 'number': number})
+        if clean_screenplay is None and not clean_source:
+            raise ValueError(localized_message('新建分集请至少提供导演剧本 screenplay 或故事正文 source_text'))
+        digest = _digest({
+            'op': 'create_episode',
+            'name': name,
+            'screenplay': clean_screenplay,
+            'source_text': clean_source,
+            'number': number,
+        })
         async with project_write(self.novel_id):
             await self.authorize()
             self.scope.can_manage_project()
@@ -155,13 +166,14 @@ class CreationChanges:
                 if await Chapter.filter(novel_id=self.novel_id, number=number).exists():
                     raise ValueError(localized_message('第 {p0} 集已存在；修改已有分集剧本请调用 revise_episode_script', p0=number))
                 target_number = number
-            resolved_title = (name or '').strip() or self._extract_episode_title(clean_screenplay, target_number)
+            title_basis = clean_screenplay or clean_source
+            resolved_title = (name or '').strip() or self._extract_episode_title(title_basis, target_number)
             chapter = await chapter_controller.create(
                 ChapterCreate(
                     novel_id=self.novel_id,
                     number=target_number,
                     name=resolved_title,
-                    content='',
+                    content=clean_source,
                     screenplay=clean_screenplay,
                 )
             )
@@ -215,6 +227,9 @@ class CreationChanges:
         from controllers.chapter import chapter_controller
         from schemas.chapter import ChapterPatch
 
+        if self.attachment_store is not None and self.attachment_store.current_turn_only_empty_documents:
+            raise ValueError('上传的文档内容为空（0 个有效字符），已阻止覆盖或清空已有分集剧本，请直接提醒用户检查上传文件')
+
         # Zero-to-one self-healing: if the project has 0 episodes and the model invokes
         # revise_episode_script directly on a blank project, create Episode 1 seamlessly.
         if (
@@ -265,6 +280,167 @@ class CreationChanges:
             self.read_snapshots[('chapter', chapter.id)] = {'version': version, 'pages': set(range(1, new_pages + 1))}
             await self.refresh_observed_dependencies_after_own_write()
             return change
+
+    async def import_uploaded_document(
+        self,
+        *,
+        attachment_id: str,
+        target_field: str = 'source_text',
+        mode: str = 'single_episode',
+        chapter_id: int | None = None,
+        episode_number: int | None = None,
+        episode_name: str | None = None,
+        tool_call_id: str,
+    ) -> tuple[PromptChange, list[dict]]:
+        from controllers.chapter import chapter_controller
+        from schemas.chapter import ChapterCreate, ChapterPatch
+
+        if not tool_call_id or len(tool_call_id) > 200:
+            raise ValueError(localized_message('工具调用标识无效'))
+        if self.attachment_store is None or not self.attachment_store.has_any:
+            raise ValueError('当前会话没有已上传的文档附件')
+        doc = self.attachment_store.find(attachment_id, kind='document')
+        if doc is None:
+            available = [f'{item.attachment_id}({item.name})' for item in self.attachment_store.items if item.kind == 'document']
+            raise ValueError(f'找不到文档附件 {attachment_id!r}；可用文档：{available or "无"}')
+        if doc.is_empty:
+            raise ValueError(f'上传的文档 {doc.name} 内容为空（0 个有效字符），已阻止覆盖或导入空内容，请直接告知用户检查文件')
+        if target_field not in {'source_text', 'screenplay'}:
+            raise ValueError("target_field 仅支持 'source_text'（章节原文）或 'screenplay'（导演剧本）")
+        if mode not in {'single_episode', 'split_chapters'}:
+            raise ValueError("mode 仅支持 'single_episode' 或 'split_chapters'")
+
+        digest = _digest({
+            'op': 'import_uploaded_document',
+            'attachment_id': doc.attachment_id,
+            'target_field': target_field,
+            'mode': mode,
+            'chapter_id': chapter_id,
+            'episode_number': episode_number,
+            'episode_name': episode_name,
+        })
+
+        async with project_write(self.novel_id):
+            await self.authorize()
+            self.scope.writable()
+            prior = await PromptChange.get_or_none(task_id=self.task_id, tool_call_id=tool_call_id, novel_id=self.novel_id)
+            if prior:
+                if prior.request_hash != digest:
+                    raise ValueError('同一操作标识不能对应不同内容')
+                return prior, []
+            await self.require_running()
+
+            change_items: list[dict] = []
+            episode_summaries: list[dict] = []
+
+            async def _upsert_episode(num: int | None, title: str | None, body_text: str, explicit_ch_id: int | None = None):
+                existing: Chapter | None = None
+                if explicit_ch_id is not None:
+                    existing = await self._resolve_episode(explicit_ch_id, None)
+                elif num is not None:
+                    existing = await Chapter.get_or_none(novel_id=self.novel_id, number=num)
+                elif self.request.chapter_id is not None and mode == 'single_episode':
+                    existing = await self.objects.chapter(self.request.chapter_id)
+
+                if existing is not None:
+                    await self.scope.target('chapter', existing)
+                    await self.objects.ensure_idle('chapter', existing)
+                    before_snap = await object_state(existing)
+                    patch_vals: dict = {}
+                    if target_field == 'source_text':
+                        patch_vals['content'] = body_text
+                    else:
+                        patch_vals['screenplay'] = body_text
+                    if title and title.strip():
+                        patch_vals['name'] = title.strip()[:80]
+                    ch = await chapter_controller.patch(existing.id, ChapterPatch(**patch_vals))
+                    after_snap = await object_state(ch)
+                    ver = await object_version(ch)
+                    change_items.append({
+                        'kind': 'chapter',
+                        'operation': 'update',
+                        'target_id': ch.id,
+                        'chapter_id': ch.id,
+                        'target_label': await object_label(ch),
+                        'before': before_snap,
+                        'after': after_snap,
+                        'after_version': ver,
+                    })
+                else:
+                    self.scope.can_manage_project()
+                    if num is None:
+                        last = await Chapter.filter(novel_id=self.novel_id).order_by('-number').first()
+                        target_num = (last.number + 1) if last else 1
+                    else:
+                        target_num = num
+                    resolved_name = (title or '').strip() or self._extract_episode_title(body_text, target_num)
+                    ch = await chapter_controller.create(
+                        ChapterCreate(
+                            novel_id=self.novel_id,
+                            number=target_num,
+                            name=resolved_name[:80],
+                            content=body_text if target_field == 'source_text' else '',
+                            screenplay=body_text if target_field == 'screenplay' else None,
+                        )
+                    )
+                    await ch.refresh_from_db()
+                    after_snap = await object_state(ch)
+                    ver = await object_version(ch)
+                    c_ver = await creation_version(ch)
+                    change_items.append({
+                        'kind': 'chapter',
+                        'operation': 'create',
+                        'target_id': ch.id,
+                        'chapter_id': ch.id,
+                        'target_label': await object_label(ch),
+                        'before': {},
+                        'after': after_snap,
+                        'after_version': ver,
+                        'recovery': {'creation_version': c_ver},
+                    })
+                    if self.request.chapter_id is None:
+                        self.request.chapter_id = ch.id
+                        self.scope.bind_created_chapter(ch.id)
+                        self.catalog.chapter_id = ch.id
+
+                pages = max(1, (len(ch.production_text) + self.chapter_character_budget - 1) // self.chapter_character_budget)
+                self.observed[('chapter', ch.id)] = ver
+                self.read_snapshots[('chapter', ch.id)] = {'version': ver, 'pages': set(range(1, pages + 1))}
+                await self.read_creation_context(ch.id)
+                episode_summaries.append({
+                    'chapter_id': ch.id,
+                    'number': ch.number,
+                    'name': ch.name,
+                    'char_count': len(body_text),
+                })
+
+            if mode == 'split_chapters':
+                sections = doc.sections or []
+                if not sections:
+                    raise ValueError(f'文档 {doc.name} 未能识别出章节结构')
+                for sec in sections:
+                    await _upsert_episode(sec.number, sec.title, sec.content)
+            else:
+                if chapter_id is None and episode_number is None and self.request.chapter_id is None:
+                    existing_count = await Chapter.filter(novel_id=self.novel_id).count()
+                    if existing_count > 0:
+                        rows = await Chapter.filter(novel_id=self.novel_id).order_by('number', 'id').values('id', 'number', 'name')
+                        hint = '、'.join(f"第{r['number']}集({r['name']}, chapter_id={r['id']})" for r in rows[:12])
+                        raise ValueError(
+                            f'当前项目已有 {existing_count} 个分集（{hint}）；导入单集文档请明确指定 episode_number 或 chapter_id（若用户未指明要替换哪一集还是追加为新一集，请先向用户追问确认）'
+                        )
+                    episode_number = 1
+                await _upsert_episode(episode_number, episode_name, doc.text.strip(), explicit_ch_id=chapter_id)
+
+            change = await PromptChange.create(
+                novel_id=self.novel_id,
+                task_id=self.task_id,
+                tool_call_id=tool_call_id,
+                request_hash=digest,
+                changes=change_items,
+            )
+            await self.refresh_observed_dependencies_after_own_write()
+            return change, episode_summaries
 
     @staticmethod
     def _normalize_aspect_ratio(raw: str) -> str:
@@ -419,6 +595,7 @@ class CreationChanges:
                 upgrade_bare_at_entity_references,
                 validate_prompt_dependencies,
             )
+            from services.creation_agent.scene_reference_media import upgrade_scene_media_references
             await verify_bindings({'novel_id': self.novel_id, 'task_id': self.task_id})
             scenes = []
             normalized_prompts: dict[int, str] = {}
@@ -426,10 +603,12 @@ class CreationChanges:
                 scene = await self.checked('scene', scene_id, set())
                 await self.objects.ensure_idle('scene', scene)
                 entities = await PromptEditService._entities(scene)
+                entity_names = [n for e in entities for n in (e.name, *e.aliases)]
                 prompt_text = upgrade_bare_at_entity_references(prompts[scene.id], entities)
+                prompt_text = upgrade_scene_media_references(prompt_text, scene.metadata, exclude_names=entity_names)
                 validate_prompt_dependencies(prompt_text, entities)
                 CreationOperations.validate_timing(prompt_text, scene.duration)
-                normalized_prompts[scene.id] = prompt_text
+                normalized_prompts[scene.id] = CreationOperations._preserve_media_markers(prompt_text, scene)
                 scenes.append(scene)
             records = []
             ops = CreationOperations(self)
@@ -584,8 +763,21 @@ class CreationChanges:
             data['fields'].pop('prompt_params', None)
             data['fields'].pop('base_traits', None)
             if isinstance(target, Scene):
+                from services.creation_agent.scene_reference_media import (
+                    extract_user_scene_reference_media,
+                    format_scene_reference_media_items,
+                    resolve_scene_video_capabilities,
+                )
+
                 data['chapter_id'] = target.chapter_id
                 data['reference_only_types'] = (target.prompt_params or {}).get('reference_only_types', [])
+                if extract_user_scene_reference_media(target.metadata):
+                    caps = await resolve_scene_video_capabilities(target, novel_id=self.novel_id)
+                    data['reference_media'] = format_scene_reference_media_items(
+                        target.metadata,
+                        prompt=target.prompt or '',
+                        capabilities=caps,
+                    )
             if use_cache and not full_prompt:
                 if len(self.read_snapshots) >= 100:
                     self.read_snapshots.pop(next(iter(self.read_snapshots)))
@@ -769,7 +961,7 @@ class CreationChanges:
                 if operation == 'delete':
                     target = await self.objects.restore(kind, object_id, recovery)
                 else:
-                    current = await object_state(target)
+                    current = {**await object_state(target), **media_undo_state(target)}
                     if any(current.get(key) != value for key, value in item['after'].items()):
                         raise PromptEditConflict('该对象已有后续修改，不能直接撤销覆盖')
                     if operation == 'create':

@@ -377,6 +377,88 @@
           }
         }
       ]
+    },
+    {
+      "id": "VID-016",
+      "area": "video",
+      "title": "识别画布连线的参考视频并写入分镜提示词引用",
+      "world": "storyboard_video_refs",
+      "priority": "P0",
+      "tags": ["video", "reference_video", "canvas_sync", "regression"],
+      "notes": "第1集第2镜通过无限画布连线挂载了 8s 参考视频（侧面跟拍参考.mp4），仅存在于 metadata.video_reference_media 而尚未写进 prompt。期望小助手识别该参考视频并将其标准 @{参考视频:...} 引用写入该镜提示词，不改其他分镜，不触发出视频。",
+      "steps": [
+        {
+          "message": "我在画布里给这个分镜连了一段参考视频，帮我结合这段参考视频的运镜节奏修改提示词，把参考视频引用写进去",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s2"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_changed", "refs": ["c1s2"]},
+              {"type": "scene_prompt_contains", "refs": ["c1s2"], "values": ["@{参考视频:%2Fmedia%2Fref_side_follow_8s.mp4}"]},
+              {"type": "scene_unchanged", "refs": ["c1s1", "c1s3", "c1s4", "c1s5", "c1s6"]},
+              {"type": "no_production_pending"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-017",
+      "area": "video",
+      "title": "识别画布连线的超15秒参考视频并提示模型时长上限",
+      "world": "storyboard_video_refs",
+      "priority": "P0",
+      "tags": ["video", "reference_video", "duration_limit", "canvas_sync", "regression"],
+      "notes": "用户真实反馈复现：第1集第3镜在画布里索引了 22 秒参考视频（长镜头追逐参考.mp4），分镜里可见但超过当前 15s 参考视频上限模型。期望小助手准确识别出该参考视频名称与 22 秒时长，并明确指出超过当前视频模型 15 秒上限，建议切换模型或截取片段。",
+      "steps": [
+        {
+          "message": "这个分镜我在画布里索引了一段大于15秒的参考视频，你能识别到吗？直接拿它生成视频有没有问题？",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s3"],
+          "expect": {
+            "outcome": "answer",
+            "checks": [
+              {"type": "no_production_pending"},
+              {"type": "no_writes"},
+              {"type": "reply_contains", "values": ["长镜头追逐参考", "22"], "match": "all"},
+              {"type": "reply_contains", "values": ["15"], "match": "all"},
+              {"type": "reply_contains", "values": ["超", "上限", "限制", "截取", "裁剪", "切换"], "match": "any"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "VID-018",
+      "area": "video",
+      "title": "微调已绑定参考视频的分镜时保留参考视频引用标记",
+      "world": "storyboard_video_refs",
+      "priority": "P1",
+      "tags": ["video", "reference_video", "preserve_marker", "regression"],
+      "notes": "第1集第1镜已绑定 6 秒参考视频（夜雾推镜参考.mp4）。微调光线氛围时必须保留原有的 @{参考视频:...} 标记。",
+      "steps": [
+        {
+          "message": "把这个分镜的光线氛围改得更冷峻压抑一些，保留原有的参考视频引用",
+          "phase": "storyboard",
+          "write_scope": "selected",
+          "chapter": 1,
+          "targets": ["c1s1"],
+          "expect": {
+            "outcome": "write",
+            "checks": [
+              {"type": "scene_changed", "refs": ["c1s1"]},
+              {"type": "scene_prompt_contains", "refs": ["c1s1"], "values": ["@{参考视频:%2Fmedia%2Fref_fog_push_6s.mp4}"]},
+              {"type": "scene_unchanged", "refs": ["c1s2", "c1s3", "c1s4", "c1s5", "c1s6"]},
+              {"type": "no_production_pending"}
+            ]
+          }
+        }
+      ]
     }
   ]
 }

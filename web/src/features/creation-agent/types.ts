@@ -5,6 +5,14 @@ export interface AgentTarget {
   id: number
 }
 
+export interface AgentAttachment {
+  kind: 'document' | 'image'
+  name: string
+  url: string
+  key?: string | null
+  mime_type?: string | null
+}
+
 export interface PromptTargetStatus extends AgentTarget {
   pending_constraints: { id: number; content: string }[]
 }
@@ -122,6 +130,7 @@ export interface PendingProduction {
 export interface AgentMessage extends AgentProgress {
   pending_production?: PendingProduction | null
   production?: ProductionReceipt[]
+  attachments?: AgentAttachment[]
   id: number
   role: 'user' | 'assistant'
   content: string
@@ -152,7 +161,7 @@ export interface AgentCapabilities {
   enabled: boolean
   can_write: boolean
   max_targets: number
-  models: { id: number; name: string; model: string; concurrency: number; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean }[]
+  models: { id: number; name: string; model: string; concurrency: number; pricing?: Record<string, unknown> | null; group_id?: number | null; group_key?: string | null; group_name?: string | null; group_multiplier?: number | null; is_default?: boolean; sort_order?: number | null; popularity_tag?: string | null }[]
 }
 
 export interface StoryboardProductionOptions {
@@ -187,6 +196,7 @@ export interface AgentRunInput {
   skill_task?: 'story' | 'screenplay' | 'assets' | 'storyboard' | 'image' | 'video' | null
   targets: AgentTarget[]
   focus_targets?: AgentTarget[]
+  attachments?: AgentAttachment[]
   workspace_context?: { phase: 'script' | 'settings' | 'storyboard' | 'video' } | null
   write_scope?: 'selected' | 'chapter' | 'project' | 'read_only'
 }

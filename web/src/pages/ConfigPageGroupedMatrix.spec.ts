@@ -9,7 +9,8 @@ import ConfigPage from './ConfigPage.vue'
 import configPageSource from './ConfigPage.vue?raw'
 import { api } from '@/api'
 import { useAuthStore } from '@/features/auth/authStore'
-import { formatGroupRateBadge, toGroupedSelectOption } from '@/shared/groupedModelOptions'
+import { formatGroupRateBadge, formatPopularityBadge, toGroupedSelectOption, toGroupedWorkbenchOption } from '@/shared/groupedModelOptions'
+import MediaGenerationModelSelector from '@/features/workbench/components/MediaGenerationModelSelector.vue'
 import { notice } from '@/shared/notice'
 import { appConfirm } from '@/shared/confirmDialog'
 import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
@@ -748,5 +749,179 @@ describe('ConfigPage 2-pane grouped matrix & grouped AppSelect', () => {
     expect(batchToggleSpy).toHaveBeenLastCalledWith([301, 302], false)
 
     wrapper.unmount()
+  })
+
+  it('sorts synced models by popularity sort_order and renders hot/popular/recommended badges in dark and light themes', async () => {
+    expect(formatPopularityBadge('hot')).toEqual({ label: '🔥 热门', tone: 'hot' })
+    expect(formatPopularityBadge('popular')).toEqual({ label: '常用', tone: 'popular' })
+    expect(formatPopularityBadge('recommended')).toEqual({ label: '推荐', tone: 'recommended' })
+    expect(formatPopularityBadge(null)).toBeNull()
+
+    const selectOpt = toGroupedSelectOption({
+      id: 411,
+      name: 'DeepSeek-V4.1-Flash-1214',
+      model: 'deepseek-v4.1-flash-1214',
+      group_key: 'grp-5',
+      group_name: 'DeepSeek 官方池',
+      group_multiplier: 0.5,
+      is_default: true,
+      sort_order: 1,
+      popularity_tag: 'hot',
+      pricing: { type: 'text', input_price_per_1m: 0.5, output_price_per_1m: 2.0 },
+    })
+    expect(selectOpt.popularityBadge).toBe('🔥 热门')
+    expect(selectOpt.popularityTone).toBe('hot')
+
+    // 1) AppSelect renders 🔥 热门 badge and filters by "热门"
+    const appSelectWrapper = mount(AppSelect, {
+      attachTo: document.body,
+      props: {
+        modelValue: '411',
+        ariaLabel: '智能助手模型',
+        searchable: true,
+        options: [
+          selectOpt,
+          toGroupedSelectOption({
+            id: 412,
+            name: 'Claude Opus 4.7',
+            model: 'claude-opus-4-7',
+            group_key: 'grp-8',
+            group_name: 'Claude 池',
+            group_multiplier: 0.5,
+            sort_order: 5,
+            pricing: { type: 'text', input_price_per_1m: 2.0, output_price_per_1m: 10.0 },
+          }),
+        ],
+      },
+      global: { components: { AppButton } },
+    })
+    await appSelectWrapper.get('button').trigger('click')
+    await flushPromises()
+    const hotBadgeEl = document.querySelector<HTMLElement>('.app-select__hot-badge.is-hot')
+    expect(hotBadgeEl?.textContent).toBe('🔥 热门')
+    const searchInput = document.querySelector<HTMLInputElement>('.app-select__search')!
+    searchInput.value = '热门'
+    searchInput.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const filteredAppOpts = document.querySelectorAll('[role="listbox"][aria-label="智能助手模型"] [role="option"]')
+    expect(filteredAppOpts).toHaveLength(1)
+    expect(filteredAppOpts[0]!.textContent).toContain('DeepSeek-V4.1-Flash-1214')
+    appSelectWrapper.unmount()
+
+    // 2) Workbench MediaGenerationModelSelector forwards popularityBadge / popularityTone
+    const wbOpt = toGroupedWorkbenchOption({
+      config_id: 501,
+      name: 'Seedance 2.5 视频',
+      model: 'seedance-2.5',
+      group_key: 'grp-29',
+      group_name: '即梦渠道',
+      group_multiplier: 0.18,
+      is_default: true,
+      sort_order: 1,
+      popularity_tag: 'hot',
+      pricing: { type: 'video', currency: 'CNY', billing_unit: 'second', prices: { '720p': 0.25 } },
+    })
+    const wbWrapper = mount(MediaGenerationModelSelector, {
+      attachTo: document.body,
+      props: { modelValue: 501, options: [wbOpt], label: '视频模型' },
+    })
+    await wbWrapper.get('.workbench-select__trigger').trigger('click')
+    await flushPromises()
+    expect(wbWrapper.find('.workbench-select__hot-badge.is-hot').text()).toBe('🔥 热门')
+    wbWrapper.unmount()
+
+    // 3) ConfigPage orders by is_default -> is_active -> sort_order ASC (even if sort_order=2 has higher multiplier than sort_order=3)
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const auth = useAuthStore(pinia)
+    auth.$patch({
+      enabled: true,
+      deploymentRole: 'studio',
+      user: { id: 1, username: 'admin', nickname: 'Admin', avatar_url: '', is_super_admin: true },
+    })
+    vi.spyOn(api, 'enums').mockResolvedValue({
+      data: { ai_task_type: [{ value: 7, label: '创作助手' }], image_model_type: [], video_model_type: [] },
+    } as never)
+    vi.spyOn(api, 'generationCapabilities').mockResolvedValue({ data: { image: {}, video: {} } } as never)
+    vi.spyOn(api, 'studioPlatform').mockResolvedValue({ code: 0, message: '', data: { connected: true, key_management_url: '' } })
+    vi.spyOn(api, 'configs').mockResolvedValue({
+      data: {
+        items: [
+          {
+            id: 203,
+            name: '低倍率冷门模型',
+            model: 'cold-cheap-llm',
+            scope: 'studio_platform',
+            task_type: 7,
+            task_types: [7],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: false,
+            sort_order: 3,
+            popularity_tag: 'recommended',
+            concurrency: 5,
+            group_id: 4,
+            group_key: 'grp-4',
+            group_name: '特惠池',
+            group_multiplier: 0.05,
+            pricing: { type: 'text', currency: 'CNY', input_price_per_1m: 0.1, output_price_per_1m: 0.4 },
+          },
+          {
+            id: 202,
+            name: '高调用热门模型',
+            model: 'hot-popular-llm',
+            scope: 'studio_platform',
+            task_type: 7,
+            task_types: [7],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: false,
+            sort_order: 2,
+            popularity_tag: 'hot',
+            concurrency: 10,
+            group_id: 5,
+            group_key: 'grp-5',
+            group_name: '官方直连池',
+            group_multiplier: 0.5,
+            pricing: { type: 'text', currency: 'CNY', input_price_per_1m: 0.5, output_price_per_1m: 2.0 },
+          },
+          {
+            id: 201,
+            name: '默认榜首模型',
+            model: 'top-default-llm',
+            scope: 'studio_platform',
+            task_type: 7,
+            task_types: [7],
+            api_protocol: 'novelvids',
+            is_active: true,
+            is_default: true,
+            sort_order: 1,
+            popularity_tag: 'hot',
+            concurrency: 10,
+            group_id: 5,
+            group_key: 'grp-5',
+            group_name: '官方直连池',
+            group_multiplier: 0.5,
+            pricing: { type: 'text', currency: 'CNY', input_price_per_1m: 0.5, output_price_per_1m: 2.0 },
+          },
+        ],
+      },
+    } as never)
+
+    for (const theme of ['light', 'dark'] as const) {
+      document.documentElement.dataset.theme = theme
+      const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/settings', component: ConfigPage }] })
+      const page = mount(ConfigPage, { attachTo: document.body, global: { plugins: [pinia, router], components: { AppButton } } })
+      await flushPromises()
+
+      const cards = page.findAll('.model-config-card')
+      expect(cards.map(card => card.get('h3').text())).toEqual(['默认榜首模型', '高调用热门模型', '低倍率冷门模型'])
+      expect(cards[0]!.find('.default-star-badge').text()).toContain('默认首选')
+      expect(cards[0]!.find('.popularity-hot-badge.is-hot').text()).toBe('🔥 热门')
+      expect(cards[1]!.find('.popularity-hot-badge.is-hot').text()).toBe('🔥 热门')
+      expect(cards[2]!.find('.popularity-hot-badge.is-recommended').text()).toBe('推荐')
+      page.unmount()
+    }
+    delete document.documentElement.dataset.theme
   })
 })

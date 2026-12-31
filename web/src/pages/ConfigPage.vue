@@ -38,7 +38,7 @@ import AppSelect from '@/components/AppSelect.vue'
 import AppSwitch from '@/components/AppSwitch.vue'
 import StudioPlatformAccount from '@/components/StudioPlatformAccount.vue'
 import { api } from '@/api'
-import { formatGroupRateBadge, formatGroupShortName, formatModelPricingSummary } from '@/shared/groupedModelOptions'
+import { formatGroupRateBadge, formatGroupShortName, formatModelPricingSummary, formatPopularityBadge } from '@/shared/groupedModelOptions'
 import { defaultPricing } from '@/shared/modelPricing'
 import { platformAuthNavigation } from '@/shared/platformAuthRedirect'
 import { useAuthStore } from '@/features/auth/authStore'
@@ -549,7 +549,8 @@ const filteredConfigs = computed(() => {
     if (statusFilter.value === 'inactive' && item.is_active) return false
     if (!kw) return true
     const priceText = formatModelPricingSummary(item.pricing)
-    const haystack = [item.name, item.model, item.group_name, item.group_description, priceText]
+    const popLabel = formatPopularityBadge(item.popularity_tag)?.label
+    const haystack = [item.name, item.model, item.group_name, item.group_description, priceText, popLabel]
       .filter(Boolean)
       .join(' ')
       .toLocaleLowerCase()
@@ -559,6 +560,7 @@ const filteredConfigs = computed(() => {
   return [...list].sort((a, b) => (
     Number(Boolean(b.is_default)) - Number(Boolean(a.is_default))
     || Number(Boolean(b.is_active)) - Number(Boolean(a.is_active))
+    || (a.sort_order ?? 999999) - (b.sort_order ?? 999999)
     || groupMultiplierRank(a.group_multiplier) - groupMultiplierRank(b.group_multiplier)
     || (a.group_id ?? 9999) - (b.group_id ?? 9999)
     || a.name.localeCompare(b.name, 'zh-CN')
@@ -1692,6 +1694,11 @@ onUnmounted(() => {
                 <div class="config-title">
                   <h3>{{ item.name }}</h3>
                   <span v-if="item.is_default" class="default-star-badge">★ {{ tr('默认首选') }}</span>
+                  <span
+                    v-if="formatPopularityBadge(item.popularity_tag)"
+                    class="popularity-hot-badge"
+                    :class="`is-${formatPopularityBadge(item.popularity_tag)!.tone}`"
+                  >{{ tr(formatPopularityBadge(item.popularity_tag)!.label) }}</span>
                   <span v-if="item.group_name && selectedGroupKey === 'all'" class="group-pill-badge">{{ formatGroupShortName(item.group_name) || item.group_name }}<template v-if="formatGroupRateBadge(item.group_name, item.group_multiplier)"> · {{ formatGroupRateBadge(item.group_name, item.group_multiplier) }}</template></span>
                   <span v-if="!isTeamAdmin && item.scope" class="scope-badge" :class="item.scope === 'team' ? 'is-team' : 'is-official'">{{ tr(item.scope === 'studio_platform' ? '平台同步' : item.scope === 'official' ? '平台配置' : '团队配置') }}</span>
                   <span :class="{ 'is-active': item.is_active }">{{ item.is_active ? tr('已启动') : tr('未启动') }}</span>
@@ -2323,9 +2330,13 @@ onUnmounted(() => {
 .config-main { display: grid; min-width: 0; gap: 4px; }
 .config-title { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .config-title h3 { margin: 0; font-size: 13px; color: var(--app-text, #252937); }
-.config-title > span:not(.scope-badge):not(.default-star-badge):not(.group-pill-badge) { padding: 2px 7px; border-radius: 999px; color: var(--app-text-muted, #858a99); background: var(--app-surface-muted, #f0f1f4); font-size: 10px; }
+.config-title > span:not(.scope-badge):not(.default-star-badge):not(.popularity-hot-badge):not(.group-pill-badge) { padding: 2px 7px; border-radius: 999px; color: var(--app-text-muted, #858a99); background: var(--app-surface-muted, #f0f1f4); font-size: 10px; }
 .config-title > span.is-active { color: #167c58; background: rgb(16 185 129 / 14%); font-weight: 600; }
 .default-star-badge { padding: 2px 8px; border-radius: 999px; color: #b45309; background: rgb(245 158 11 / 15%); font-size: 10px; font-weight: 700; }
+.popularity-hot-badge { padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+.popularity-hot-badge.is-hot { color: color-mix(in srgb, #ef4444 82%, var(--app-text, #252937)); background: rgb(239 68 68 / 14%); }
+.popularity-hot-badge.is-popular { color: color-mix(in srgb, #0284c7 82%, var(--app-text, #252937)); background: rgb(14 165 233 / 14%); }
+.popularity-hot-badge.is-recommended { color: var(--app-accent, #5b5cf6); background: var(--app-accent-soft, #eff0ff); }
 .group-pill-badge { padding: 2px 8px; border-radius: 999px; color: var(--app-text-secondary, #575d6e); background: var(--app-surface-muted, #f1f3f8); border: 1px solid var(--app-border, #e5e7ee); font-size: 10px; font-weight: 500; }
 
 .config-main > p { margin: 0; color: var(--app-accent, #777cf0); font-size: 10px; }

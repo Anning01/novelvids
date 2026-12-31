@@ -90,7 +90,7 @@ async def get_capabilities(ctx: AuthContext = Depends(get_auth_context), novel_i
             "analysis_models": [{"id": m.id, "name": m.name or m.model, "model": m.model, "pricing": m.pricing,
                 "group_id": m.group_id, "group_key": m.group_key, "group_name": m.group_name,
                 "group_multiplier": m.group_multiplier, "group_description": m.group_description,
-                "is_default": bool(m.is_default)} for m in await available_analysis_models(team_id)],
+                "is_default": bool(m.is_default), "sort_order": m.sort_order, "popularity_tag": m.popularity_tag} for m in await available_analysis_models(team_id)],
             "aspect_ratios": list(project_aspect_ratios()),
             "resolutions": list(project_resolutions()),
             "styles": await visual_style_service.list_remake_styles(team_id=team_id),

@@ -2,7 +2,7 @@ import type { SheetHistory } from '@/shared/storyboardSheetHistory'
 import { generationRequest, finishGenerationRequest } from '@/shared/generationRequests'
 
 import { tr } from '@/i18n'
-import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectEpisodesOverview, ProjectOverview, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
+import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectEpisodesOverview, ProjectOverview, PublicLegalDocumentsPayload, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
@@ -66,7 +66,14 @@ export function authHeaders(): Record<string, string> {
 const isGenerationRequest = (url: string) => /^\/(?:asset\/(?:reference\/\d+|reference-batch)|chapter\/extract\/\d+|novel\/\d+\/(?:analyze|cover)|scene\/(?:generate\/|chapter\/\d+\/optimize-prompts|\d+\/storyboard-sheet)|video\/(?:generate\/|batch|merge|exports(?:\/\d+\/enhance|\/video\/\d+)?))(?:\?|$)/.test(url)
 
 export class ApiRequestError extends Error {
-  constructor(message: string, readonly code: number, readonly httpStatus: number) { super(message) }
+  constructor(
+    message: string,
+    readonly code: number,
+    readonly httpStatus: number,
+    readonly retryAfterSeconds: number | null = null,
+  ) {
+    super(message)
+  }
 }
 
 export function retryableStatusError(error: unknown) {
@@ -131,7 +138,15 @@ export async function request<T>(url: string, options?: RequestInit): Promise<T>
       clearAuthToken()
       redirectToLogin()
     }
-    throw new ApiRequestError(payload.message || payload.detail || tr('请求失败'), Number(payload.code) || response.status, response.status)
+    const rawRetryAfter = response.headers?.get?.('Retry-After')?.trim()
+    const parsedRetryAfter = rawRetryAfter ? Number.parseInt(rawRetryAfter, 10) : Number.NaN
+    const retryAfterSeconds = Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0 ? parsedRetryAfter : null
+    throw new ApiRequestError(
+      payload.message || payload.detail || tr('请求失败'),
+      Number(payload.code) || response.status,
+      response.status,
+      retryAfterSeconds,
+    )
   }
   if (generation) finishGenerationRequest(generation.key)
   return payload
@@ -829,6 +844,8 @@ export const api = {
   generalConfig: () => request<SingleResponse<GeneralConfig>>('/config/general'),
   updateGeneralConfig: (data: Pick<GeneralConfig, 'prompt_language'>) => request<SingleResponse<GeneralConfig>>('/config/general', { method: 'PUT', body: JSON.stringify(data) }),
   publicSystemSettings: () => request<SingleResponse<PublicSystemSettings>>('/system-settings/public'),
+  publicLegalDocuments: () => request<SingleResponse<PublicLegalDocumentsPayload>>('/system-settings/legal-documents'),
+  defaultLoginAgreements: () => request<SingleResponse<{ items: Array<{ id: string; title: string; content_md?: string }> }>>('/system-settings/default-agreements'),
   adminSystemSettings: () => request<SingleResponse<Record<string, unknown>>>('/system-settings'),
   updateAdminSystemSettings: (settings: Record<string, unknown>, clearSecrets: string[] = []) => request<SingleResponse<Record<string, unknown>>>('/system-settings', {
     method: 'PUT',

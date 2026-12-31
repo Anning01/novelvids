@@ -336,3 +336,81 @@ async def test_s3_hybrid_and_dynamic_oss_proxy_routing(monkeypatch, tmp_path):
         assert oss.enabled is False
         assert oss.name == "local"
         assert oss.studio_direct_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_public_legal_agreements_always_serve_software_info_and_creator_ip_ownership(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from auth.api import public_router as auth_public_router
+    from api.system_settings import router as sys_router
+    from config import settings
+    from models.system_setting import SystemSetting
+    from services.legal_documents import FIELDS
+    from services.system_settings import SYSTEM_CONFIG_ROW_KEY, ensure_system_settings_table
+
+    # Simulate default deployment (such as novelvids.xiazq.com or source deployment) where LEGAL_* env vars are empty
+    monkeypatch.setattr(settings, "AUTH_PROVIDER", "password")
+    for variable in FIELDS.values():
+        monkeypatch.setattr(settings, variable, "")
+
+    await ensure_system_settings_table()
+    # Seed legacy 3-line stub in DB to verify seamless upgrade without overwriting custom docs
+    await SystemSetting.update_or_create(
+        key=SYSTEM_CONFIG_ROW_KEY,
+        defaults={
+            "value": {
+                "site_name": "猫影短剧",
+                "login_agreement_enabled": False,
+                "login_agreements": [
+                    {
+                        "id": "terms",
+                        "title": "用户服务协议",
+                        "content_md": (
+                            "# 用户服务协议\n\n"
+                            "3. **知识产权与资产安全**：您上传的原著剧本与生成的项目成片归您及所属团队所有，平台仅在提供服务所必需的范围内存储与处理。"
+                        ),
+                    },
+                    {
+                        "id": "custom-clause",
+                        "title": "企业补充约定",
+                        "content_md": "# 企业补充约定\n\n保留自定义补充内容不被覆盖。",
+                    },
+                ],
+            }
+        },
+    )
+
+    app = FastAPI()
+    app.include_router(auth_public_router, prefix="/api/auth")
+    app.include_router(sys_router, prefix="/api/system-settings")
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for slug in ("terms", "ip-ownership", "privacy", "usage-policy", "custom-clause"):
+            resp = await client.get(f"/api/auth/legal/{slug}")
+            assert resp.status_code == 200, f"{slug} returned {resp.status_code}: {resp.text}"
+            assert resp.headers["content-type"].startswith("text/html")
+            assert "AI 漫剧与短剧创作软件" in resp.text
+            assert "猫影短剧" in resp.text
+
+        terms_html = (await client.get("/api/auth/legal/terms")).text
+        assert 'id="ip-ownership"' in terms_html
+        assert "MIT 开源许可证" in terms_html
+        assert "9.1" in terms_html and "9.2" in terms_html and "9.3" in terms_html
+        assert "输入内容" in terms_html and "生成内容" in terms_html
+        assert "归属于您（即实际制作者）" in terms_html
+        assert "**" not in terms_html
+
+        custom_html = (await client.get("/api/auth/legal/custom-clause")).text
+        assert "保留自定义补充内容不被覆盖" in custom_html
+
+        json_resp = await client.get("/api/system-settings/legal-documents")
+        assert json_resp.status_code == 200
+        payload = json_resp.json()["data"]
+        assert payload["software"]["site_name"] == "猫影短剧"
+        assert payload["software"]["version"] == settings.VERSION
+        doc_ids = [d["id"] for d in payload["documents"]]
+        assert "terms" in doc_ids and "ip-ownership" in doc_ids and "custom-clause" in doc_ids
+
+        missing_resp = await client.get("/api/auth/legal/non-existent-doc")
+        assert missing_resp.status_code == 404

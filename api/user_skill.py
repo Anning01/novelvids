@@ -96,7 +96,7 @@ async def models(ctx: AuthContext = _EDITOR):
     return ResponseSchema(data=[{'id': row.id, 'name': row.name, 'model': row.model, 'pricing': row.pricing,
         'group_id': row.group_id, 'group_key': row.group_key, 'group_name': row.group_name,
         'group_multiplier': row.group_multiplier, 'group_description': row.group_description,
-        'is_default': bool(row.is_default)} for row in configs])
+        'is_default': bool(row.is_default), 'sort_order': row.sort_order, 'popularity_tag': row.popularity_tag} for row in configs])
 
 
 @router.post('/trial')

@@ -1,6 +1,7 @@
 import type { ModelPricing } from '@/types'
 
 export type DiscountTone = 'emerald' | 'sky' | 'amber' | 'neutral'
+export type PopularityTone = 'hot' | 'popular' | 'recommended'
 
 export interface PricingToken {
   kind: 'amount' | 'official' | 'sep' | 'text'
@@ -19,6 +20,8 @@ export interface GroupedModelLike {
   group_multiplier?: number | null
   group_description?: string | null
   is_default?: boolean
+  sort_order?: number | null
+  popularity_tag?: string | null
 }
 
 export interface GroupedOptionMeta {
@@ -38,6 +41,8 @@ export interface GroupedOptionMeta {
   perkNote?: string
   priceBadge?: string
   isDefault?: boolean
+  popularityBadge?: string
+  popularityTone?: PopularityTone
 }
 
 export interface GroupedWorkbenchOptionMeta {
@@ -56,6 +61,8 @@ export interface GroupedWorkbenchOptionMeta {
   perkNote?: string
   priceBadge?: string
   isDefault?: boolean
+  popularityBadge?: string
+  popularityTone?: PopularityTone
 }
 
 const IMAGE_TIER_ORDER = ['512', '1k', '1.5k', '2k', '3k', '4k']
@@ -403,6 +410,21 @@ export function formatGroupRateBadge(groupName?: string | null, groupMultiplier?
   return ''
 }
 
+export function formatPopularityBadge(tag?: string | null): { label: string; tone: PopularityTone } | null {
+  const normalized = (tag || '').trim().toLowerCase()
+  if (!normalized) return null
+  if (normalized === 'hot' || normalized === '热门') {
+    return { label: '🔥 热门', tone: 'hot' }
+  }
+  if (normalized === 'popular' || normalized === '常用') {
+    return { label: '常用', tone: 'popular' }
+  }
+  if (normalized === 'recommended' || normalized === '推荐') {
+    return { label: '推荐', tone: 'recommended' }
+  }
+  return null
+}
+
 export function toGroupedSelectOption(item: GroupedModelLike, fallbackLabel = ''): GroupedOptionMeta {
   const id = item.config_id ?? item.id ?? ''
   const rawName = (item.name || item.model || fallbackLabel).trim()
@@ -411,6 +433,7 @@ export function toGroupedSelectOption(item: GroupedModelLike, fallbackLabel = ''
   const rawGroupKey = (item.group_key || (item.group_id ? `grp-${item.group_id}` : '')).trim()
   const groupKey = rawGroupKey === 'default' && !groupName ? '' : rawGroupKey
   const discountMeta = extractDiscountMeta(item)
+  const popularityMeta = formatPopularityBadge(item.popularity_tag)
   const { billingModeBadge, pricingDetail, summaryBadge } = formatDetailedModelPricing(item.pricing, item.group_description)
   const perkNote = extractPerkNote(item.pricing, item.group_description)
   const shortGroup = formatGroupShortName(groupName) || groupName
@@ -420,7 +443,7 @@ export function toGroupedSelectOption(item: GroupedModelLike, fallbackLabel = ''
       ? `${resolvedGroupName} · ${discountMeta.shortBadge}`
       : resolvedGroupName)
     : ''
-  const hasRichMeta = Boolean(groupKey || resolvedGroupName || summaryBadge || pricingDetail || item.is_default)
+  const hasRichMeta = Boolean(groupKey || resolvedGroupName || summaryBadge || pricingDetail || item.is_default || popularityMeta)
 
   if (!hasRichMeta) {
     return {
@@ -447,6 +470,7 @@ export function toGroupedSelectOption(item: GroupedModelLike, fallbackLabel = ''
     ...(perkNote ? { perkNote } : {}),
     ...(summaryBadge ? { priceBadge: summaryBadge } : {}),
     ...(item.is_default ? { isDefault: true } : {}),
+    ...(popularityMeta ? { popularityBadge: popularityMeta.label, popularityTone: popularityMeta.tone } : {}),
   }
 }
 
@@ -458,6 +482,7 @@ export function toGroupedWorkbenchOption(item: GroupedModelLike): GroupedWorkben
   const rawGroupKey = (item.group_key || (item.group_id ? `grp-${item.group_id}` : '')).trim()
   const groupKey = rawGroupKey === 'default' && !groupName ? '' : rawGroupKey
   const discountMeta = extractDiscountMeta(item)
+  const popularityMeta = formatPopularityBadge(item.popularity_tag)
   const { billingModeBadge, pricingDetail, summaryBadge } = formatDetailedModelPricing(item.pricing, item.group_description)
   const perkNote = extractPerkNote(item.pricing, item.group_description)
   const shortGroup = formatGroupShortName(groupName) || groupName
@@ -487,5 +512,6 @@ export function toGroupedWorkbenchOption(item: GroupedModelLike): GroupedWorkben
     ...(perkNote ? { perkNote } : {}),
     ...(summaryBadge ? { priceBadge: summaryBadge } : {}),
     ...(item.is_default ? { isDefault: true } : {}),
+    ...(popularityMeta ? { popularityBadge: popularityMeta.label, popularityTone: popularityMeta.tone } : {}),
   }
 }

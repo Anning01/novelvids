@@ -55,6 +55,7 @@ class Step(BaseModel):
     chapter: int | None = Field(None, ge=1, description='World chapter number shown in the workspace')
     targets: list[str] = Field(default_factory=list, description='World reference keys selected in the picker')
     focus: list[str] = Field(default_factory=list)
+    attachments: list[str] = Field(default_factory=list, description='Attachment fixture keys uploaded in this turn')
     new_conversation: bool = False
     expect: Expectation
 
@@ -71,7 +72,7 @@ class Scenario(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^[A-Z]+-\d{3}$')
     area: Literal['script', 'settings', 'storyboard', 'video', 'qa', 'scope', 'clarify',
-                  'multiturn', 'robustness', 'phase']
+                  'multiturn', 'robustness', 'phase', 'attachments']
     title: str
     world: str
     priority: Literal['P0', 'P1', 'P2'] = 'P1'

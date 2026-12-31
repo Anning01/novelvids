@@ -87,6 +87,8 @@ def to_seed_audio_model_option(config: AiModelConfig, *, expected_type: str) -> 
         group_description=getattr(config, "group_description", None),
         group_multiplier=getattr(config, "group_multiplier", None),
         is_default=bool(getattr(config, "is_default", False)),
+        sort_order=getattr(config, "sort_order", None),
+        popularity_tag=getattr(config, "popularity_tag", None),
     )
 
 

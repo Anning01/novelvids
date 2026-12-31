@@ -22,17 +22,24 @@ const props = defineProps<{
   disabled: boolean
   busy: boolean
   submitting: boolean
+  uploading?: boolean
+  hasAttachments?: boolean
 }>()
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   'update:modelId': [value: string]
   'select-skill': [skill: CreativeSkill]
+  'upload-files': [files: File[]]
   submit: [text: string]
   stop: []
 }>()
 const root = ref<HTMLElement | null>(null)
 const sender = ref<InstanceType<typeof XSender> | null>(null)
-const canSend = computed(() => !props.disabled && !props.busy && !props.submitting && Boolean(props.modelId && props.modelValue.trim()))
+const dragOver = ref(false)
+const canSend = computed(() =>
+  !props.disabled && !props.busy && !props.submitting && !props.uploading
+  && Boolean(props.modelId && (props.modelValue.trim() || props.hasAttachments)),
+)
 const promptHeight = ref(MIN_PROMPT_HEIGHT)
 const slash = ref<{ start: number; query: string } | null>(null)
 const slashIndex = ref(0)
@@ -143,6 +150,42 @@ function submit() {
   if (canSend.value) emit('submit', props.modelValue.trim())
 }
 
+function onDragOver(event: DragEvent) {
+  if (props.disabled || props.busy || props.submitting) return
+  if (event.dataTransfer?.types?.includes('Files')) {
+    event.preventDefault()
+    dragOver.value = true
+  }
+}
+
+function onDragLeave(event: DragEvent) {
+  if (!root.value || (event.relatedTarget instanceof Node && root.value.contains(event.relatedTarget))) return
+  dragOver.value = false
+}
+
+function onDrop(event: DragEvent) {
+  dragOver.value = false
+  if (props.disabled || props.busy || props.submitting) return
+  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
+  if (files.length) {
+    event.preventDefault()
+    emit('upload-files', files)
+  }
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (props.disabled || props.busy || props.submitting) return
+  const items = event.clipboardData?.items ? Array.from(event.clipboardData.items) : []
+  const pastedFiles = items
+    .filter(item => item.kind === 'file')
+    .map(item => item.getAsFile())
+    .filter((file): file is File => Boolean(file))
+  if (pastedFiles.length) {
+    event.preventDefault()
+    emit('upload-files', pastedFiles)
+  }
+}
+
 let voiceBaseText: string | null = null
 
 function composeVoiceDraft(base: string, spoken: string) {
@@ -223,7 +266,16 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
 </script>
 
 <template>
-  <div ref="root" class="agent-composer" @keydown.capture="onSlashKeyCapture">
+  <div
+    ref="root"
+    class="agent-composer"
+    :class="{ 'is-dragover': dragOver }"
+    @keydown.capture="onSlashKeyCapture"
+    @dragover="onDragOver"
+    @dragleave="onDragLeave"
+    @drop="onDrop"
+    @paste="onPaste"
+  >
     <button
       type="button"
       role="separator"
@@ -374,8 +426,12 @@ onBeforeUnmount(() => { ready = false; observer?.disconnect() })
   background: color-mix(in srgb, var(--app-text) 3%, var(--app-surface));
   transition: border-color 0.18s ease, background-color 0.18s ease;
 }
-.agent-composer:focus-within {
+.agent-composer:focus-within,
+.agent-composer.is-dragover {
   border-color: color-mix(in srgb, var(--app-accent) 44%, var(--app-surface));
+}
+.agent-composer.is-dragover {
+  background: color-mix(in srgb, var(--app-accent) 6%, var(--app-surface));
 }
 .agent-composer__resize {
   display: grid;

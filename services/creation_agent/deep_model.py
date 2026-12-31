@@ -1,6 +1,7 @@
 """LangChain model interface over the application's existing authorized usage boundary."""
 
 import asyncio
+import base64
 import json
 import math
 from contextvars import ContextVar
@@ -13,7 +14,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 from pydantic_ai.messages import (
-    ModelRequest, ModelResponse, PartStartEvent, PartDeltaEvent, SystemPromptPart,
+    BinaryContent, ModelRequest, ModelResponse, PartStartEvent, PartDeltaEvent, SystemPromptPart,
     RetryPromptPart, TextPart, TextPartDelta, ToolCallPart, ToolCallPartDelta, ToolReturnPart, UserPromptPart,
 )
 from pydantic_ai.models import ModelRequestParameters
@@ -29,7 +30,73 @@ def internal_call(config):
     metadata = (config or {}).get('metadata', {})
     return bool(metadata.get('lc_internal_call') or metadata.get('lc_source') == 'summarization')
 
-def native_messages(messages):
+def _is_vision_unsupported_error(exc: BaseException) -> bool:
+    from openai import BadRequestError, UnprocessableEntityError
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    status = getattr(exc, 'status_code', None)
+    if not isinstance(exc, (BadRequestError, UnprocessableEntityError)) and not (
+        isinstance(exc, ModelHTTPError) and status in {400, 415, 422}
+    ):
+        if status not in {400, 415, 422}:
+            lowered_check = str(exc).lower()
+            if '400' not in lowered_check and '422' not in lowered_check:
+                return False
+    lowered = str(exc).lower()
+    return any(
+        marker in lowered
+        for marker in (
+            'image_url',
+            'input_image',
+            'does not support image',
+            'not support image',
+            'vision is not supported',
+            'multimodal',
+            'unknown variant `image_url`',
+            'expected a string',
+            'unsupported content type',
+        )
+    )
+
+
+def _human_message_to_user_part(message: HumanMessage, *, allow_vision: bool = True) -> UserPromptPart:
+    if not isinstance(message.content, list):
+        return UserPromptPart(message.text)
+    texts: list[str] = []
+    binaries: list[BinaryContent] = []
+    for block in message.content:
+        if isinstance(block, str):
+            if block:
+                texts.append(block)
+            continue
+        if not isinstance(block, dict):
+            continue
+        b_type = block.get('type')
+        if b_type == 'text' and block.get('text'):
+            texts.append(str(block['text']))
+        elif b_type == 'image_url':
+            url = (block.get('image_url') or {}).get('url') if isinstance(block.get('image_url'), dict) else block.get('image_url')
+            if isinstance(url, str) and url.startswith('data:') and ';base64,' in url:
+                header, b64_data = url.split(';base64,', 1)
+                mime_type = header.removeprefix('data:') or 'image/png'
+                try:
+                    binaries.append(BinaryContent(data=base64.b64decode(b64_data), media_type=mime_type))
+                except Exception:
+                    continue
+    joined_text = '\n'.join(texts)
+    if not binaries:
+        return UserPromptPart(joined_text)
+    if allow_vision:
+        return UserPromptPart([joined_text, *binaries] if joined_text else binaries)
+    fallback_note = (
+        '\n[系统能力提示：当前所选对话模型为纯文本模型，不支持直接查看图片像素内容；'
+        '你仍可通过工具使用 uploaded_attachments 中的 url 将该图片直接绑定到角色主图、角度图、衍生形态或分镜首尾帧/参考素材；'
+        '若用户要求识别图片视觉内容或颜色，请如实说明当前模型不支持直接识图并建议切换支持视觉的模型，切勿猜测图片颜色或画面。]'
+    )
+    return UserPromptPart(joined_text + fallback_note)
+
+
+def native_messages(messages, *, allow_vision: bool = True):
     result = []
     pending_tool_calls: list[tuple[str, str]] = []
 
@@ -56,7 +123,7 @@ def native_messages(messages):
             result.append(ModelRequest(parts=[SystemPromptPart(message.text)]))
         elif isinstance(message, HumanMessage):
             _flush_orphaned_tool_calls()
-            result.append(ModelRequest(parts=[UserPromptPart(message.text)]))
+            result.append(ModelRequest(parts=[_human_message_to_user_part(message, allow_vision=allow_vision)]))
         elif isinstance(message, AIMessage):
             _flush_orphaned_tool_calls()
             parts = [TextPart(message.text)] if message.text else []
@@ -321,7 +388,13 @@ class RecordedChatModel(BaseChatModel):
             settings['max_tokens'] = min(self.recorded.budget.limits.summary_output_tokens,
                 settings.get('max_tokens') or self.recorded.budget.limits.summary_output_tokens)
         try:
-            native_msgs = native_messages(messages)
+            has_multimodal_images = any(
+                isinstance(m, HumanMessage) and isinstance(m.content, list)
+                and any(isinstance(b, dict) and b.get('type') == 'image_url' for b in m.content)
+                for m in messages
+            )
+            allow_vision = True
+            native_msgs = native_messages(messages, allow_vision=allow_vision)
             already_yielded_text = ''
             max_attempts = 4
             for attempt in range(1, max_attempts + 1):
@@ -406,6 +479,10 @@ class RecordedChatModel(BaseChatModel):
                         raise RuntimeError('Streamed response ended without content or tool calls')
                     break
                 except Exception as exc:
+                    if allow_vision and has_multimodal_images and not already_yielded_text and _is_vision_unsupported_error(exc):
+                        allow_vision = False
+                        native_msgs = native_messages(messages, allow_vision=False)
+                        continue
                     if attempt < max_attempts and _is_transient_stream_drop(exc):
                         if self.recorded.calls:
                             self.recorded.calls[-1]['transient_error'] = True

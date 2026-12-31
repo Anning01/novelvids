@@ -38,6 +38,8 @@ class AiModelConfigProperties(BaseModel):
     group_name: Optional[str] = Field(None, max_length=120, description="所属分组标题")
     group_multiplier: Optional[float] = Field(None, description="所属分组倍率")
     group_description: Optional[str] = Field(None, description="所属分组说明")
+    sort_order: Optional[int] = Field(None, description="目录热度与推荐排序序号，越小越靠前")
+    popularity_tag: Optional[str] = Field(None, max_length=32, description="热门度标签：hot / popular / recommended")
     concurrency: Optional[int] = Field(None, description="并发数", ge=1)
     supports_json_output: Optional[bool] = Field(
         False,

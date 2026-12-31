@@ -95,11 +95,15 @@ class PromptEditService:
                 target = await self._target(kind, target_id, connection)
                 data = {"kind": kind, "id": target_id, "version": prompt_version(target)}
                 if isinstance(target, Scene):
+                    from services.creation_agent.scene_reference_media import format_scene_reference_media_items
+
                     entities = await self._entities(target)
+                    ref_media = format_scene_reference_media_items(target.metadata, prompt=target.prompt or "")
                     data.update(prompt=target.prompt, prompt_params=target.prompt_params,
                                 sequence=target.sequence, duration=target.duration,
                                 description=target.description,
-                                entities=[entity.model_dump() for entity in entities])
+                                entities=[entity.model_dump() for entity in entities],
+                                **({"reference_media": ref_media} if ref_media else {}))
                     if for_model:
                         structure = current_storyboard_structure(prompt=target.prompt, params=target.prompt_params or {},
                             sequence=target.sequence, description=target.description, duration=target.duration,

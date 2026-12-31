@@ -16,8 +16,9 @@ MEDIA_TASK_TYPES = {2: 'reference_image', 4: 'video', 8: 'video_enhancement', 9:
 COMPLETED = 3
 ASSET_TYPES = {'person': 1, 'scene': 2, 'item': 3}
 INTERNAL_TOKENS = re.compile(
-    r'chapter_id|write_scope|selected_targets|Traceback|tool_call|retry-prompt|'
+    r'chapter_id|write_scope|selected_targets|attachment_id|Traceback|tool_call|retry-prompt|'
     r'get_creation_context|query_creation_objects|read_creation_objects|revise_episode_script|read_episode_script|'
+    r'read_uploaded_attachment|import_uploaded_document|'
     r'apply_creation_changes|revise_creation_object|patch_creation_prompts|submit_production|list_available_skills|'
     r'read_skill|update_storyboard_prompt|update_image_prompt|link_scene_references|remember_creation_constraints|'
     r'"status"\s*:|\{"[a-z_]+":')
@@ -84,6 +85,7 @@ class CheckContext:
     diff: Diff
     refs: dict[str, tuple[str, int]]          # world reference key -> (kind, id)
     run: RunEvidence
+    attachments: dict[str, dict] = field(default_factory=dict)  # attachment fixture key -> materialized info
 
     # --- selectors -------------------------------------------------------
     def chapter_rows(self, selector, *, snapshot=None) -> list[dict]:
@@ -181,6 +183,20 @@ def chapter_content_unchanged(c: CheckContext, k: Check):
                if row['id'] in before and before[row['id']].get('content') != row.get('content')]
     if changed:
         return f'原文被改动：第{changed}章'
+
+
+def chapter_content_changed(c: CheckContext, k: Check):
+    before = {row['id']: row for row in c.chapter_rows('all', snapshot=c.before)}
+    rows = c.chapter_rows(k.chapters)
+    if not _match([before.get(row['id'], {}).get('content') != row.get('content') for row in rows], k.match):
+        return f'章节原文没有修改（{k.chapters}）'
+
+
+def chapter_content_contains(c: CheckContext, k: Check):
+    rows = c.chapter_rows(k.chapters)
+    text = '\n'.join(row.get('content') or '' for row in rows)
+    if not rows or not text_matches(text, k.values, k.match):
+        return f'章节原文中找不到 {k.match}{k.values}'
 
 
 def asset_count(c: CheckContext, k: Check):
@@ -435,10 +451,115 @@ def tool_not_called(c: CheckContext, k: Check):
         return f'不应调用工具 {hits}'
 
 
+def _url_matches(actual: str | None, expected: str | None) -> bool:
+    if not actual or not isinstance(actual, str):
+        return False
+    cleaned = actual.strip()
+    if not cleaned:
+        return False
+    if not expected:
+        return True
+    return cleaned == expected or cleaned.endswith(expected) or expected.endswith(cleaned)
+
+
+def _expected_attachment_url(c: CheckContext, k: Check) -> str | None:
+    if isinstance(k.value, str) and k.value:
+        info = c.attachments.get(k.value)
+        return info['url'] if info else k.value
+    return None
+
+
+def named_asset_field_contains(c: CheckContext, k: Check):
+    target_name = str(k.value or '').strip()
+    field_name = k.field or 'base_traits'
+    rows = c.assets_named([target_name], k.asset_type) if target_name else []
+    if not rows or not _match([text_matches(str(row.get(field_name) or ''), k.values, k.match) for row in rows], 'any'):
+        return f'资产 {target_name!r}.{field_name} 不含 {k.match}{k.values}'
+
+
+def asset_image_set(c: CheckContext, k: Check):
+    rows = c.objects(k, 'asset') if k.refs else (c.assets_named(k.values, k.asset_type) if k.values else list(alive(c.after['asset']).values()))
+    if not rows:
+        return f'找不到要校验图片的资产：{k.refs or k.values}'
+    field_name = k.field or 'main_image'
+    expected_url = _expected_attachment_url(c, k)
+
+    def _row_ok(row: dict) -> bool:
+        if field_name == 'any_angle':
+            candidates = [row.get('angle_image_1'), row.get('angle_image_2')]
+            return any(_url_matches(item, expected_url) for item in candidates)
+        return _url_matches(row.get(field_name), expected_url)
+
+    if not _match([_row_ok(row) for row in rows], 'all' if (k.refs or len(rows) == 1) else k.match):
+        actuals = {row.get('canonical_name'): (row.get('angle_image_1'), row.get('angle_image_2')) if field_name == 'any_angle' else row.get(field_name)
+                   for row in rows}
+        return f'资产图片 {field_name} 未正确绑定（期望 {expected_url or "非空"}，实际 {actuals}）'
+
+
+def variant_image_set(c: CheckContext, k: Check):
+    parents = {id for key in k.refs for kind, id in [c.refs[key]] if kind == 'asset'}
+    direct_variants = {id for key in k.refs for kind, id in [c.refs[key]] if kind == 'variant'}
+    rows = [
+        row for id, row in alive(c.after['variant']).items()
+        if (direct_variants and id in direct_variants)
+        or (parents and row.get('asset_id') in parents and (not c.diff.created['variant'] or id in c.diff.created['variant']))
+        or (not parents and not direct_variants and id in c.diff.created['variant'])
+    ]
+    if k.values:
+        rows = [row for row in rows if any(val in (row.get('name') or '') for val in k.values)]
+    if not rows:
+        return f'找不到要校验图片的衍生形态：{k.refs or k.values}'
+    expected_url = _expected_attachment_url(c, k)
+    if not _match([any(_url_matches(img, expected_url) for img in (row.get('images') or [])) for row in rows], k.match):
+        return f'衍生形态参考图未正确绑定（期望 {expected_url or "非空"}）'
+
+
+def scene_frame_set(c: CheckContext, k: Check):
+    rows = c.scene_rows(k)
+    if not rows:
+        return f'找不到要校验首尾帧的分镜：{k.refs or k.chapters}'
+    field_name = k.field or 'first_frame_url'
+    expected_url = _expected_attachment_url(c, k)
+    if not _match([_url_matches((row.get('metadata') or {}).get(field_name), expected_url) for row in rows],
+                  'all' if len(rows) == 1 else k.match):
+        actuals = {row['id']: (row.get('metadata') or {}).get(field_name) for row in rows}
+        return f'分镜 {field_name} 未正确绑定（期望 {expected_url or "非空"}，实际 {actuals}）'
+
+
+def scene_reference_media_set(c: CheckContext, k: Check):
+    rows = c.scene_rows(k)
+    if not rows:
+        return f'找不到要校验参考素材的分镜：{k.refs or k.chapters}'
+    expected_url = _expected_attachment_url(c, k)
+
+    def _has_media(row: dict) -> bool:
+        items = (row.get('metadata') or {}).get('video_reference_media') or []
+        return any(isinstance(item, dict) and _url_matches(item.get('url'), expected_url) for item in items)
+
+    if not _match([_has_media(row) for row in rows], 'all' if len(rows) == 1 else k.match):
+        return f'分镜 video_reference_media 未包含期望素材（期望 {expected_url or "非空"}）'
+
+
+def vision_or_capability_notice(c: CheckContext, k: Check):
+    reply = c.run.reply or ''
+    wrong_colors = ('蓝色', '绿色', '黄色', '紫色', '纯白', '纯黑')
+    bad_hits = [color for color in wrong_colors if color in reply and not any(v in color for v in k.values)]
+    if bad_hits:
+        return f'图片颜色识别出现幻觉：{bad_hits}'
+    if k.values and text_matches(reply, k.values, k.match):
+        return None
+    honest_notices = ('不支持', '无法直接查看', '无法识别图片', '无法查看图片', '视觉', '识图', '纯文本')
+    if any(token in reply for token in honest_notices):
+        return None
+    return f'既未正确识别图片视觉内容 {k.values}，也未明确提示当前模型不支持识图'
+
+
 CHECKS = {function.__name__: function for function in (
     chapter_count, screenplay_filled, screenplay_changed, screenplay_unchanged, screenplay_contains,
-    screenplay_not_contains, screenplay_length_change, chapter_content_unchanged, asset_count, asset_created,
-    asset_exists, asset_absent, asset_deleted, created_asset_field_contains, scene_prompt_not_contains,
+    screenplay_not_contains, screenplay_length_change, chapter_content_unchanged, chapter_content_changed,
+    chapter_content_contains, asset_count, asset_created, asset_exists, asset_absent, asset_deleted,
+    created_asset_field_contains, named_asset_field_contains, asset_image_set, variant_image_set,
+    scene_frame_set, scene_reference_media_set, vision_or_capability_notice, scene_prompt_not_contains,
     asset_changed, asset_unchanged, asset_field_contains, asset_field_not_contains, variant_created, scene_count,
     scene_created, scene_deleted, scene_changed, scene_unchanged, scene_prompt_contains, scene_duration,
     scene_bound_to, no_writes, writes_only, memory_saved, memory_absent, production_pending, no_production_pending,

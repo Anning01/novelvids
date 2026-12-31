@@ -407,6 +407,8 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 "group_multiplier": config.group_multiplier,
                 "group_description": config.group_description,
                 "is_default": bool(config.is_default),
+                "sort_order": config.sort_order,
+                "popularity_tag": config.popularity_tag,
                 "capabilities": capabilities.public_dict(),
             })
         return result
@@ -439,6 +441,8 @@ class AiModelConfigController(CRUDBase[AiModelConfig, AiModelConfigCreate, AiMod
                 "group_multiplier": config.group_multiplier,
                 "group_description": config.group_description,
                 "is_default": bool(config.is_default),
+                "sort_order": config.sort_order,
+                "popularity_tag": config.popularity_tag,
                 "optimizer_skill": optimizer_skill_for_config(config),
                 "capabilities": capabilities.public_dict(),
             })

@@ -88,9 +88,14 @@ def sections(kind: Literal["terms", "privacy"], profile: LegalProfile) -> list[t
     )
     if kind == "terms":
         return [
-            ("服务提供者与适用范围", [contact, "猫影短剧提供故事与剧本创作、角色资产管理、分镜设计、AI 图片与视频生成、视频复刻、编辑及成片管理。本协议适用于本运营者提供的在线服务。开源代码的使用、修改及再分发适用代码仓库附带的开源许可证。"]),
+            ("服务提供者与适用范围", [contact, "猫影短剧（NovelVids AI 漫剧与短剧创作平台）提供故事与剧本创作、角色资产管理、分镜设计、AI 图片与视频生成、视频复刻、编辑及成片管理。本协议适用于本运营者提供的在线服务。开源代码的使用、修改及再分发适用代码仓库附带的开源许可证。"]),
             ("账号与团队协作", [sign_in, "请妥善保管登录凭证。注册时系统为账号创建一个个人团队。加入其他团队须使用邀请链接。项目归创建时选定的团队，成员按角色访问团队项目。团队管理员可以调整成员权限，请在加入前了解团队的协作安排。"]),
-            ("素材授权与作品使用", ["你应对上传或输入的文本、提示词、图片、视频、声音等材料拥有相应权利或必要授权。涉及他人肖像、声音、隐私、商业秘密等时，应取得适当授权。为执行你请求的操作，运营者可在提供服务所需范围内保存、转换和传输相关材料，你原有的素材权利不因使用本服务而转移。", "生成结果可能存在错误、遗漏或相似内容。发布或商用前，请核对内容、素材授权和所选模型的使用条件。作品的权利归属依法确定，运营者不承诺所有生成结果均构成可独占的作品。"]),
+            ("素材授权与合规承诺", ["你应对上传或输入的文本、剧本、提示词、图片、视频、声音等输入内容拥有相应权利或合法授权。涉及他人肖像、声音、隐私、商业秘密等时，应取得适当授权。生成结果可能受提示词与模型采样影响，正式发布或商用前，请对画面、台词及素材合法性进行核对。"]),
+            ("知识产权", [
+                "1. 软件开源许可与平台权利：猫影短剧（NovelVids）软件源代码采用 MIT 开源许可证（MIT License）发布，代码著作权归原作者及开源贡献者所有并依 MIT 许可证开放授权；本在线站点的服务品牌、域名、运营版式及托管服务权益归本运营者所有（相关权利人依法享有权利的除外）。",
+                "2. 输入内容与生成内容权属归制作者所有：在你使用猫影短剧（含本在线服务及基于 MIT 开源许可证部署的软件版本）期间，你可以向猫影短剧提交文字、剧本、提示词、图片、音视频等内容（合称“输入内容”），猫影短剧接收响应你的输入内容而生成或辅助制作剧本、角色与场景设定、分镜、图片、音视频及漫剧/短剧成片等内容（合称“生成内容”）。在法律法规规定允许的范围内，你使用猫影短剧的输入内容、生成内容（含使用本软件制作生成的全部漫剧、短剧、图文及音视频作品）及发布的信息内容的全部知识产权（包括著作权等）及产生的其他财产权益与商业化收益（如有），均完整归属于你（实际制作者）或依法享有该知识产权的权利人所有，软件原作者、贡献者及平台运营者均不主张对你的生成内容享有著作权或商业收益分成。",
+                "3. 商业化发行与技术处理许可：你有权自行或授权第三方对使用猫影短剧制作生成的漫剧、短剧及图文音视频成片进行全渠道公开发布、版权登记、平台权属备案、商业变现及独立维权。为执行你请求的项目保存、渲染与导出操作，运营者可在提供服务所需范围内保存、转换和传输相关材料，你对输入内容与生成内容享有的知识产权不因使用本服务而转移。",
+            ]),
             ("生成合成内容标识", [profile.ai_marking, "对外发布 AI 生成合成内容时，请遵守适用的标识要求和发布平台规则，主动声明生成合成情况，保留依法添加的显式及隐式标识。运营者承担其依法应履行的标识义务，用户的声明义务不替代该责任。"]),
             ("行为规范与费用", ["不得利用本服务违法发布内容、侵害他人权益、实施欺诈或绕过访问控制。运营者可以依法对违规内容和账号采取适当措施，你可通过联系邮箱提出说明或申诉。", "如功能收费，以执行前展示的计费规则、所选模型和团队费用归属为准。请核对任务和费用信息后再提交。费用异议、服务中断造成的损失及退款请求，按实际履约情况、适用规则和法律处理。"]),
             ("服务变更、退出与争议", [profile.deletion, "服务或协议发生影响你权益的重要变化时，运营者将以服务内通知等适当方式说明。对你的法定权利，本协议不作排除或不当限制。双方可先协商处理争议，无法协商的，依法向有管辖权的人民法院解决。"]),
@@ -109,10 +114,16 @@ def sections(kind: Literal["terms", "privacy"], profile: LegalProfile) -> list[t
 def render(kind: Literal["terms", "privacy"]) -> str:
     profile = require_profile()
     title = "用户协议" if kind == "terms" else "隐私政策"
+    version = escape(str(getattr(settings, "VERSION", "") or "3.9.0"))
     blocks = []
     for heading, paragraphs in sections(kind, profile):
-        section_id = ' id="account-data-requests"' if kind == "privacy" and heading == "处理者与联系方式" else ""
-        blocks.append(f"<section{section_id}><h2>{escape(heading)}</h2>" + "".join(
+        if kind == "privacy" and heading == "处理者与联系方式":
+            section_attr = ' id="account-data-requests"'
+        elif kind == "terms" and heading == "知识产权":
+            section_attr = ' id="ip-ownership" class="ip-clause-highlight"'
+        else:
+            section_attr = ""
+        blocks.append(f"<section{section_attr}><h2>{escape(heading)}</h2>" + "".join(
             f"<p>{escape(paragraph)}</p>" for paragraph in paragraphs
         ) + "</section>")
     if kind == "privacy":
@@ -127,12 +138,21 @@ def render(kind: Literal["terms", "privacy"]) -> str:
             blocks.append("<p>本部署未登记外部数据接收方。如后续配置第三方模型、存储或其他服务，运营者需在启用前更新清单并依法告知。</p>")
         blocks.append("</section>")
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>猫影短剧 · {title}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>猫影短剧 · {title}（AI 漫剧与短剧创作软件 v{version}）</title>
 <style>
 :root{{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.8}}
-body{{margin:0}}main{{max-width:760px;margin:40px auto 64px;padding:0 22px}}
-h1{{line-height:1.3}}h2{{font-size:1.25rem;margin-top:30px}}
+body{{margin:0}}main{{max-width:820px;margin:32px auto 64px;padding:0 22px}}
+.software-card{{padding:16px 20px;margin-bottom:22px;border:1px solid light-dark(#e2e5ef,#2c3345);border-radius:12px;background:light-dark(#f8f9fd,#161b26)}}
+.software-card strong{{display:block;font-size:1.02rem}}
+.software-card small{{color:light-dark(#646b7d,#959eb3)}}
+.ip-clause-highlight{{margin:22px -12px;padding:14px 16px 6px;border:1.5px solid light-dark(#dc2626,#f87171);border-radius:12px;background:light-dark(rgba(239,68,68,.04),rgba(239,68,68,.09))}}
+h1{{line-height:1.3;margin-bottom:6px}}h2{{font-size:1.25rem;margin-top:26px}}
 p,dd{{white-space:pre-line;overflow-wrap:anywhere}}dd{{margin:0 0 10px}}
 dt{{font-weight:650}}a{{color:light-dark(#514294,#cdbaff)}}a:focus-visible{{outline:2px solid currentColor}}
-</style></head><body><main><h1>猫影短剧 · {title}</h1><p>生效日期 {profile.effective.isoformat()}</p>
+</style></head><body><main>
+<div class="software-card">
+  <strong>猫影短剧（NovelVids AI 漫剧与短剧创作软件 · v{version}）</strong>
+  <small>产品类型：AI 剧本改编、角色设定、分镜设计、图像与音视频成片制作软件 · 运营主体：{escape(profile.operator)}</small>
+</div>
+<h1>猫影短剧 · {title}</h1><p>生效日期 {profile.effective.isoformat()}</p>
 {''.join(blocks)}</main></body></html>"""

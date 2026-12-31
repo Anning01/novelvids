@@ -32,11 +32,13 @@ TOOL_POLICIES: dict[str, ToolKind] = {
     "read_creation_objects": "read",
     "read_creation_history": "read",
     "read_episode_script": "read",
+    "read_uploaded_attachment": "read",
     "read_storyboard_sheet": "read",
     "read_story_memory": "read",
     "get_production_context": "read",
     # Structured business write tools (per-tool consecutive repair limit = 3, reset on success)
     "create_episode": "write",
+    "import_uploaded_document": "write",
     "update_project_profile": "write",
     "revise_episode_script": "write",
     "apply_creation_changes": "write",
@@ -55,7 +57,7 @@ TOOL_POLICIES: dict[str, ToolKind] = {
 
 _URL_PATTERN = re.compile(r"https?://\S+")
 _INTERNAL_ID_PATTERN = re.compile(
-    r"(?i)\b(?:scene_id|asset_id|asset_type|target_id|change_id|chapter_id|variant_refs|variant_bindings|client_ref|episode_number)\b"
+    r"(?i)\b(?:scene_id|asset_id|asset_type|target_id|change_id|chapter_id|variant_refs|variant_bindings|client_ref|episode_number|attachment_id)\b"
 )
 
 

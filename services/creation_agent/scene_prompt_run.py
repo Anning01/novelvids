@@ -37,6 +37,7 @@ def _requires_agent_tools(message: str) -> bool:
 def is_scene_prompt_run(request):
     ws_phase = getattr(getattr(request, 'workspace_context', None), 'phase', None)
     return (request.write_scope == 'selected' and bool(request.targets)
+            and not getattr(request, 'attachments', None)
             and ws_phase != 'video'
             and all(target.kind == 'scene' for target in request.targets)
             and not request.production_intents and request.plan_confirmation is None

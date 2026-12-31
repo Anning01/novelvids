@@ -328,3 +328,66 @@ it('mounts Turnstile after each registration form enters and removes it on exit'
     Object.assign(siteSettings, previous)
   }
 })
+
+it('intercepts repeated login clicks with identical rejected credentials without hitting backend again', async () => {
+  const { ApiRequestError } = await import('@/api')
+  const { wrapper, auth } = await mountPage(true, '/', { provider: 'password', registrationEnabled: true })
+  auth.$patch({ legalReady: false })
+  await flushPromises()
+
+  const loginSpy = vi.spyOn(auth, 'login').mockRejectedValue(new ApiRequestError('用户名或密码错误', 401, 200))
+  await wrapper.get('#auth-email').setValue('newbie@example.com')
+  await wrapper.get('#auth-password').setValue('wrongpass')
+
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(loginSpy).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('[role="alert"]').text()).toContain('用户名或密码错误')
+
+  // 未修改邮箱或密码时连续狂点，前端本地拦截不再发请求消耗限流配额
+  await wrapper.get('form').trigger('submit')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(loginSpy).toHaveBeenCalledTimes(1)
+  expect(wrapper.get('[role="alert"]').text()).toContain('如未注册请先创建账号')
+
+  // 修改密码后恢复正常提交
+  await wrapper.get('#auth-password').setValue('updatedpass')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(loginSpy).toHaveBeenCalledTimes(2)
+})
+
+it('disables submit button with Retry-After countdown on 429 and clears it when switching to register', async () => {
+  vi.useFakeTimers()
+  try {
+    const { ApiRequestError } = await import('@/api')
+    const { wrapper, auth, router } = await mountPage(true, '/projects', { provider: 'password', registrationEnabled: true })
+    auth.$patch({ legalReady: false })
+    await flushPromises()
+
+    const loginSpy = vi.spyOn(auth, 'login').mockRejectedValue(
+      new ApiRequestError('登录尝试过于频繁，请在 12 秒后重试', 429, 429, 12),
+    )
+    await wrapper.get('#auth-email').setValue('creator@example.com')
+    await wrapper.get('#auth-password').setValue('wrongpass')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(loginSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('button[type="submit"]').text()).toContain('12s')
+
+    vi.advanceTimersByTime(3000)
+    await flushPromises()
+    expect(wrapper.get('button[type="submit"]').text()).toContain('9s')
+
+    // 点击底部“立即注册”可携带已填邮箱直接切去注册，不被登录倒计时卡死
+    await wrapper.get('[data-action="switch-to-register"]').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/register')
+    expect(wrapper.get<HTMLInputElement>('#auth-email').element.value).toBe('creator@example.com')
+  } finally {
+    vi.useRealTimers()
+  }
+})

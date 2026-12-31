@@ -469,7 +469,7 @@ async def test_studio_remake_sends_media_link_with_sampling_rate(tmp_path, monke
     assert await UsagePreservingChatModel._map_video_url_item(None, item) == expected
     assert url not in str(_audit_messages([ModelRequest(parts=[UserPromptPart([item])])]))
     await gateway.analyze_one(**args)
-    assert 'max_tokens' not in client.endpoint.requests[0]
+    assert client.endpoint.requests[0]['max_tokens'] == 128000
     assert client.endpoint.requests[0]['messages'][0]['content'][1] == expected
 
 

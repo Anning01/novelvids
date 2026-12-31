@@ -63,6 +63,8 @@ class AiModelConfig(AbstractBaseModel):
     group_name = fields.CharField(max_length=120, null=True, description="所属分组显示名称")
     group_multiplier = fields.FloatField(null=True, description="所属分组倍率")
     group_description = fields.TextField(null=True, description="所属分组价格与特性说明")
+    sort_order = fields.IntField(null=True, db_index=True, description="目录热度与推荐排序序号，越小越靠前")
+    popularity_tag = fields.CharField(max_length=32, null=True, description="热门度标签：hot / popular / recommended")
     concurrency = fields.IntField(
         default=1,
         description="并发数",
