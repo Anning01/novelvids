@@ -43,6 +43,7 @@ const router = createRouter({
     { path: '/works/:projectId', name: 'public-work', component: () => import('./pages/PortfolioWorkPage.vue'), meta: { public: true, fullscreen: true } },
     { path: '/projects', component: () => import('./pages/DashboardPage.vue') },
     { path: '/profile', name: 'profile', component: () => import('./pages/ProfilePage.vue') },
+    { path: '/legal', name: 'legal-agreements', component: () => import('./pages/LegalAgreementsPage.vue'), meta: { public: true } },
     { path: '/novel/:id', component: () => import('./pages/NovelPage.vue') },
     { path: '/novel/:novelId/chapter/:chapterId/step/:stepId', component: () => import('./pages/WorkflowPage.vue') },
     { path: '/resource-library', component: () => import('./pages/ResourceLibraryPage.vue') },
@@ -71,7 +72,7 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (!auth.ready) await auth.bootstrap()
   if (auth.deploymentRole === 'platform') {
-    if (!to.meta.platformOnly && !['/login','/register','/profile','/billing','/orders','/teams','/members','/users','/models','/settings'].includes(to.path) && to.name !== 'invite') {
+    if (!to.meta.platformOnly && !['/login','/register','/legal','/profile','/billing','/orders','/teams','/members','/users','/models','/settings'].includes(to.path) && to.name !== 'invite') {
       return auth.canAccessBilling ? '/platform/usage' : '/platform/models'
     }
     if (['/platform/usage','/platform/keys'].includes(to.path) && auth.isLoggedIn && !auth.canAccessBilling) return '/platform/models'

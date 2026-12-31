@@ -23,6 +23,7 @@ from prompts.creation_agent import render_creation_instructions, render_creation
 from services.language import task_language
 from schemas.creation_agent import AgentConfiguration, ImagePromptEdit, StoryboardPromptEdit, CreationReply, AgentTarget
 from schemas.creation_objects import CreationObjectQuery, CreationChangeSet, CreationPromptPatch
+from models.chapter import Chapter
 from models.creation_agent import AgentMessage, PromptChange
 from services.creation_agent.tools import PromptEditService
 from services.creation_agent.changes import CreationChanges
@@ -43,6 +44,7 @@ class CreationAgentDeps:
     enabled_capabilities: set[str] = field(default_factory=set)
     read_cache: dict = field(default_factory=dict)
     creation_rules_seen: dict[int, list[dict]] = field(default_factory=dict)
+    attachment_store: object = None
     turn_limited: bool = False
 
 
@@ -589,6 +591,14 @@ async def create_creation_setting(
     service = crud_service(ctx)
     try:
         await service.authorize()
+        has_chapters = await Chapter.filter(novel_id=service.novel_id).exists()
+        if chapter_id is None and service.request.chapter_id is None and service.request.write_scope == 'project' and not has_chapters:
+            change_set = CreationChangeSet.model_validate({'operations': [{
+                'operation': 'create_setting', 'kind': 'asset', 'client_ref': 'new_setting',
+                'asset_type': asset_type, 'name': name, 'description': description,
+                'prompt': prompt, 'is_global': True, 'reference_layout': reference_layout,
+            }]})
+            return change_receipt(await service.apply(change_set, tool_call_id=ctx.tool_call_id or ''))
         chapter = await service.scope.chapter(chapter_id)
         rules = await service.read_creation_context(chapter.id)
         # Rules must be visible to the model before it authors a new setting.

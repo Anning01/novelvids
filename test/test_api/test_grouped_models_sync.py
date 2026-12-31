@@ -393,3 +393,142 @@ async def test_cat_connect_handshake_statuses_headers_and_defaults_autobinding(m
         await gpt_row.refresh_from_db()
         await claude_row.refresh_from_db()
         assert claude_row.is_default is True and gpt_row.is_default is False
+
+
+@pytest.mark.asyncio
+async def test_popularity_tag_and_sort_order_sync_resolution_and_schema_compat(monkeypatch):
+    from fastapi import FastAPI
+    from auth.deps import AuthContext, get_auth_context
+    from api.config import router
+    from services.schema_compat import ensure_grouped_model_config_schema
+
+    monkeypatch.setattr(settings, "DEPLOYMENT_ROLE", "studio")
+    monkeypatch.setattr(settings, "STUDIO_PLATFORM_BASE_URL", "http://127.0.0.1:8080")
+    await StudioPlatformConnection.all().delete()
+    await AiModelConfig.all().delete()
+
+    # Repeated startup schema compatibility calls must be idempotent and preserve legacy rows
+    await ensure_grouped_model_config_schema()
+    await ensure_grouped_model_config_schema()
+
+    legacy_manual = await AiModelConfig.create(
+        task_type=7,
+        task_types=[7],
+        name="自建兜底模型",
+        base_url="https://api.example.com/v1",
+        api_key="sk-manual-local",
+        model="custom-llm",
+        api_protocol="openai_compatible",
+        is_active=True,
+        is_default=False,
+        supports_tool_calls=True,
+        supports_json_output=True,
+        scope="official",
+    )
+    assert legacy_manual.sort_order is None
+    assert legacy_manual.popularity_tag is None
+
+    popularity_catalog = {
+        "groups": [
+            {"id": 4, "key": "grp-4", "name": "ChatGPT 高热池", "platform": "openai", "rate_multiplier": 0.07, "model_count": 2},
+            {"id": 5, "key": "grp-5", "name": "DeepSeek 官方池", "platform": "deepseek", "rate_multiplier": 0.5, "model_count": 2},
+        ],
+        "defaults": {
+            "text": {"id": "deepseek-v4.1-flash-1214", "composite_id": "5:deepseek-v4.1-flash-1214", "group_id": 5},
+        },
+        "data": [
+            {
+                "id": "deepseek-v4.1-flash-1214",
+                "name": "DeepSeek-V4.1-Flash-1214",
+                "group_id": 5,
+                "group_key": "grp-5",
+                "group_name": "DeepSeek 官方池",
+                "group_multiplier": 0.5,
+                "sort_order": 1,
+                "popularity_tag": "hot",
+                "task_types": [1, 3, 5, 6, 7],
+                "tool_calls": True,
+                "json_output": True,
+                "pricing": {"type": "text", "currency": "CNY", "input_price_per_1m": 0.5, "output_price_per_1m": 2.0},
+            },
+            {
+                "id": "gpt-6.3-astra",
+                "name": "GPT 6.3 Astra",
+                "group_id": 4,
+                "group_key": "grp-4",
+                "group_name": "ChatGPT 高热池",
+                "group_multiplier": 0.07,
+                "sort_order": 2,
+                "is_hot": True,
+                "task_types": [1, 3, 5, 6, 7],
+                "tool_calls": True,
+                "json_output": True,
+                "pricing": {"type": "text", "currency": "CNY", "input_price_per_1m": 0.56, "output_price_per_1m": 2.8},
+            },
+            {
+                # Omitted sort_order falls back to 1-based catalog index (3) instead of inverting order by -id
+                "id": "gpt-6.2-sol",
+                "name": "GPT 6.2 Sol",
+                "group_id": 4,
+                "group_key": "grp-4",
+                "group_name": "ChatGPT 高热池",
+                "group_multiplier": 0.07,
+                "popularity_tag": "popular",
+                "task_types": [1, 3, 5, 6, 7],
+                "tool_calls": True,
+                "json_output": True,
+                "pricing": {"type": "text", "currency": "CNY", "input_price_per_1m": 0.2, "output_price_per_1m": 1.0},
+            },
+            {
+                "id": "deepseek-v4.1-reasoner",
+                "name": "DeepSeek-V4.1-Reasoner",
+                "group_id": 5,
+                "group_key": "grp-5",
+                "group_name": "DeepSeek 官方池",
+                "group_multiplier": 0.5,
+                "popularity_rank": 4,
+                "popularity_tag": "recommended",
+                "task_types": [1, 3, 5, 6, 7],
+                "tool_calls": True,
+                "json_output": True,
+                "pricing": {"type": "text", "currency": "CNY", "input_price_per_1m": 1.0, "output_price_per_1m": 4.0},
+            },
+        ],
+    }
+
+    orig_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        studio_platform.httpx,
+        "AsyncClient",
+        lambda **kw: orig_client(**kw, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=popularity_catalog))),
+    )
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/config")
+    app.dependency_overrides[get_auth_context] = lambda: AuthContext(is_super_admin=True)
+
+    async with orig_client(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        resp = await client.put("/api/config/studio-platform", json={"api_key": "sk-catapi_popularity_key"})
+        assert resp.status_code == 200, resp.text
+
+        ordered = await resolve_scope_configs(7, team_id=None)
+        assert [cfg.model for cfg in ordered] == [
+            "deepseek-v4.1-flash-1214",
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "deepseek-v4.1-reasoner",
+            "custom-llm",
+        ]
+        assert [cfg.sort_order for cfg in ordered] == [1, 2, 3, 4, None]
+        assert [cfg.popularity_tag for cfg in ordered] == ["hot", "hot", "popular", "recommended", None]
+
+        list_resp = await client.get("/api/config?page=1&page_size=20")
+        assert list_resp.status_code == 200
+        by_model = {item["model"]: item for item in list_resp.json()["data"]["items"]}
+        assert by_model["deepseek-v4.1-flash-1214"]["popularity_tag"] == "hot"
+        assert by_model["deepseek-v4.1-flash-1214"]["sort_order"] == 1
+        assert by_model["gpt-6.3-astra"]["popularity_tag"] == "hot"
+        assert by_model["gpt-6.2-sol"]["popularity_tag"] == "popular"
+        assert by_model["gpt-6.2-sol"]["sort_order"] == 3
+        assert by_model["deepseek-v4.1-reasoner"]["popularity_tag"] == "recommended"
+        assert by_model["deepseek-v4.1-reasoner"]["sort_order"] == 4

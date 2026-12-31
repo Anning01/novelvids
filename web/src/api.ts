@@ -2,7 +2,7 @@ import type { SheetHistory } from '@/shared/storyboardSheetHistory'
 import { generationRequest, finishGenerationRequest } from '@/shared/generationRequests'
 
 import { tr } from '@/i18n'
-import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectEpisodesOverview, ProjectOverview, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
+import type { BillingQueryFilters, EmailTemplateItem, ModelPricing, ProjectEpisodesOverview, ProjectOverview, PublicLegalDocumentsPayload, PublicSystemSettings, RegisterInput, StudioReleaseStatus } from './types'
 import type { BillingStatement, BillingStatementFilters, BillingStatementParties } from './types'
 import { diagnosticScope, recordRequestFailure, diagnosticReport, type DiagnosticEntry } from '@/shared/diagnostics'
 import { downloadFile, saveBlob } from '@/shared/downloadFile'
@@ -844,6 +844,8 @@ export const api = {
   generalConfig: () => request<SingleResponse<GeneralConfig>>('/config/general'),
   updateGeneralConfig: (data: Pick<GeneralConfig, 'prompt_language'>) => request<SingleResponse<GeneralConfig>>('/config/general', { method: 'PUT', body: JSON.stringify(data) }),
   publicSystemSettings: () => request<SingleResponse<PublicSystemSettings>>('/system-settings/public'),
+  publicLegalDocuments: () => request<SingleResponse<PublicLegalDocumentsPayload>>('/system-settings/legal-documents'),
+  defaultLoginAgreements: () => request<SingleResponse<{ items: Array<{ id: string; title: string; content_md?: string }> }>>('/system-settings/default-agreements'),
   adminSystemSettings: () => request<SingleResponse<Record<string, unknown>>>('/system-settings'),
   updateAdminSystemSettings: (settings: Record<string, unknown>, clearSecrets: string[] = []) => request<SingleResponse<Record<string, unknown>>>('/system-settings', {
     method: 'PUT',

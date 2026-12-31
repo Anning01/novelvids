@@ -85,13 +85,15 @@ async def create_episode(
     name: Annotated[str, Field(min_length=1, max_length=255)],
     screenplay: Annotated[str | None, Field(min_length=1, max_length=128000)] = None,
     content: Annotated[str | None, Field(max_length=128000)] = None,
+    source_text: Annotated[str | None, Field(max_length=128000)] = None,
     number: Annotated[int | None, Field(gt=0, le=5000)] = None,
 ) -> dict:
-    """在当前项目中新建一集并将完整导演剧本写入「剧本」(screenplay) 字段（content 参数作为兼容别名同样写入剧本字段，不会存进原文）。空白项目(0章)写剧本或多集扩写时直接调用；省略 number 自动按最后一集+1 顺延，记录变更并支持一键撤销。"""
+    """在当前项目中新建一集：导演剧本传入 screenplay（未传 source_text 时 content 兼容写入剧本字段）；如需同时存入小说原文请传 source_text。空白项目(0章)写剧本或多集扩写时直接调用；省略 number 自动按最后一集+1 顺延，记录变更并支持一键撤销。"""
     change = await ctx.deps.changes.create_episode(
         name=name,
         screenplay=screenplay,
         content=content,
+        source_text=source_text,
         number=number,
         tool_call_id=ctx.tool_call_id or '',
     )
@@ -101,6 +103,53 @@ async def create_episode(
         **receipt,
         'created_chapter_id': created_item.get('target_id'),
         'target_label': created_item.get('target_label'),
+    }
+
+
+async def read_uploaded_attachment(
+    ctx: RunContext,
+    attachment_id: Annotated[str, Field(min_length=1, max_length=255)],
+    page: Annotated[int, Field(ge=1)] = 1,
+    chapter_number: Annotated[int | None, Field(gt=0, le=5000)] = None,
+) -> dict:
+    """分页或按章节号读取本会话中用户上传的剧本、小说或企划文档正文（支持传 attachment_id 或文件名）。"""
+    service = ctx.deps.changes or ctx.deps.service
+    if service and getattr(service, 'authorization_check', None):
+        await service.authorization_check()
+    store = getattr(ctx.deps, 'attachment_store', None)
+    if store is None or not store.has_any:
+        raise ValueError('当前会话没有已上传的附件')
+    return store.read_document(
+        attachment_id,
+        page=page,
+        chapter_number=chapter_number,
+        page_chars=ctx.deps.limits.context_page_characters,
+    )
+
+
+async def import_uploaded_document(
+    ctx: RunContext,
+    attachment_id: Annotated[str, Field(min_length=1, max_length=255)],
+    target_field: Literal['source_text', 'screenplay'] = 'source_text',
+    mode: Literal['single_episode', 'split_chapters'] = 'single_episode',
+    chapter_id: Annotated[int | None, Field(gt=0)] = None,
+    episode_number: Annotated[int | None, Field(gt=0, le=5000)] = None,
+    episode_name: Annotated[str | None, Field(min_length=1, max_length=255)] = None,
+) -> dict:
+    """将用户上传的文档原样导入或替换到项目分集中（支持一键撤销）：target_field='screenplay' 写入导演剧本，'source_text' 写入小说原文；mode='split_chapters' 自动按文档内『第X集/第X章』标题批量切分创建或替换多个分集，mode='single_episode' 导入或替换指定单集（传 episode_number 或 chapter_id）。"""
+    change, episodes = await ctx.deps.changes.import_uploaded_document(
+        attachment_id=attachment_id,
+        target_field=target_field,
+        mode=mode,
+        chapter_id=chapter_id,
+        episode_number=episode_number,
+        episode_name=episode_name,
+        tool_call_id=ctx.tool_call_id or '',
+    )
+    return {
+        **runtime.change_receipt(change),
+        'imported_count': len(episodes),
+        'episodes': episodes,
     }
 
 
@@ -322,9 +371,12 @@ def _compact_tool_schema(schema: dict, *, is_batch: bool = False) -> dict:
 
 
 async def business_tools(deps, model, before_request):
+    has_attachments = bool(getattr(deps, 'attachment_store', None) and deps.attachment_store.has_any)
+    attachment_tools = ('read_uploaded_attachment', 'import_uploaded_document') if has_attachments else ()
     names = (
         'get_creation_context', 'query_creation_objects', 'get_creation_prompt_rules',
         'read_creation_objects', 'read_creation_history', 'list_available_skills',
+        *attachment_tools,
         'create_episode', 'update_project_profile',
         'apply_creation_changes', 'patch_creation_prompts',
         'create_creation_setting', 'undo_creation_change', 'link_scene_references', 'read_episode_script', 'revise_episode_script',
@@ -337,6 +389,8 @@ async def business_tools(deps, model, before_request):
         'remember_creation_constraints': remember_creation_constraints,
         'link_scene_references': link_scene_references,
         'read_episode_script': read_episode_script,
+        'read_uploaded_attachment': read_uploaded_attachment,
+        'import_uploaded_document': import_uploaded_document,
         'create_episode': create_episode,
         'revise_episode_script': revise_episode_script,
         'update_project_profile': update_project_profile,

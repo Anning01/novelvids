@@ -48,6 +48,8 @@ async def export_models(ctx: AuthContext=Depends(get_auth_context)):
         'group_multiplier': row.group_multiplier,
         'group_description': row.group_description,
         'is_default': bool(row.is_default),
+        'sort_order': row.sort_order,
+        'popularity_tag': row.popularity_tag,
         'input_short_side_max': EnhancementOptions.model_validate(row.processing_options or {}).input_short_side_max,
         'pricing': row.pricing,
         'config_version': configuration_version(row),

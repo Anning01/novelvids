@@ -493,6 +493,8 @@ async def get_capabilities(kind: ErasureKind, ctx: AuthContext) -> ErasureCapabi
                     group_multiplier=cfg.group_multiplier,
                     group_description=cfg.group_description,
                     is_default=bool(cfg.is_default),
+                    sort_order=cfg.sort_order,
+                    popularity_tag=cfg.popularity_tag,
                     output_resolutions=list(options.output_resolutions),
                     input_short_side_min=options.input_short_side_min,
                     input_short_side_max=options.input_short_side_max,
@@ -543,6 +545,8 @@ async def get_capabilities(kind: ErasureKind, ctx: AuthContext) -> ErasureCapabi
                     group_multiplier=cfg.group_multiplier,
                     group_description=cfg.group_description,
                     is_default=bool(cfg.is_default),
+                    sort_order=cfg.sort_order,
+                    popularity_tag=cfg.popularity_tag,
                     max_duration_seconds=SEED_AUDIO_MAX_VIDEO_SECONDS,
                 )
             )
@@ -580,6 +584,8 @@ async def get_capabilities(kind: ErasureKind, ctx: AuthContext) -> ErasureCapabi
                 group_multiplier=cfg.group_multiplier,
                 group_description=cfg.group_description,
                 is_default=bool(cfg.is_default),
+                sort_order=cfg.sort_order,
+                popularity_tag=cfg.popularity_tag,
             )
         )
     return ErasureCapabilitiesOut(

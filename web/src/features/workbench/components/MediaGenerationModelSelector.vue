@@ -30,6 +30,8 @@ const selectOptions = computed(() => props.options.map(option => ({
   ...(option.perkNote ? { perkNote: option.perkNote } : {}),
   ...(option.priceBadge ? { priceBadge: option.priceBadge } : {}),
   ...(option.isDefault ? { isDefault: true } : {}),
+  ...(option.popularityBadge ? { popularityBadge: option.popularityBadge } : {}),
+  ...(option.popularityTone ? { popularityTone: option.popularityTone } : {}),
 })))
 
 const selectedValue = computed(() => {

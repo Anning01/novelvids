@@ -89,6 +89,10 @@ class CatalogModel(BaseModel):
     group_description: str | None = None
     group_multiplier: float | None = None
     recommended_default: bool | None = None
+    sort_order: int | None = None
+    popularity_rank: int | None = None
+    popularity_tag: str | None = None
+    is_hot: bool | None = None
     image_model_type: str | None = None
     image_capabilities: object | None = None
     reference_image_urls: bool | None = None
@@ -535,6 +539,36 @@ def _entry_group_key(entry: CatalogModel) -> str:
     return "default"
 
 
+_POPULARITY_TAG_ALIASES: dict[str, str] = {
+    "hot": "hot",
+    "热门": "hot",
+    "火爆": "hot",
+    "popular": "popular",
+    "常用": "popular",
+    "recommended": "recommended",
+    "推荐": "recommended",
+    "官方推荐": "recommended",
+}
+
+
+def _resolve_entry_popularity_tag(entry: CatalogModel) -> str | None:
+    raw = (entry.popularity_tag or "").strip()
+    if raw:
+        mapped = _POPULARITY_TAG_ALIASES.get(raw.lower(), raw.lower())
+        return mapped[:32]
+    if entry.is_hot is True:
+        return "hot"
+    return None
+
+
+def _resolve_entry_sort_order(entry: CatalogModel, catalog_index: int) -> int:
+    if entry.sort_order is not None:
+        return int(entry.sort_order)
+    if entry.popularity_rank is not None:
+        return int(entry.popularity_rank)
+    return catalog_index
+
+
 def _matches_default_target(entry: CatalogModel, target: CatalogDefaultEntry | None) -> bool:
     if target is None:
         return False
@@ -618,7 +652,7 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
         group_platforms_by_id = {g.id: (g.platform or "openai").strip().lower() for g in catalog.groups}
         group_platforms_by_key = {g.key.strip(): (g.platform or "openai").strip().lower() for g in catalog.groups if g.key.strip()}
 
-        for entry in catalog.data:
+        for catalog_index, entry in enumerate(catalog.data, start=1):
             gkey = _entry_group_key(entry)
             pair = (gkey, entry.id)
             capabilities = sorted(set(entry.task_types).intersection(SYNC_TASK_TYPES))
@@ -806,6 +840,8 @@ async def sync_platform_models(replacement: str | None = None) -> dict:
                 group_name=entry.group_name,
                 group_multiplier=entry.group_multiplier,
                 group_description=entry.group_description,
+                sort_order=_resolve_entry_sort_order(entry, catalog_index),
+                popularity_tag=_resolve_entry_popularity_tag(entry),
                 concurrency=entry.concurrency,
                 image_model_type=entry.image_model_type,
                 video_model_type=entry.video_model_type,

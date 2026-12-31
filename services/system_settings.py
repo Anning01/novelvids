@@ -231,40 +231,135 @@ OFFICIAL_EMAIL_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
-def default_login_agreements() -> list[dict[str, str]]:
+_LEGACY_TERMS_STUB_MARKER = "3. **知识产权与资产安全**：您上传的原著剧本与生成的项目成片归您及所属团队所有"
+_LEGACY_PRIVACY_STUB_MARKER = "3. **数据隔离**：多团队 SaaS 模式下，各团队项目资产、账单与自定义模型配置严格隔离。"
+_LEGACY_USAGE_STUB_MARKER = "1. 禁止上传未经本人授权的真人人脸、声音用于数字人或音色克隆。"
+
+
+def default_login_agreements(site_name: str = "猫影短剧") -> list[dict[str, str]]:
+    brand = (site_name or "猫影短剧").strip() or "猫影短剧"
     return [
         {
             "id": "terms",
             "title": "用户服务协议",
             "content_md": (
-                "# 用户服务协议\n\n"
-                "欢迎使用猫影短剧创作工作台。使用本平台提供的剧本拆解、角色设定、AI 生图、异步视频、画质增强与语音合成服务前，请仔细阅读本协议。\n\n"
-                "1. **合规创作**：用户不得利用平台生成违法违规、侵害他人肖像权/著作权或违反公序良俗的内容。\n"
-                "2. **计费与结算**：各项 AI 能力按页面公示的单价（按 Token、按张、按秒或按条）实时扣减团队余额；已提交上游并成功产出的任务不支持无理由退费。\n"
-                "3. **知识产权与资产安全**：您上传的原著剧本与生成的项目成片归您及所属团队所有，平台仅在提供服务所必需的范围内存储与处理。"
+                f"# {brand}用户服务协议\n\n"
+                f"欢迎您使用{brand}（NovelVids AI 漫剧与短剧创作平台，以下简称“{brand}”或“本软件”）。在您注册、登录或使用本软件提供的各项 AI 辅助创作服务前，请仔细阅读并充分理解本协议全部内容，特别是关于**知识产权与生成内容权属归属于制作者**的条款。\n\n"
+                "## 1. 导言与适用范围\n\n"
+                f"1.1 本协议适用于您（以下简称“您”“用户”或“制作者”）使用{brand}（NovelVids）软件及相关服务，包括官方或授权运营方提供的在线工作台服务，以及您基于 MIT 开源许可证（MIT License）在本地或自有服务器部署运行的软件版本。\n\n"
+                f"1.2 当您注册、登录、部署或实际使用{brand}进行内容创作时，即视为您已阅读并同意本协议，特别是第 9 条关于软件 MIT 开源许可与您制作生成内容知识产权归属的约定。\n\n"
+                "## 2. 软件产品与服务内容\n\n"
+                f"2.1 {brand}是一款面向漫剧、短剧与数字影视创作者的 AI 全流程创作生产软件，核心功能涵盖故事与剧本改编、角色/场景/道具视觉资产设定、导演分镜设计、AI 图像生成、AI 语音配音与音效增强、AI 视频片段生成、视频重制拆解、画质增强与短剧出海多语种译制及成片合成导出。\n\n"
+                "2.2 本软件支持多模态生成模型编排与项目管理，具体功能模块、可选模型与参数规格以本软件当前版本实际展示为准。\n\n"
+                "## 3. 账号注册、登录与团队空间\n\n"
+                "3.1 您应使用真实、合法的身份信息或有效邮箱/授权凭证注册并妥善保管账号密码，因您自身保管不当导致的损失由您自行承担。\n\n"
+                "3.2 本软件支持个人创作空间与多成员团队协作空间。团队管理员可邀请成员并分配角色权限，项目数据按所属创作空间进行访问隔离。\n\n"
+                "## 4. 输入素材与合法授权承诺\n\n"
+                f"4.1 您承诺向{brand}上传、输入或引用的全部文字、小说、剧本、提示词、图片、音频、视频等素材（统称“输入内容”）均由您原创，或已依法取得原权利人完整、合法、有效的授权。\n\n"
+                "4.2 未经权利人明确许可，您不得上传或使用侵犯他人著作权、商标权、肖像权、声音权、姓名权、名誉权、隐私权或商业秘密的素材。\n\n"
+                "## 5. AI 模型调用、计费与结算\n\n"
+                "5.1 若本软件部署环境启用了付费计费功能，各项 AI 能力按界面公示的计费方式（按 Token、按张、按秒、按分钟或按条）及单价扣减账户或团队余额。\n\n"
+                "5.2 请您在提交生成任务前核对模型配置与预估消耗；任务一经提交并成功产出结果，除系统故障导致的计费差错外，不支持无理由退费。\n\n"
+                "## 6. 用户行为规范与内容安全\n\n"
+                "6.1 您在使用本软件制作漫剧、短剧及音视频内容时，应严格遵守中华人民共和国及相关适用司法管辖区的法律法规，不得制作、复制、发布或传播危害国家安全、淫秽色情、暴力恐怖、赌博诈骗、诽谤侮辱、侵害未成年人合法权益或违反公序良俗的内容。\n\n"
+                "6.2 若发现利用本软件从事违法违规活动，运营方有权依法采取警告、限制功能、暂停或终止账号服务等措施。\n\n"
+                "## 7. 人工智能生成合成内容标识与合规发布\n\n"
+                "7.1 您理解并知悉，使用本软件 AI 模型产出的图文及音视频属于人工智能生成合成内容。对外公开发布或分发作品时，您应遵守《人工智能生成合成内容标识办法》等适用法规及目标分发平台（包括但不限于短视频、短剧、漫剧与长视频平台）的声明规则，主动声明 AI 辅助制作属性，不得恶意篡改或损毁依法添加的合规元数据标识。\n\n"
+                "## 8. 数据存储、安全与隐私保护\n\n"
+                f"8.1 {brand}采取访问鉴权、传输加密与多租户隔离机制保护您的创作项目、剧本、资产设定与成片文件安全，具体个人信息处理规则详见《隐私政策》。\n\n"
+                "## 9. 知识产权\n\n"
+                f"9.1 **软件开源许可与平台知识产权**：{brand}（NovelVids）是一款采用 **MIT 开源许可证（MIT License）** 发布的开源 AI 漫剧与短剧创作软件。本软件源代码及随附技术文档的著作权归原作者与开源贡献者（Anning01 and NovelVids contributors）所有，并依据 MIT 开源许可证向任何获得本软件副本的个人或组织免费授予使用、复制、修改、合并、发布、分发及部署的权利（须在软件副本中保留原始版权声明与 MIT 许可声明）。在线运营站点的服务品牌标识、域名、网页运营版式及托管基础设施权益归对应站点运营方所有；集成的第三方组件或外部 AI 模型服务，其各自底层技术权利归对应权利人所有。\n\n"
+                f"9.2 **输入内容与生成内容的权属归属（归制作者所有）**：无论您使用的是{brand}在线服务版，还是基于 MIT 开源许可证部署的本地/私有化工作台版本，在您使用{brand}期间，您可以向{brand}提交文字、小说、剧本、提示词、图片、音视频等内容（合称“输入内容”），{brand}接收并响应您的输入内容与创作指令而生成或辅助制作剧本、角色与场景视觉设定、分镜、图片、音频、配音、视频及漫剧/短剧成片等内容（合称“生成内容”），具体的输入内容、生成内容类型以产品功能实际情况为准。您理解并承诺，输入内容以及您在使用{brand}制作、导出与发布的内容，包括但不限于文字、剧本、图片、视频、音频等各种形式的内容及其中包含的音乐、声音、台词、角色形象、视觉设计、对话等所有组成部分，均由您原创或已获合法授权，不存在任何违反法律法规规定、侵犯他人合法权益（包括但不限于著作权、专利权、商标权等知识产权及肖像权、声音权等人格权、个人信息权益等其他权益）、违反公序良俗的内容。**在法律法规规定允许的范围内，您使用{brand}的输入内容、生成内容（含使用本软件制作生成的全部漫剧、短剧、图文及音视频作品）及发布的信息内容的全部知识产权（包括著作权之全部人身权与财产权）及由此产生的其他财产权益与商业化收益（如有），均完整归属于您（即实际制作者）或依法享有该知识产权的权利人所有；{brand}软件原作者、开源贡献者及在线平台运营方均不对您制作生成的作品主张任何著作权、所有权或商业收益分成。**\n\n"
+                f"9.3 **商业化发行、版权备案与维权权利确认**：作为使用{brand}制作产出之生成内容及漫剧/短剧成片的权利人，您有权自行或授权第三方对上述作品开展全渠道商业化运营，包括但不限于在各大漫剧平台、短剧平台、短视频平台、长视频平台及海内外发行渠道进行上传发布、版权登记、剧目审核备案、付费点播、广告变现、商业授权、转授权及衍生开发。若第三方未经许可盗用、搬运或侵害您使用{brand}制作的作品权益，您有权以自身名义独立投诉、维权及主张赔偿。\n\n"
+                f"9.4 **服务运行技术许可与团队协作权属**：为完成您主动发起的项目保存、云端渲染、预览播放与成片导出，您授权{brand}在提供本软件技术服务所必需的范围内存储、转换与传输相关项目文件；该技术处理不构成任何知识产权转移，本平台亦不会将您的私有剧本或未公开成片用于平台自身的商业发行。若您在团队空间内进行协作生产，作品在团队与成员之间的内部权利归属依您与所属团队的合同或管理约定执行；无特别约定的，归发起并承担该任务创作资源的主体所有。\n\n"
+                "## 10. 免责声明与责任限制\n\n"
+                "10.1 鉴于人工智能生成技术本身的特性，模型输出可能受提示词与随机采样影响，请您在正式商业发行前对画质、台词、字幕及权利合规性进行人工审校。\n\n"
+                "10.2 基于生成式人工智能模型的技术原理，不同用户在输入相同或相似指令时，底层模型可能独立生成局部近似的元素；您对自身创作成果享有的上述权利，不排斥其他用户对其独立创作成果依法享有的正当权益。\n\n"
+                "10.3 若因您提交的输入内容未获合法授权、侵犯第三方合法权益或违反法律法规而引发争议或索赔，由您独立承担相应责任，软件原作者、开源贡献者及平台运营方不承担因此产生的连带责任。\n\n"
+                "## 11. 协议更新与争议解决\n\n"
+                "11.1 运营方可根据法律法规变化或产品功能迭代更新本协议并在软件内公示。因本协议引起的争议，双方应友好协商解决；协商不成的，提交运营方所在地有管辖权的人民法院诉讼解决。"
+            ),
+        },
+        {
+            "id": "ip-ownership",
+            "title": "AI 生成内容知识产权与权属协议",
+            "content_md": (
+                f"# {brand} AI 生成内容知识产权与权属协议\n\n"
+                f"本协议作为《{brand}用户服务协议》的核心权属组成部分，专用于明确用户（制作者）使用{brand}（NovelVids AI 漫剧与短剧全流程创作软件）制作产出之漫剧、短剧及图文音视频作品的知识产权归属。\n\n"
+                "## 1. AI 制作软件产品确认\n\n"
+                f"1.1 **软件名称与开源许可**：{brand}（NovelVids Studio · AI 漫剧与短剧创作软件），软件源代码采用 **MIT 开源许可证（MIT License）** 授权发布，同时提供在线工作台与本地/私有化部署形态。\n\n"
+                "1.2 **软件功能形态**：提供小说/剧本改编、角色与场景资产设定、分镜设计、AI 图像生成、AI 语音配音与音效合成、AI 视频生成、剪辑增强及漫剧/短剧成片导出的全流程 AI 制作工具软件。\n\n"
+                "## 2. 软件与用户创作成果的知识产权归属\n\n"
+                f"2.1 **软件代码与品牌权利**：{brand}软件源代码著作权归原作者及开源贡献者所有，按 MIT 开源许可证开放授权；在线运营站点品牌标识与托管服务归对应站点运营方所有。MIT 开源许可证不对用户使用本软件产出的任何作品施加著作权限制或附加义务。\n\n"
+                f"2.2 **制作生成内容权属明文归您（制作者）所有**：无论您使用{brand}在线服务版还是 MIT 开源本地/私有化部署版，在您使用{brand}期间，您向{brand}提交的文字、剧本、提示词、图片、音视频等输入内容，以及通过{brand}制作生成的剧本、角色/场景设定图、分镜图、配音音频、视频片段及合成导出的漫剧、短剧成片等全部生成内容，**在法律法规规定允许的范围内，其全部著作权、邻接权等知识产权及由此产生的全部商业化运营收益与其他财产权益，均完整归属于您（实际制作者/创作者）或依法享有该知识产权的权利人所有。**{brand}软件原作者、开源贡献者及平台运营方均不对您的生成内容主张任何著作权、独占权或收益分成。\n\n"
+                "## 3. 漫剧与短剧商业化发行及平台审核授权确认\n\n"
+                f"3.1 您有权将使用{brand}制作生成的漫剧、短剧、动态漫画、宣传海报及音视频成片自由投放到任何第三方平台（包括但不限于抖音、红果短剧、快手、微信视频号、腾讯视频、爱奇艺、优酷、哔哩哔哩、各类漫画漫剧平台及海外流媒体平台）进行公开发布、作品版权登记、平台权属资质报备、付费解锁、广告分成及商业转授权。\n\n"
+                "3.2 您承诺用于制作的原始输入素材均为您原创或已取得合法授权，不存在侵犯第三方著作权、商标权、肖像权或违反法律法规的情形，并按发布平台规范履行 AI 生成合成内容标识义务。"
             ),
         },
         {
             "id": "privacy",
             "title": "隐私政策",
             "content_md": (
-                "# 隐私政策\n\n"
-                "我们高度重视您的个人信息与创作资产安全：\n\n"
-                "1. **收集范围**：仅收集账号注册所需的用户名、邮箱/第三方授权标识、订单流水及必要的创作任务日志。\n"
-                "2. **素材与存储**：上传的参考图片、参考视频与生成成片存储在受控存储桶中，临时参考素材按生命周期自动清理。\n"
-                "3. **数据隔离**：多团队 SaaS 模式下，各团队项目资产、账单与自定义模型配置严格隔离。"
+                f"# {brand}隐私政策\n\n"
+                f"我们高度重视您的个人信息与短剧/漫剧创作资产安全。本政策说明{brand}如何收集、使用、存储和保护您的信息。\n\n"
+                "## 1. 信息收集与使用目的\n\n"
+                "1.1 **账号与身份核验**：当您注册或登录时，我们收集用户名、昵称、电子邮箱或第三方授权标识及不可逆加密后的凭证，用于维持登录会话与团队权限校验。\n\n"
+                "1.2 **创作项目与生成任务**：您上传或输入的剧本、提示词、参考图片、参考音视频与分镜配置仅用于执行您主动发起的保存、模型推理与成片合成任务。\n\n"
+                "1.3 **账务与安全日志**：在开启计费或团队管理模式时，系统记录任务用量流水、订单状态及必要的请求安全日志，用于账单核对与防滥用保护。\n\n"
+                "## 2. 创作素材存储与多团队数据隔离\n\n"
+                "2.1 您上传的参考素材与生成的图文音视频成果存储在受控存储目录或配置的对象存储桶中，临时上传缓存按生命周期自动清理。\n\n"
+                "2.2 多团队模式下，不同团队的项目剧本、角色资产、成片库、账单记录与自定义模型密钥严格隔离，未获授权的其他用户无法查看或调用您的私有创作成果。\n\n"
+                "## 3. 第三方模型调用说明\n\n"
+                "3.1 当您选择并触发特定 AI 大模型、生图、生视频或语音服务时，执行该次生成所必需的提示词与参考媒体会经加密通道传输至您或平台所配置的模型接口，仅用于完成当次生成任务。\n\n"
+                "## 4. 账号与数据申请及联系方式\n\n"
+                "4.1 您有权随时在软件内查阅、导出、修改或删除您的创作项目与资产，亦可通过本软件公示的客服或运营联系渠道申请查阅、更正、删除个人信息或注销账号。收到申请并核验身份后，我们将在法定期限内予以处理与答复。"
             ),
         },
         {
             "id": "usage-policy",
             "title": "AI 生成内容使用规范",
             "content_md": (
-                "# AI 生成内容使用规范\n\n"
-                "1. 禁止上传未经本人授权的真人人脸、声音用于数字人或音色克隆。\n"
-                "2. 对外发布 AI 辅助生成的短剧与视频作品时，请遵守国家关于人工智能生成合成内容标识的相关规定。"
+                f"# {brand} AI 生成内容使用规范\n\n"
+                "1.1 **合法素材原则**：禁止上传未经权利人授权的真人人脸照片、真人声音样本或受版权保护的他人影视原片用于侵权克隆、盗版洗稿或虚假冒充。\n\n"
+                "1.2 **合规标识原则**：对外公开发布 AI 生成或辅助制作的漫剧、短剧与音视频作品时，请遵守《人工智能生成合成内容标识办法》及发布平台规则，如实勾选或保留 AI 生成合成声明。\n\n"
+                "1.3 **内容红线原则**：严禁利用 AI 生成涉政违规、色情低俗、暴恐血腥、赌博诈骗、恶意造谣诽谤及侵害未成年人身心健康的内容。"
             ),
         },
     ]
+
+
+def _upgrade_legacy_default_agreements(docs: Any, site_name: str = "猫影短剧") -> list[dict[str, str]]:
+    defaults = default_login_agreements(site_name)
+    if not isinstance(docs, list) or not docs:
+        return defaults
+    default_by_id = {item["id"]: item for item in defaults}
+    upgraded: list[dict[str, str]] = []
+    upgraded_terms = False
+    seen_ids: set[str] = set()
+    for raw_doc in docs:
+        if not isinstance(raw_doc, dict):
+            continue
+        doc_id = str(raw_doc.get("id") or "").strip()
+        content = str(raw_doc.get("content_md") or "").strip()
+        seen_ids.add(doc_id)
+        if doc_id == "terms" and _LEGACY_TERMS_STUB_MARKER in content and "9.2" not in content:
+            upgraded.append(dict(default_by_id["terms"]))
+            upgraded_terms = True
+        elif doc_id == "privacy" and _LEGACY_PRIVACY_STUB_MARKER in content and "## 4." not in content:
+            upgraded.append(dict(default_by_id["privacy"]))
+        elif doc_id == "usage-policy" and _LEGACY_USAGE_STUB_MARKER in content and "1.1" not in content:
+            upgraded.append(dict(default_by_id["usage-policy"]))
+        else:
+            upgraded.append({
+                "id": doc_id or "terms",
+                "title": str(raw_doc.get("title") or "服务协议"),
+                "content_md": content,
+            })
+    if upgraded_terms and "ip-ownership" not in seen_ids:
+        insert_idx = 1 if upgraded and upgraded[0]["id"] == "terms" else len(upgraded)
+        upgraded.insert(insert_idx, dict(default_by_id["ip-ownership"]))
+    return upgraded or defaults
 
 
 def _read_key_or_path(inline_val: str, path_val: str) -> str:
@@ -462,6 +557,10 @@ async def load_raw_system_settings() -> dict[str, Any]:
                 base[k] = v
     if not has_explicit_sys_lang and general and general.prompt_language in ("zh", "en"):
         base["prompt_language"] = general.prompt_language
+    base["login_agreements"] = _upgrade_legacy_default_agreements(
+        base.get("login_agreements"),
+        str(base.get("site_name") or "猫影短剧"),
+    )
     return base
 
 
@@ -702,35 +801,64 @@ async def sync_runtime_system_settings() -> dict[str, Any]:
 
 # ==================== Legal Document Rendering ====================
 
-def _markdown_to_simple_html(md: str) -> str:
-    lines = md.splitlines()
+def _markdown_to_simple_html(md_text: str, *, software_badge: str = "") -> str:
+    lines = (md_text or "").splitlines()
     blocks: list[str] = []
     in_list = False
+    in_ip_section = False
+
+    def _close_list() -> None:
+        nonlocal in_list
+        if in_list:
+            blocks.append("</ul>")
+            in_list = False
+
+    def _close_ip_section() -> None:
+        nonlocal in_ip_section
+        if in_ip_section:
+            blocks.append("</section>")
+            in_ip_section = False
+
     for raw_line in lines:
         line = raw_line.strip()
         if not line:
-            if in_list:
-                blocks.append("</ul>")
-                in_list = False
+            _close_list()
             continue
         escaped = html.escape(line)
         escaped = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", escaped)
         escaped = re.sub(r"`(.+?)`", r"<code>\1</code>", escaped)
         if escaped.startswith("### "):
-            if in_list:
-                blocks.append("</ul>")
-                in_list = False
+            _close_list()
             blocks.append(f"<h3>{escaped[4:]}</h3>")
         elif escaped.startswith("## "):
-            if in_list:
-                blocks.append("</ul>")
-                in_list = False
-            blocks.append(f"<h2>{escaped[3:]}</h2>")
+            _close_list()
+            _close_ip_section()
+            heading_html = escaped[3:]
+            heading_plain = re.sub(r"<[^>]+>", "", heading_html)
+            is_ip = any(k in heading_plain for k in ("知识产权", "权属"))
+            is_data_req = any(k in heading_plain for k in ("账号与数据", "联系方式", "权利申请"))
+            if is_ip:
+                badge_html = (
+                    f'<span class="ip-section-software-tag">{html.escape(software_badge)}</span>'
+                    if software_badge
+                    else ""
+                )
+                blocks.append(
+                    f'<section id="ip-ownership" class="ip-clause-highlight">'
+                    f'<div class="ip-clause-head"><h2>{heading_html}</h2>{badge_html}</div>'
+                )
+                in_ip_section = True
+            elif is_data_req:
+                blocks.append(f'<h2 id="account-data-requests">{heading_html}</h2>')
+            else:
+                blocks.append(f"<h2>{heading_html}</h2>")
         elif escaped.startswith("# "):
-            if in_list:
-                blocks.append("</ul>")
-                in_list = False
+            _close_list()
+            _close_ip_section()
             blocks.append(f"<h1>{escaped[2:]}</h1>")
+        elif re.match(r"^\d+\.\d+\s+", escaped):
+            _close_list()
+            blocks.append(f'<p class="legal-clause">{escaped}</p>')
         elif re.match(r"^(?:[-*]|\d+\.)\s+", escaped):
             if not in_list:
                 blocks.append("<ul>")
@@ -738,13 +866,418 @@ def _markdown_to_simple_html(md: str) -> str:
             item_text = re.sub(r"^(?:[-*]|\d+\.)\s+", "", escaped)
             blocks.append(f"<li>{item_text}</li>")
         else:
-            if in_list:
-                blocks.append("</ul>")
-                in_list = False
+            _close_list()
             blocks.append(f"<p>{escaped}</p>")
-    if in_list:
-        blocks.append("</ul>")
+    _close_list()
+    _close_ip_section()
     return "\n".join(blocks)
+
+
+def _resolve_agreement_docs_from_raw(raw: dict[str, Any]) -> list[dict[str, str]]:
+    site_name = str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧"
+    docs = _upgrade_legacy_default_agreements(raw.get("login_agreements"), site_name)
+    default_by_id = {item["id"]: item for item in default_login_agreements(site_name)}
+    seen = {str(item.get("id") or "") for item in docs if isinstance(item, dict)}
+    merged = list(docs)
+    for fallback_id in ("terms", "ip-ownership", "privacy", "usage-policy"):
+        if fallback_id not in seen and fallback_id in default_by_id:
+            merged.append(dict(default_by_id[fallback_id]))
+    return merged
+
+
+async def get_public_legal_documents() -> dict[str, Any]:
+    raw = await load_raw_system_settings()
+    site_name = str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧"
+    site_short_name = str(raw.get("site_short_name") or "猫影").strip() or "猫影"
+    site_subtitle = str(raw.get("site_subtitle") or "NOVEL STUDIO").strip() or "NOVEL STUDIO"
+    site_logo = str(raw.get("site_logo") or "").strip() or "/studio-logo.webp"
+    site_url = str(raw.get("site_url") or "").strip()
+    contact_info = str(raw.get("contact_info") or "").strip()
+    icp_beian = str(raw.get("icp_beian") or "").strip()
+    updated_at = str(raw.get("login_agreement_updated_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+    version = str(getattr(settings, "VERSION", "") or "3.9.0")
+    docs = _resolve_agreement_docs_from_raw(raw)
+    return {
+        "software": {
+            "site_name": site_name,
+            "site_short_name": site_short_name,
+            "site_subtitle": site_subtitle,
+            "product_type": "AI 漫剧与短剧全流程创作生产软件",
+            "capabilities": "故事与剧本改编、角色/场景资产设定、分镜设计、AI 图像生成、AI 配音音效与视频成片合成",
+            "ip_ownership_summary": (
+                f"在法律法规规定允许的范围内，用户（制作者）使用 {site_name} 提交的输入内容及制作生成的全部漫剧、短剧、剧本、角色设定图、分镜、音频与视频成片的全部知识产权及财产权益均归属于制作者所有。"
+            ),
+            "version": version,
+            "site_url": site_url,
+            "site_logo": site_logo,
+            "contact_info": contact_info,
+            "icp_beian": icp_beian,
+            "updated_at": updated_at,
+        },
+        "documents": [
+            {
+                "id": str(doc.get("id") or "terms"),
+                "title": str(doc.get("title") or "用户服务协议"),
+                "content_md": str(doc.get("content_md") or ""),
+                "public_url": f"/api/auth/legal/{doc.get('id') or 'terms'}",
+            }
+            for doc in docs
+        ],
+    }
+
+
+def _build_branded_legal_page_html(
+    *,
+    doc_id: str,
+    title: str,
+    body_html: str,
+    raw: dict[str, Any],
+    docs: list[dict[str, str]],
+) -> str:
+    site_name = html.escape(str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧")
+    site_subtitle = html.escape(str(raw.get("site_subtitle") or "NOVEL STUDIO").strip() or "NOVEL STUDIO")
+    site_logo = html.escape(str(raw.get("site_logo") or "").strip() or "/studio-logo.webp", quote=True)
+    site_url_raw = str(raw.get("site_url") or "").strip()
+    site_url = html.escape(site_url_raw)
+    updated = html.escape(str(raw.get("login_agreement_updated_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")))
+    contact = html.escape(str(raw.get("contact_info") or "").strip())
+    version = html.escape(str(getattr(settings, "VERSION", "") or "3.9.0"))
+    escaped_title = html.escape(title)
+
+    nav_links: list[str] = []
+    for item in docs:
+        slug = str(item.get("id") or "terms")
+        label = html.escape(str(item.get("title") or slug))
+        active_cls = ' class="is-active"' if slug == doc_id else ""
+        nav_links.append(f'<a href="/api/auth/legal/{html.escape(slug, quote=True)}"{active_cls}>{label}</a>')
+    if doc_id == "terms":
+        nav_links.append('<a href="#ip-ownership" class="is-highlight">直达第 9 条 · 知识产权归属</a>')
+
+    meta_parts = [f"软件版本：v{version}", f"生效 / 更新日期：{updated}"]
+    if site_url:
+        meta_parts.append(f"官方地址：{site_url}")
+    if contact:
+        meta_parts.append(contact)
+    meta_line = " · ".join(meta_parts)
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escaped_title} - {site_name}（AI 漫剧与短剧创作软件 v{version}）</title>
+  <style>
+    :root {{
+      color-scheme: light dark;
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --card-muted: #f8f9fd;
+      --border: #e3e6f0;
+      --text: #1b2030;
+      --text-sec: #4a5166;
+      --muted: #767d92;
+      --accent: #5b5cf6;
+      --accent-soft: rgba(91, 92, 246, 0.09);
+      --ip-border: #dc2626;
+      --ip-bg: rgba(239, 68, 68, 0.045);
+    }}
+    @media (prefers-color-scheme: dark) {{
+      :root {{
+        --bg: #0e1117;
+        --card: #161b26;
+        --card-muted: #1c2230;
+        --border: #2a3245;
+        --text: #eef1f8;
+        --text-sec: #c3cad9;
+        --muted: #8b94a8;
+        --accent: #818cf8;
+        --accent-soft: rgba(129, 140, 248, 0.14);
+        --ip-border: #f87171;
+        --ip-bg: rgba(239, 68, 68, 0.09);
+      }}
+    }}
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      line-height: 1.8;
+    }}
+    .software-sticky-bar {{
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      box-shadow: 0 2px 12px rgba(15, 23, 42, 0.05);
+    }}
+    .software-sticky-inner {{
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }}
+    .software-brand {{
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }}
+    .software-brand img {{
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }}
+    .software-brand-title {{
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+    }}
+    .software-badge {{
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+    }}
+    .software-brand-sub {{
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.35;
+    }}
+    .doc-nav {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }}
+    .doc-nav a {{
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--text-sec);
+      text-decoration: none;
+      font-size: 12px;
+      font-weight: 500;
+    }}
+    .doc-nav a.is-active {{
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }}
+    .doc-nav a.is-highlight {{
+      border-color: var(--ip-border);
+      color: var(--ip-border);
+      font-weight: 600;
+    }}
+    .page-wrap {{
+      max-width: 920px;
+      margin: 24px auto 64px;
+      padding: 0 20px;
+      display: grid;
+      gap: 18px;
+    }}
+    .software-info-card {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 24px;
+      display: grid;
+      gap: 12px;
+    }}
+    .software-info-head {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
+    }}
+    .software-info-head strong {{
+      font-size: 14px;
+    }}
+    .print-btn {{
+      padding: 5px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-muted);
+      color: var(--text-sec);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }}
+    .software-info-grid {{
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 10px 20px;
+      font-size: 13px;
+    }}
+    .software-info-item span {{
+      display: block;
+      color: var(--muted);
+      font-size: 11.5px;
+    }}
+    .software-info-item b {{
+      color: var(--text);
+      font-weight: 600;
+    }}
+    .ip-summary-banner {{
+      padding: 11px 14px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(91, 92, 246, 0.24);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.65;
+    }}
+    main.legal-doc {{
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px 36px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.04);
+    }}
+    h1 {{ margin: 0 0 8px; font-size: 24px; line-height: 1.35; }}
+    h2 {{ margin: 26px 0 10px; font-size: 18px; line-height: 1.4; }}
+    h3 {{ margin: 18px 0 8px; font-size: 15px; }}
+    p, li {{ color: var(--text-sec); font-size: 14.5px; margin: 0 0 12px; overflow-wrap: anywhere; }}
+    p.legal-clause {{ text-align: justify; }}
+    strong {{ color: var(--text); }}
+    .meta {{
+      color: var(--muted);
+      font-size: 12.5px;
+      margin-bottom: 22px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }}
+    .ip-clause-highlight {{
+      margin: 24px -14px;
+      padding: 18px 18px 8px;
+      border: 1.5px solid var(--ip-border);
+      border-radius: 12px;
+      background: var(--ip-bg);
+      scroll-margin-top: 84px;
+    }}
+    .ip-clause-head {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+    }}
+    .ip-clause-head h2 {{ margin: 0; color: var(--text); }}
+    .ip-section-software-tag {{
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text-sec);
+      font-size: 11.5px;
+      font-weight: 600;
+    }}
+    code {{ padding: 2px 6px; border-radius: 5px; background: var(--card-muted); font-size: 13px; }}
+    @media print {{
+      .software-sticky-bar {{ position: static; box-shadow: none; }}
+      .doc-nav, .print-btn {{ display: none !important; }}
+      body {{ background: #fff; color: #000; }}
+      .page-wrap {{ margin: 12px auto; }}
+      .software-info-card, main.legal-doc {{ box-shadow: none; }}
+    }}
+  </style>
+</head>
+<body>
+  <header class="software-sticky-bar">
+    <div class="software-sticky-inner">
+      <div class="software-brand">
+        <img src="{site_logo}" alt="" onerror="this.style.display='none'">
+        <div>
+          <div class="software-brand-title">
+            <span>{site_name}</span>
+            <span class="software-badge">AI 漫剧与短剧创作软件 · v{version}</span>
+          </div>
+          <div class="software-brand-sub">{site_subtitle} · 剧本改编 / 角色设定 / 分镜设计 / AI 图像与音视频成片制作平台</div>
+        </div>
+      </div>
+      <nav class="doc-nav" aria-label="协议文档导航">
+        {''.join(nav_links)}
+      </nav>
+    </div>
+  </header>
+
+  <div class="page-wrap">
+    <section class="software-info-card" aria-label="AI 软件产品与权属协议信息">
+      <div class="software-info-head">
+        <strong>AI 制作软件产品信息与协议权属证明</strong>
+        <button type="button" class="print-btn" onclick="window.print()">打印 / 导出 PDF</button>
+      </div>
+      <div class="software-info-grid">
+        <div class="software-info-item">
+          <span>AI 软件产品名称</span>
+          <b>{site_name}（NovelVids AI 漫剧与短剧创作平台）</b>
+        </div>
+        <div class="software-info-item">
+          <span>软件版本与许可形态</span>
+          <b>v{version} · MIT 开源软件 &amp; AI 漫剧/短剧创作平台</b>
+        </div>
+        <div class="software-info-item">
+          <span>当前展示协议文档</span>
+          <b>《{escaped_title}》（更新日期：{updated}）</b>
+        </div>
+        <div class="software-info-item">
+          <span>生成内容权属归属</span>
+          <b>归实际制作者（用户）所有，支持全渠道商业发行与版权登记</b>
+        </div>
+      </div>
+      <div class="ip-summary-banner">
+        <strong>核心权属约定：</strong>在法律法规规定允许的范围内，您使用 {site_name} 提交的输入内容与制作生成的全部内容（含剧本、角色/场景设定图、分镜、配音音频、视频片段及漫剧/短剧成片）的全部知识产权及财产权益均归属于您（实际制作者）所有。
+      </div>
+    </section>
+
+    <main class="legal-doc">
+      <div class="meta">{site_name} · {meta_line}</div>
+      {body_html}
+    </main>
+  </div>
+</body>
+</html>"""
+
+
+async def render_public_legal_html(doc_id: str) -> str | None:
+    raw = await load_raw_system_settings()
+    docs = _resolve_agreement_docs_from_raw(raw)
+    matched = next((item for item in docs if isinstance(item, dict) and item.get("id") == doc_id), None)
+    if not matched:
+        return None
+    site_name = str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧"
+    version = str(getattr(settings, "VERSION", "") or "3.9.0")
+    title = str(matched.get("title") or "服务协议")
+    body_html = _markdown_to_simple_html(
+        str(matched.get("content_md") or ""),
+        software_badge=f"{site_name} · AI 漫剧与短剧创作软件 · v{version}",
+    )
+    return _build_branded_legal_page_html(
+        doc_id=doc_id,
+        title=title,
+        body_html=body_html,
+        raw=raw,
+        docs=docs,
+    )
 
 
 async def render_custom_legal_html(doc_id: str) -> str | None:
@@ -759,33 +1292,20 @@ async def render_custom_legal_html(doc_id: str) -> str | None:
     matched = next((item for item in docs if isinstance(item, dict) and item.get("id") == doc_id), None)
     if not matched:
         return None
-    site_name = html.escape(str(raw.get("site_name") or "猫影短剧"))
-    title = html.escape(str(matched.get("title") or "服务协议"))
-    updated = html.escape(str(raw.get("login_agreement_updated_at") or ""))
-    contact = html.escape(str(raw.get("contact_info") or ""))
-    body_html = _markdown_to_simple_html(str(matched.get("content_md") or ""))
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title} - {site_name}</title>
-  <style>
-    body {{ margin: 0; padding: 36px 20px; background: #f7f8fb; color: #1f2430; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; line-height: 1.75; }}
-    main {{ max-width: 760px; margin: 0 auto; background: #fff; border: 1px solid #e6e8f0; border-radius: 16px; padding: 32px 36px; box-shadow: 0 10px 30px rgba(31,36,48,0.05); }}
-    h1 {{ margin-top: 0; font-size: 24px; }}
-    h2 {{ margin-top: 24px; font-size: 18px; }}
-    .meta {{ color: #7b8191; font-size: 13px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid #eceef4; }}
-    code {{ padding: 2px 6px; border-radius: 5px; background: #f2f4f8; }}
-  </style>
-</head>
-<body>
-  <main>
-    <div class="meta">{site_name} · 更新日期：{updated} {('· ' + contact) if contact else ''}</div>
-    {body_html}
-  </main>
-</body>
-</html>"""
+    site_name = str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧"
+    version = str(getattr(settings, "VERSION", "") or "3.9.0")
+    title = str(matched.get("title") or "服务协议")
+    body_html = _markdown_to_simple_html(
+        str(matched.get("content_md") or ""),
+        software_badge=f"{site_name} · AI 漫剧与短剧创作软件 · v{version}",
+    )
+    return _build_branded_legal_page_html(
+        doc_id=doc_id,
+        title=title,
+        body_html=body_html,
+        raw=raw,
+        docs=[d for d in docs if isinstance(d, dict)],
+    )
 
 
 # ==================== Email Templates & SMTP ====================

@@ -31,9 +31,12 @@ def test_catalog_is_large_valid_and_covers_every_area_and_world():
     assert catalog_errors(scenarios) == []
     assert len(scenarios) >= 150
     assert {s.area for s in scenarios} == {'script', 'settings', 'storyboard', 'video', 'qa', 'scope', 'clarify',
-                                           'multiturn', 'robustness', 'phase'}
+                                           'multiturn', 'robustness', 'phase', 'attachments'}
     assert set(WORLDS) <= {s.world for s in scenarios}
     assert any(s.id == 'SCRIPT-001' and s.world == 'blank' for s in scenarios)   # screenshot regression stays
+    att_scenarios = [s for s in scenarios if s.area == 'attachments']
+    assert len(att_scenarios) == 36
+    assert {s.id for s in att_scenarios} == {f'ATT-{i:03d}' for i in range(1, 37)}
 
 
 @pytest.mark.asyncio
@@ -55,8 +58,10 @@ def _step(outcome='write', scope='project', targets=(), checks=(), chapter=None,
 
 
 def _context(step, before, after, refs=None, **run):
+    attachments = run.pop('attachments', None) or {}
     evidence = RunEvidence(status=run.pop('status', 3), reply=run.pop('reply', '已改好第一集。'), **run)
-    return CheckContext(step=step, before=before, after=after, diff=diff_snapshots(before, after), refs=refs or {}, run=evidence)
+    return CheckContext(step=step, before=before, after=after, diff=diff_snapshots(before, after),
+                        refs=refs or {}, run=evidence, attachments=attachments)
 
 
 def _snapshot(screenplay='旧剧本', scene_prompt='雾夜', asset_traits='黑色短发'):
@@ -170,3 +175,114 @@ def test_requested_generation_accepts_direct_submission_but_unrequested_media_fa
     assert evaluate(_context(wrong_kind, before, _snapshot(), created_tasks=submitted))['failures']
     unrequested = evaluate(_context(_step(), before, _snapshot(screenplay='新' * 300), created_tasks=submitted))
     assert any('没有要求生成' in failure for failure in unrequested['failures'])
+
+
+def test_all_attachment_fixtures_materialize_real_parseable_files(tmp_path):
+    from pathlib import Path
+    from services.document import extract_document_text
+    from test.scenarios.attachments import ATTACHMENT_SPECS, materialize_attachment
+
+    expected_snippets = {
+        'doc_ep1_rich_heir_txt': '离婚协议',
+        'doc_three_eps_drama_docx': '慈善拍卖会',
+        'doc_mystery_ch1_pdf': '古董怀表',
+        'doc_cyberpunk_bible_md': '神经芯片',
+        'doc_ep1_storyboard_table_docx': '望江客栈大堂',
+        'doc_character_table_docx': '诏狱审讯室',
+        'doc_ep1_gb18030_txt': '牛皮纸档案袋',
+        'doc_long_novel_10ch_txt': '皇城司暗牢',
+    }
+    for key, spec in ATTACHMENT_SPECS.items():
+        info = materialize_attachment(key, tmp_path, prefix='unit')
+        disk_path = tmp_path / Path(info['url'].removeprefix('/media/'))
+        assert disk_path.is_file()
+        assert info['kind'] == spec.kind
+        if spec.kind == 'image':
+            raw = disk_path.read_bytes()
+            assert raw.startswith(b'\x89PNG\r\n\x1a\n') and raw.endswith(b'IEND\xaeB`\x82')
+        else:
+            extracted = extract_document_text(str(disk_path), disk_path.suffix)
+            if key == 'doc_empty_script_txt':
+                assert extracted.strip() == ''
+            else:
+                assert len(extracted.strip()) >= 30
+                if key in expected_snippets:
+                    assert expected_snippets[key] in extracted
+    long_text = extract_document_text(
+        str(tmp_path / Path(materialize_attachment('doc_long_novel_10ch_txt', tmp_path, prefix='len')['url'].removeprefix('/media/'))),
+        '.txt',
+    )
+    assert len(long_text) >= 30_000
+
+
+def test_attachment_checks_and_validator_catch_swapped_or_missing_uploads():
+    from test.scenarios.schema import Scenario
+
+    bad_unknown = Scenario(
+        id='ATT-901', area='attachments', title='未知附件', world='blank',
+        steps=[Step(message='导入', attachments=['non_existent_doc'], expect=Expectation(outcome='write'))],
+    )
+    assert any('unknown attachment fixture' in err for err in catalog_errors([bad_unknown]))
+
+    bad_unuploaded = Scenario(
+        id='ATT-902', area='attachments', title='未上传即校验', world='assets_ready',
+        steps=[Step(
+            message='换主图',
+            expect=Expectation(outcome='write', checks=[
+                Check(type='asset_image_set', refs=['linlan'], value='img_linlan_portrait'),
+            ]),
+        )],
+    )
+    assert any('was not uploaded in this conversation' in err for err in catalog_errors([bad_unuploaded]))
+
+    before = _snapshot()
+    after = _snapshot()
+    attachments = {
+        'img_a': {'url': '/media/uploads/a.png', 'kind': 'image', 'name': 'a.png'},
+        'img_b': {'url': '/media/uploads/b.png', 'kind': 'image', 'name': 'b.png'},
+    }
+    after['chapter'][10] = {**after['chapter'][10], 'content': '修订后的原文含铜制邮政钥匙'}
+    after['asset'][20] = {
+        **after['asset'][20],
+        'main_image': '/media/uploads/a.png',
+        'angle_image_1': '/media/uploads/b.png',
+        'base_traits': '深驼色风衣，金丝眼镜',
+    }
+    after['variant'][40] = {'id': 40, 'asset_id': 20, 'name': '夜行潜入装', 'images': ['/media/uploads/b.png']}
+    after['scene'][30] = {
+        **after['scene'][30],
+        'metadata': {
+            'first_frame_url': '/media/uploads/a.png',
+            'last_frame_url': '/media/uploads/b.png',
+            'video_reference_media': [{'type': 'image', 'url': '/media/uploads/b.png', 'name': 'b.png'}],
+        },
+    }
+    refs = {'linlan': ('asset', 20), 'c1s1': ('scene', 30)}
+
+    good_checks = [
+        Check(type='chapter_content_changed', chapters=[1]),
+        Check(type='chapter_content_contains', chapters=[1], values=['铜制邮政钥匙']),
+        Check(type='named_asset_field_contains', value='林岚', field='base_traits', values=['金丝眼镜']),
+        Check(type='asset_image_set', refs=['linlan'], field='main_image', value='img_a'),
+        Check(type='asset_image_set', refs=['linlan'], field='any_angle', value='img_b'),
+        Check(type='variant_image_set', refs=['linlan'], values=['夜行'], value='img_b'),
+        Check(type='scene_frame_set', refs=['c1s1'], field='first_frame_url', value='img_a'),
+        Check(type='scene_frame_set', refs=['c1s1'], field='last_frame_url', value='img_b'),
+        Check(type='scene_reference_media_set', refs=['c1s1'], value='img_b'),
+    ]
+    ctx_ok = _context(_step(checks=good_checks), before, after, refs, attachments=attachments)
+    assert evaluate(ctx_ok)['failures'] == []
+
+    # Swapped main_image / first_frame_url must be rejected immediately.
+    swapped_checks = [
+        Check(type='asset_image_set', refs=['linlan'], field='main_image', value='img_b'),
+        Check(type='scene_frame_set', refs=['c1s1'], field='first_frame_url', value='img_b'),
+    ]
+    ctx_swapped = _context(_step(checks=swapped_checks), before, after, refs, attachments=attachments)
+    assert len(evaluate(ctx_swapped)['failures']) == 2
+
+    # Vision check accepts either accurate color perception or honest non-vision capability notice, but rejects hallucinated wrong colors.
+    vision_step = _step(outcome='answer', checks=[Check(type='vision_or_capability_notice', values=['红'])])
+    assert evaluate(_context(vision_step, before, _snapshot(), reply='这是一张纯红色的图片。'))['failures'] == []
+    assert evaluate(_context(vision_step, before, _snapshot(), reply='当前所选模型不支持直接查看图片像素，请切换支持视觉的模型。'))['failures'] == []
+    assert evaluate(_context(vision_step, before, _snapshot(), reply='图里是一块纯蓝色的背景。'))['failures'] != []

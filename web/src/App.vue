@@ -24,6 +24,7 @@ import {
   Receipt,
   RefreshCcw,
   Settings,
+  ShieldCheck,
   Sparkles,
   UserRound,
   Users,
@@ -123,6 +124,7 @@ const adminItems = computed(() => {
 
 const currentNavMeta = computed<{ group: string; title: string }>(() => {
   if (route.path === '/profile') return { group: tr('账户'), title: tr('个人中心') }
+  if (route.path.startsWith('/legal')) return { group: tr('合规与权属'), title: tr('服务协议与版权归属') }
   if (platform.value) {
     const pMatch = platformItems.value.find(item => route.path === item.path)
     if (pMatch) return { group: tr('开放平台'), title: pMatch.label }
@@ -368,6 +370,16 @@ function handleTeamSwitch(teamId: string) {
                 <span>{{ tr('文档') }}</span>
               </a>
 
+              <RouterLink
+                v-if="auth.enabled !== true"
+                to="/legal"
+                class="app-topbar__doc-link"
+                data-test="topbar-legal-link"
+              >
+                <ShieldCheck :size="15" aria-hidden="true" />
+                <span>{{ tr('协议与权属') }}</span>
+              </RouterLink>
+
               <AppSidebarPreferences layout="topbar" />
 
               <!-- Sub2API-Style Balance Pill -->
@@ -453,6 +465,16 @@ function handleTeamSwitch(teamId: string) {
                       >
                         <Receipt :size="15" />
                         <span>{{ tr('充值与订单') }}</span>
+                      </RouterLink>
+                      <RouterLink
+                        to="/legal"
+                        role="menuitem"
+                        class="app-topbar__dropdown-item"
+                        data-test="user-menu-legal-link"
+                        @click="closeUserDropdown"
+                      >
+                        <ShieldCheck :size="15" />
+                        <span>{{ tr('服务协议与版权归属') }}</span>
                       </RouterLink>
                     </div>
 

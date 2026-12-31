@@ -52,3 +52,15 @@ it('closes only the picker on Escape and retains selection', async () => {
   expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   wrapper.unmount()
 })
+
+it('emits uploadFiles and closes popover when uploading scripts or reference images from the plus menu', async () => {
+  const wrapper = mount(AgentTargetPicker, { props: { ...props, attachmentCount: 2 } })
+  expect(wrapper.get('.agent-target-trigger__count').text()).toBe('3')
+  const docInput = wrapper.get('input[accept=".txt,.md,.docx,.pdf"]')
+  const file = new File(['第1集 测试剧本'], '第1集剧本.txt', { type: 'text/plain' })
+  Object.defineProperty(docInput.element, 'files', { value: [file], configurable: true })
+  await docInput.trigger('change')
+  expect(wrapper.emitted('uploadFiles')?.[0]?.[0]).toEqual([file])
+  expect(wrapper.emitted('update:open')?.at(-1)).toEqual([false])
+  wrapper.unmount()
+})

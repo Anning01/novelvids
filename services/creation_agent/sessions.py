@@ -40,6 +40,7 @@ async def agent_models(ctx: AuthContext):
 
 async def chapter_extraction_from_chat(conversation, request, ctx):
     if (request.write_scope != 'chapter' or not request.chapter_id or request.targets
+            or getattr(request, 'attachments', None)
             or request.production_intents or request.plan_confirmation or request.resume_from_task_id):
         return None
     command = request.message.casefold().strip().rstrip('。！!.').strip()
@@ -162,6 +163,8 @@ class AgentSessions:
             payload.pop('plan_confirmation', None)
         if not request.focus_targets:
             payload.pop('focus_targets', None)
+        if not request.attachments:
+            payload.pop('attachments', None)
         if request.workspace_context is None:
             payload.pop('workspace_context', None)
         if 'write_scope' not in request.model_fields_set:

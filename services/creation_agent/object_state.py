@@ -42,6 +42,29 @@ async def object_state(target) -> dict:
     return {name: deepcopy(getattr(target, name)) for name in ('name', 'description', 'base_traits', 'chapter_numbers')}
 
 
+def media_undo_state(target) -> dict:
+    """Media-only fields excluded from `object_state` (so storyboard text hashes stay stable), tracked for undo."""
+    if isinstance(target, Asset):
+        return {
+            'main_image': target.main_image,
+            'angle_image_1': target.angle_image_1,
+            'angle_image_2': target.angle_image_2,
+            'image_source': target.image_source,
+        }
+    if isinstance(target, AssetVariant):
+        return {'images': deepcopy(target.images or [])}
+    if isinstance(target, Scene):
+        meta = target.metadata if isinstance(target.metadata, dict) else {}
+        return {
+            'scene_media_metadata': {
+                'first_frame_url': meta.get('first_frame_url'),
+                'last_frame_url': meta.get('last_frame_url'),
+                'video_reference_media': deepcopy(meta.get('video_reference_media')),
+            }
+        }
+    return {}
+
+
 def _persisted_ts(value):
     return localtime(value) if isinstance(value, datetime) and value.tzinfo else value
 
@@ -84,7 +107,17 @@ async def write_fields(objects: CreationObjects, target, fields: dict):
         if 'asset_ids' in values:
             await objects.bind_assets(target, values.pop('asset_ids'))
         if 'variant_bindings' in values:
-            values['metadata'] = {**(target.metadata or {}), 'asset_variant_ids': values.pop('variant_bindings')}
+            values['metadata'] = {**(values.get('metadata') or target.metadata or {}), 'asset_variant_ids': values.pop('variant_bindings')}
+        if 'scene_media_metadata' in values:
+            media_patch = values.pop('scene_media_metadata') or {}
+            next_meta = dict(values.get('metadata') or target.metadata or {})
+            for m_key in ('first_frame_url', 'last_frame_url', 'video_reference_media'):
+                if m_key in media_patch:
+                    if media_patch[m_key] is None:
+                        next_meta.pop(m_key, None)
+                    else:
+                        next_meta[m_key] = deepcopy(media_patch[m_key])
+            values['metadata'] = next_meta
     if values:
         values['updated_at'] = datetime.now(timezone.utc)
         if isinstance(target, (Chapter, Novel)):

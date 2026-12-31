@@ -13,7 +13,7 @@ const { push, scrollToBottom } = vi.hoisted(() => ({ push: vi.fn(), scrollToBott
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('./api', () => ({ agentApi: { promptStatus: vi.fn(), capabilities: vi.fn(), conversations: vi.fn(), history: vi.fn(), snapshot: vi.fn() }, runSubscription: vi.fn() }))
 vi.mock('./skillsApi', () => ({ skillsApi: { list: vi.fn(), detail: vi.fn(), models: vi.fn(), create: vi.fn(), update: vi.fn(), setDefault: vi.fn(), importGithub: vi.fn() } }))
-vi.mock('@/api', () => ({ api: { assets: vi.fn(), scenes: vi.fn(), scene: vi.fn() }, getAuthToken: () => null, getActiveTeamId: () => null }))
+vi.mock('@/api', () => ({ api: { assets: vi.fn(), scenes: vi.fn(), scene: vi.fn(), upload: vi.fn() }, getAuthToken: () => null, getActiveTeamId: () => null }))
 vi.mock('element-plus', () => ({ ElPopover: defineComponent({ props: ['visible'], emits: ['update:visible'], template: `<div><div @click="$emit('update:visible', !visible)"><slot name="reference" /></div><slot v-if="visible" /></div>` }) }))
 vi.mock('vue-element-plus-x', () => ({
   BubbleList: defineComponent({ props: ['list'], setup(_, { expose }) { expose({ scrollToBottom }) }, template: '<div><div v-for="item in list" :key="item.id"><slot name="content" :item="item"/><slot name="footer" :item="item"/></div></div>' }),
@@ -931,6 +931,61 @@ it.each(['light', 'dark'])('renders inline input-to-output image comparison card
       path: '/create/short-drama/manual/7',
       query: { chapter: 3, asset: 88, variant: undefined },
     })
+  } finally {
+    wrapper.unmount()
+    delete document.documentElement.dataset.appTheme
+  }
+})
+
+it('uploads script and image attachments from the plus menu, renders chips in dark/light themes, and submits them with the run', async () => {
+  vi.mocked(api.upload)
+    .mockResolvedValueOnce({ filename: 'ep2.txt', original_filename: '第2集新稿.txt', content_type: 'text/plain', file_path: '/media/uploads/ep2.txt', url: '/media/uploads/ep2.txt', message: 'ok' })
+    .mockResolvedValueOnce({ filename: 'hero.png', original_filename: '男主定妆.png', content_type: 'image/png', file_path: '/media/uploads/hero.png', url: '/media/uploads/hero.png', message: 'ok' })
+
+  document.documentElement.dataset.appTheme = 'dark'
+  const pinia = createPinia()
+  const wrapper = mount(CreationAgentPanel, { props: { projectId: 7, chapterId: 3 }, global: { plugins: [pinia] } })
+  try {
+    await flushPromises()
+    const store = useCreationAgentStore(pinia)
+    const sendSpy = vi.spyOn(store, 'send').mockResolvedValue(true)
+
+    await wrapper.get('.agent-target-trigger').trigger('click')
+    await flushPromises()
+
+    const docInput = wrapper.get('input[accept=".txt,.md,.docx,.pdf"]')
+    const scriptFile = new File(['第2集 新剧本内容'], '第2集新稿.txt', { type: 'text/plain' })
+    Object.defineProperty(docInput.element, 'files', { value: [scriptFile], configurable: true })
+    await docInput.trigger('change')
+    await flushPromises()
+
+    await wrapper.get('.agent-target-trigger').trigger('click')
+    await flushPromises()
+    const imgInput = wrapper.get('input[accept=".png,.jpg,.jpeg,.webp"]')
+    const imgFile = new File([new Uint8Array([137, 80, 78, 71])], '男主定妆.png', { type: 'image/png' })
+    Object.defineProperty(imgInput.element, 'files', { value: [imgFile], configurable: true })
+    await imgInput.trigger('change')
+    await flushPromises()
+
+    document.documentElement.dataset.appTheme = 'light'
+    await flushPromises()
+
+    const chips = wrapper.findAll('.agent-context-chip.is-attachment')
+    expect(chips).toHaveLength(2)
+    expect(chips.map(c => c.text())).toEqual(['第2集新稿.txt', '男主定妆.png'])
+
+    await wrapper.get('textarea[aria-label="创作要求"]').setValue('用这份稿子替换第 2 集并绑定男主参考图')
+    await wrapper.get('[data-testid="sender"]').trigger('click')
+    await flushPromises()
+
+    expect(sendSpy).toHaveBeenCalledWith(expect.objectContaining({
+      message: '用这份稿子替换第 2 集并绑定男主参考图',
+      attachments: [
+        { kind: 'document', name: '第2集新稿.txt', url: '/media/uploads/ep2.txt', mime_type: 'text/plain' },
+        { kind: 'image', name: '男主定妆.png', url: '/media/uploads/hero.png', mime_type: 'image/png' },
+      ],
+    }))
+    expect(wrapper.findAll('.agent-context-chip.is-attachment')).toHaveLength(0)
   } finally {
     wrapper.unmount()
     delete document.documentElement.dataset.appTheme

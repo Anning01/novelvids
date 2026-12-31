@@ -223,6 +223,8 @@ async def ensure_grouped_model_config_schema() -> None:
             'group_name': 'VARCHAR(120)',
             'group_multiplier': 'REAL',
             'group_description': 'TEXT',
+            'sort_order': 'INT',
+            'popularity_tag': 'VARCHAR(32)',
             'platform_pricing': 'JSON',
             'local_pricing_override': 'INT NOT NULL DEFAULT 0',
         }
@@ -289,6 +291,8 @@ async def ensure_grouped_model_config_schema() -> None:
             "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_name VARCHAR(120);"
             "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_multiplier DOUBLE PRECISION;"
             "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS group_description TEXT;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS sort_order INT;"
+            "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS popularity_tag VARCHAR(32);"
             "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS platform_pricing JSONB;"
             "ALTER TABLE IF EXISTS ai_model_configs ADD COLUMN IF NOT EXISTS local_pricing_override BOOL NOT NULL DEFAULT FALSE;"
             "ALTER TABLE IF EXISTS studio_platform_connection ALTER COLUMN api_key TYPE VARCHAR(256);"

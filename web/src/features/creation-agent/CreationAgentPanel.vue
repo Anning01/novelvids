@@ -9,7 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useRouter } from 'vue-router'
 import { BubbleList } from 'vue-element-plus-x'
 import type { BubbleListInstance } from 'vue-element-plus-x/types/BubbleList'
-import { Bot, RefreshCw, X, BookOpenText, ChevronsUpDown, Blocks, Globe, Eye } from 'lucide-vue-next'
+import { Bot, RefreshCw, X, BookOpenText, ChevronsUpDown, Blocks, Globe, Eye, FileText, LoaderCircle } from 'lucide-vue-next'
 import { api } from '@/api'
 import type { VideoGenerationOptions } from '@/types'
 import AppButton from '@/components/AppButton.vue'
@@ -31,7 +31,7 @@ import AgentActivity from './AgentActivity.vue'
 import AgentRunActivity from './AgentRunActivity.vue'
 import { productionTimeline } from './productionTimeline'
 import { targetKey, useCreationAgentWorkspace, type AgentTargetOption } from './workspace'
-import type { AgentChange, AgentChangeItem, AgentMessage, AgentQueryItem, AgentTarget, ProductionReceipt, PromptTargetStatus } from './types'
+import type { AgentAttachment, AgentChange, AgentChangeItem, AgentMessage, AgentQueryItem, AgentTarget, ProductionReceipt, PromptTargetStatus } from './types'
 
 const props = defineProps<{ projectId: number; chapterId: number; selectedTargets?: AgentTarget[]; workflow?: boolean; floating?: boolean; chapterLabel?: string; suspended?: boolean; phase?: 'script' | 'settings' | 'storyboard' | 'video'; initialConversationId?: number; initialUserText?: string; videoDefaults?: VideoGenerationOptions & { model_config_id: number } }>()
 const emit = defineEmits<{ close: []; changed: [changes: AgentChange[]]; reviewTarget: [target: HTMLElement | null] }>()
@@ -82,6 +82,117 @@ const userSelectedSkill = ref<CreativeSkill | null>(null)
 const userSelectedSkillId = computed<number | undefined>(() => userSelectedSkill.value?.id)
 const skillModalOpen = ref(false)
 const availableSlashSkills = ref<CreativeSkill[]>([])
+
+interface DraftAttachmentItem {
+  id: string
+  kind: 'document' | 'image'
+  name: string
+  status: 'uploading' | 'ready' | 'error'
+  url?: string
+  key?: string | null
+  mimeType?: string | null
+  previewUrl?: string
+}
+
+const DOCUMENT_EXTENSIONS = new Set(['.txt', '.md', '.docx', '.pdf'])
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+const MAX_ATTACHMENTS_PER_TURN = 20
+const MAX_IMAGE_UPLOAD_BYTES = 30 * 1024 * 1024
+const MAX_DOC_UPLOAD_BYTES = 50 * 1024 * 1024
+let attachmentSeq = 0
+
+const pendingAttachments = ref<DraftAttachmentItem[]>([])
+const uploadingAttachments = computed(() => pendingAttachments.value.some(item => item.status === 'uploading'))
+const readyAttachments = computed<AgentAttachment[]>(() =>
+  pendingAttachments.value
+    .filter(item => item.status === 'ready' && Boolean(item.url))
+    .map(item => ({
+      kind: item.kind,
+      name: item.name,
+      url: item.url!,
+      ...(item.key ? { key: item.key } : {}),
+      ...(item.mimeType ? { mime_type: item.mimeType } : {}),
+    })),
+)
+
+function fileExtension(filename: string): string {
+  const dot = filename.lastIndexOf('.')
+  return dot >= 0 ? filename.slice(dot).toLowerCase() : ''
+}
+
+function releaseAttachmentPreview(item: DraftAttachmentItem) {
+  if (item.previewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(item.previewUrl)
+  }
+}
+
+function clearPendingAttachments() {
+  pendingAttachments.value.forEach(releaseAttachmentPreview)
+  pendingAttachments.value = []
+}
+
+function removePendingAttachment(id: string) {
+  if (store.busy || store.submitting) return
+  const idx = pendingAttachments.value.findIndex(item => item.id === id)
+  if (idx >= 0) {
+    releaseAttachmentPreview(pendingAttachments.value[idx]!)
+    pendingAttachments.value.splice(idx, 1)
+  }
+}
+
+async function handleUploadFiles(files: File[]) {
+  if (!writable.value || store.busy || store.submitting || props.suspended) return
+  for (const file of files) {
+    if (pendingAttachments.value.length >= MAX_ATTACHMENTS_PER_TURN) {
+      notice.info(tr('单次最多上传 {p0} 个附件', { p0: MAX_ATTACHMENTS_PER_TURN }))
+      break
+    }
+    const ext = fileExtension(file.name)
+    const isImage = IMAGE_EXTENSIONS.has(ext) || file.type.startsWith('image/')
+    const isDoc = !isImage && DOCUMENT_EXTENSIONS.has(ext)
+    if (!isImage && !isDoc) {
+      notice.error(tr('暂不支持该文件格式：{p0}（支持 TXT、MD、DOCX、PDF、PNG、JPG、WEBP）', { p0: file.name }))
+      continue
+    }
+    const maxBytes = isImage ? MAX_IMAGE_UPLOAD_BYTES : MAX_DOC_UPLOAD_BYTES
+    if (file.size > maxBytes) {
+      notice.error(tr('文件 {p0} 超过大小上限（{p1}MB）', { p0: file.name, p1: Math.round(maxBytes / 1024 / 1024) }))
+      continue
+    }
+    const id = `att-${++attachmentSeq}`
+    const previewUrl = isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? URL.createObjectURL(file)
+      : undefined
+    pendingAttachments.value.push({
+      id,
+      kind: isImage ? 'image' : 'document',
+      name: file.name || (isImage ? 'reference.png' : 'document.txt'),
+      status: 'uploading',
+      mimeType: file.type || null,
+      previewUrl,
+    })
+    void (async () => {
+      try {
+        const uploaded = await api.upload(file)
+        const target = pendingAttachments.value.find(entry => entry.id === id)
+        if (!target) return
+        const resolvedUrl = uploaded.url || uploaded.file_path || ''
+        if (!resolvedUrl) throw new Error(tr('上传未返回有效文件地址'))
+        target.url = resolvedUrl
+        target.key = uploaded.key ?? null
+        target.status = 'ready'
+      } catch (err) {
+        const idx = pendingAttachments.value.findIndex(entry => entry.id === id)
+        if (idx >= 0) {
+          releaseAttachmentPreview(pendingAttachments.value[idx]!)
+          pendingAttachments.value.splice(idx, 1)
+        }
+        notice.error(err instanceof Error ? err.message : tr('上传 {p0} 失败，请重试', { p0: file.name }))
+      }
+    })()
+  }
+  void nextTick(() => composer.value?.focus())
+}
 
 async function loadAvailableSlashSkills() {
   const canWrite = Boolean(store.capabilities?.enabled && store.capabilities.can_write)
@@ -200,7 +311,7 @@ const bubbles = computed(() => productionTimeline(visibleMessages.value).map(mes
   singleProductionResult: singleProductionResult(message),
   paragraphs: singleProductionResult(message) ? [] : message.content.split(/\n\s*\n/).filter(Boolean),
   noStyle: message.role === 'assistant',
-  preview: message.content.replace(/\s+/g, ' ').slice(0, 90) || (message.changes.length ? tr('{p0} 条修改记录', { p0: message.changes.length }) : message.status === 4 ? tr('本轮未完成') : tr('查询与处理记录')),
+  preview: message.content.replace(/\s+/g, ' ').slice(0, 90) || (message.attachments?.length ? tr('{p0} 个附件', { p0: message.attachments.length }) : message.changes.length ? tr('{p0} 条修改记录', { p0: message.changes.length }) : message.status === 4 ? tr('本轮未完成') : tr('查询与处理记录')),
   placement: message.role === 'user' ? 'end' as const : 'start' as const,
   variant: message.role === 'user' ? 'filled' as const : 'borderless' as const,
   maxWidth: '100%', loading: false,
@@ -322,23 +433,32 @@ watch(() => [store.busy, store.changesRevision], () => { if (!store.busy) void r
 watch(pickerOpen, open => { if (open) void refreshTargetStatus() })
 
 async function send(text: string) {
-  if (!text.trim() || !ready.value || store.busy || props.suspended) return
+  const attachments = readyAttachments.value
+  const trimmed = text.trim()
+  if ((!trimmed && !attachments.length) || uploadingAttachments.value || !ready.value || store.busy || props.suspended) return
+  const effectiveMessage = trimmed || (
+    attachments.every(att => att.kind === 'image')
+      ? tr('请查看我上传的参考图片。')
+      : tr('请查看并处理我上传的文档。')
+  )
   const key = draftKey.value
   const scope = writeScope.value === 'read_only' ? 'read_only' : targets.value.length ? 'selected' : effectiveWriteScope.value
   // For a chapter retry, the server can reuse the previous extraction model unless the user picked one.
   const requestedModel = scope === 'chapter' ? workspace.modelId : modelId.value
   const chosenSkill = userSelectedSkill.value
   if (await store.send({
-    message: text.trim(),
+    message: effectiveMessage,
     chapter_id: props.chapterId || null,
     model_config_id: Number(requestedModel) || null,
     ...(chosenSkill ? { skill_id: chosenSkill.id, skill_task: chosenSkill.task } : {}),
     targets: targets.value,
     ...(focusTargets.value.length ? { focus_targets: focusTargets.value } : {}),
+    ...(attachments.length ? { attachments } : {}),
     ...(props.phase ? { workspace_context: { phase: props.phase } } : {}),
     write_scope: scope,
   })) {
     userSelectedSkill.value = null
+    clearPendingAttachments()
     workspace.drafts[key] = ''
     // The first accepted request creates a conversation with its own draft slot.
     workspace.drafts[draftKey.value] = ''
@@ -458,6 +578,7 @@ function refreshVisibleState() {
   void store.refreshConversations().catch(error => notice.error(error instanceof Error ? error.message : tr('加载助手失败')))
 }
 onBeforeUnmount(() => {
+  clearPendingAttachments()
   emit('reviewTarget', null)
   catalogEpoch += 1; statusEpoch += 1
   window.removeEventListener('focus', refreshVisibleState)
@@ -536,6 +657,13 @@ onMounted(() => {
           <progress :value="item.storyReview.story_review_progress.completed" :max="item.storyReview.story_review_progress.total" :aria-label="tr('故事复核进度')" />
           <span>{{ tr('已确认 {p0} / {p1} 项', { p0: item.storyReview.story_review_progress.completed, p1: item.storyReview.story_review_progress.total }) }}</span>
         </div>
+        <div v-if="item.attachments?.length" class="creation-agent-panel__msg-attachments">
+          <span v-for="(att, attIdx) in item.attachments" :key="`${att.url}-${attIdx}`" class="agent-msg-attachment" :class="{ 'is-image': att.kind === 'image' }" :title="att.name">
+            <img v-if="att.kind === 'image'" :src="att.url" :alt="att.name" class="agent-msg-attachment__thumb" />
+            <FileText v-else :size="14" aria-hidden="true" class="agent-msg-attachment__icon" />
+            <span class="agent-msg-attachment__name">{{ att.name }}</span>
+          </span>
+        </div>
         <div v-if="item.paragraphs.length" class="creation-agent-panel__message"><p v-for="(paragraph, index) in item.paragraphs" :key="index">{{ paragraph }}</p></div>
         <AgentQueryResults v-for="(result, index) in item.query_results || []" :key="index" :result="result" :disabled="store.busy"
           @locate="operation(() => locateQuery($event))" @select="selectQueryTarget" />
@@ -603,12 +731,37 @@ onMounted(() => {
         :disabled="!ready || store.loading || store.sessionBusy || operationBusy || suspended"
         :busy="store.busy"
         :submitting="store.submitting"
+        :uploading="uploadingAttachments"
+        :has-attachments="readyAttachments.length > 0"
         @submit="send"
         @stop="operation(store.stop)"
         @select-skill="onSlashSkillSelect"
+        @upload-files="handleUploadFiles"
       >
         <template #context>
-          <div v-if="targets.length || focusOptions.length || userSelectedSkill" class="creation-agent-panel__context-chips">
+          <div v-if="pendingAttachments.length || targets.length || focusOptions.length || userSelectedSkill" class="creation-agent-panel__context-chips">
+            <span
+              v-for="att in pendingAttachments"
+              :key="att.id"
+              class="agent-context-chip is-attachment"
+              :class="{ 'is-uploading': att.status === 'uploading' }"
+              :title="att.name"
+            >
+              <LoaderCircle v-if="att.status === 'uploading'" :size="12" class="is-spin" aria-hidden="true" />
+              <img v-else-if="att.kind === 'image' && (att.previewUrl || att.url)" :src="att.previewUrl || att.url" :alt="att.name" class="target-chip-thumb" />
+              <FileText v-else :size="12" aria-hidden="true" />
+              <span class="agent-context-chip__text">{{ att.name }}</span>
+              <button
+                type="button"
+                class="agent-context-chip__remove"
+                :disabled="store.busy || store.submitting"
+                :aria-label="tr('移除附件 {p0}', { p0: att.name })"
+                @click="removePendingAttachment(att.id)"
+              >
+                <X :size="11" />
+              </button>
+            </span>
+
             <span v-if="userSelectedSkill" class="agent-context-chip is-skill" :title="userSelectedSkill.description || userSelectedSkill.name">
               <Blocks :size="12" aria-hidden="true" />
               <span class="agent-context-chip__text">{{ userSelectedSkill.builtin ? tr(userSelectedSkill.name) : userSelectedSkill.name }}</span>
@@ -631,7 +784,22 @@ onMounted(() => {
           </div>
         </template>
         <template #tools>
-          <AgentTargetPicker v-model="selected" v-model:open="pickerOpen" :options="allOptions" :limit="store.capabilities?.max_targets || 1" :loading="catalogLoading" :has-more="hasMoreAssets || hasMoreScenes" :disabled="store.busy" :pending="pendingConstraints" @refresh="loadTargets()" @more="loadTargets(true)" @done="nextTick(() => composer?.focus())" />
+          <AgentTargetPicker
+            v-model="selected"
+            v-model:open="pickerOpen"
+            :options="allOptions"
+            :limit="store.capabilities?.max_targets || 1"
+            :loading="catalogLoading"
+            :has-more="hasMoreAssets || hasMoreScenes"
+            :disabled="store.busy"
+            :pending="pendingConstraints"
+            :can-upload="Boolean(writable)"
+            :attachment-count="pendingAttachments.length"
+            @refresh="loadTargets()"
+            @more="loadTargets(true)"
+            @done="nextTick(() => composer?.focus())"
+            @upload-files="handleUploadFiles"
+          />
 
           <AppSelect
             class="creation-agent-panel__scope-trigger"
@@ -718,6 +886,57 @@ onMounted(() => {
 .agent-context-chip.is-skill {
   color: var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 12%, transparent);
+}
+.agent-context-chip.is-attachment {
+  border: 1px solid color-mix(in srgb, var(--app-border) 85%, transparent);
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+}
+.agent-context-chip.is-attachment.is-uploading {
+  color: var(--app-text-secondary);
+}
+.agent-context-chip .is-spin {
+  animation: agent-chip-spin 0.9s linear infinite;
+}
+@keyframes agent-chip-spin {
+  to { transform: rotate(360deg); }
+}
+.creation-agent-panel__msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.agent-msg-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--app-border) 85%, transparent);
+  border-radius: 9px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.3;
+}
+.agent-msg-attachment__thumb {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.agent-msg-attachment__icon {
+  flex: none;
+  color: var(--app-accent);
+}
+.agent-msg-attachment__name {
+  min-width: 0;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .agent-context-chip__text {
   min-width: 0;

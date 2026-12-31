@@ -31,12 +31,14 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 LOG_ROOT = ROOT / 'logs' / 'creation-agent-scenarios'
 WORK_DB = LOG_ROOT / 'work.db'
+WORK_MEDIA = LOG_ROOT / 'media'
 TEXT_TASK_TYPES = (1, 3, 5, 7, 10, 11)   # extraction, storyboard text, analysis, agent, screenplay, prompt optimisation
 
 # Point every project module at the runner's own database copy BEFORE anything imports
 # `config.settings` (worlds/checks import models). Runner.setup() re-verifies this.
 os.environ['DATABASE_URL'] = f'sqlite://{WORK_DB}'
 os.environ['CREATION_AGENT_CHECKPOINT_PATH'] = str(LOG_ROOT / 'checkpoints.db')
+os.environ['MEDIA_PATH'] = str(WORK_MEDIA)
 
 
 def parse_args(argv=None):
@@ -98,8 +100,12 @@ def prepare_database(source: Path, refresh: bool) -> Path:
 def verify_isolation():
     """Abort unless every connection targets the runner copy, never the user's database."""
     from config import settings
-    if settings.DATABASE_URL != f'sqlite://{WORK_DB}' or Path(settings.CREATION_AGENT_CHECKPOINT_PATH) != LOG_ROOT / 'checkpoints.db':
-        raise SystemExit(f'拒绝运行：数据库未指向验收副本（{settings.DATABASE_URL}）')
+    if (
+        settings.DATABASE_URL != f'sqlite://{WORK_DB}'
+        or Path(settings.CREATION_AGENT_CHECKPOINT_PATH) != LOG_ROOT / 'checkpoints.db'
+        or Path(settings.MEDIA_PATH).resolve() != WORK_MEDIA.resolve()
+    ):
+        raise SystemExit(f'拒绝运行：数据库或媒体目录未指向验收副本（{settings.DATABASE_URL}, {settings.MEDIA_PATH}）')
 
 
 class Runner:
@@ -217,7 +223,9 @@ class Runner:
         await asyncio.gather(*(one(*job) for job in jobs))
 
     async def run_scenario(self, scenario, model, repetition) -> dict:
+        from config import settings
         from services.creation_agent.sessions import agent_sessions
+        from test.scenarios.attachments import materialize_attachment
         from test.scenarios.worlds import build_world
         record = {'scenario_id': scenario.id, 'area': scenario.area, 'priority': scenario.priority, 'title': scenario.title,
                   'world': scenario.world, 'tags': scenario.tags, 'model': {'id': model.id, 'name': model.name},
@@ -226,13 +234,27 @@ class Runner:
             world = await build_world(scenario.world, self.owner, scenario.id)
             record['novel_id'] = world.novel_id
             if self.args.dry_run:
+                for index, step in enumerate(scenario.steps, start=1):
+                    for key in step.attachments:
+                        materialize_attachment(key, Path(settings.MEDIA_PATH), prefix=f'{scenario.id}_r{repetition}_s{index}')
                 record['status'] = 'pass'
                 return record
             conversation = await agent_sessions.create(world.novel_id, self.ctx)
+            conversation_attachments: dict[str, dict] = {}
             for index, step in enumerate(scenario.steps, start=1):
                 if step.new_conversation:
                     conversation = await agent_sessions.create(world.novel_id, self.ctx)
-                result = await self.run_step(scenario, step, world, conversation, model)
+                    conversation_attachments = {}
+                step_attachments = []
+                for key in step.attachments:
+                    item = materialize_attachment(key, Path(settings.MEDIA_PATH), prefix=f'{scenario.id}_r{repetition}_s{index}')
+                    conversation_attachments[key] = item
+                    step_attachments.append(item)
+                result = await self.run_step(
+                    scenario, step, world, conversation, model,
+                    step_attachments=step_attachments,
+                    conversation_attachments=dict(conversation_attachments),
+                )
                 result['index'] = index
                 record['steps'].append(result)
                 if result['failures']:
@@ -243,8 +265,11 @@ class Runner:
             record['error'] = ''.join(traceback.format_exception(error))[-3000:]
         return record
 
-    async def run_step(self, scenario, step, world, conversation, model) -> dict:
+    async def run_step(self, scenario, step, world, conversation, model, *,
+                       step_attachments: list[dict] | None = None,
+                       conversation_attachments: dict[str, dict] | None = None) -> dict:
         from fastapi import HTTPException
+        from pydantic import ValidationError
         from controllers.creation_agent import creation_agent_controller
         from schemas.creation_agent import AgentRunRequest, AgentTarget, WorkspaceContext
         from services.ai_task_executor import ai_task_executor
@@ -256,16 +281,29 @@ class Runner:
 
         targets = [AgentTarget(kind=kind, id=id) for kind, id in (world.ref(key) for key in step.targets)]
         focus = [AgentTarget(kind=kind, id=id) for kind, id in (world.ref(key) for key in step.focus)]
-        request = AgentRunRequest(
+        request_payload = dict(
             request_id=uuid4(), message=step.message, model_config_id=model.id,
             chapter_id=world.chapters.get(step.chapter) if step.chapter else None,
             targets=targets, focus_targets=focus, write_scope=step.write_scope,
-            workspace_context=WorkspaceContext(phase=step.phase) if step.phase else None)
+            workspace_context=WorkspaceContext(phase=step.phase) if step.phase else None,
+        )
+        if step_attachments:
+            request_payload['attachments'] = [
+                {k: item[k] for k in ('kind', 'name', 'url', 'mime_type')}
+                for item in step_attachments
+            ]
+        result = {'message': step.message, 'phase': step.phase, 'write_scope': step.write_scope, 'chapter': step.chapter,
+                  'targets': step.targets, 'attachments': [item['key'] for item in (step_attachments or [])],
+                  'expected_outcome': step.expect.outcome}
+        try:
+            request = AgentRunRequest(**request_payload)
+        except ValidationError as error:
+            result.update(failures=[f'请求协议尚未支持该参数（ValidationError）：{error.errors()[0].get("msg", str(error))}'],
+                          warnings=[], tool_calls=[])
+            return result
+        result['request'] = request.model_dump(mode='json', exclude_none=True)
         before = await business_snapshot(world.novel_id)
         started_at, started = datetime.now(timezone.utc), time.monotonic()
-        result = {'message': step.message, 'phase': step.phase, 'write_scope': step.write_scope, 'chapter': step.chapter,
-                  'targets': step.targets, 'expected_outcome': step.expect.outcome,
-                  'request': request.model_dump(mode='json', exclude_none=True)}
         try:
             task = await agent_sessions.submit(conversation, request, self.ctx)
         except HTTPException as error:
@@ -286,7 +324,10 @@ class Runner:
                                                    duration=duration, snapshot=snapshot)
         after = await business_snapshot(world.novel_id)
         diff = diff_snapshots(before, after)
-        verdict = evaluate(CheckContext(step=step, before=before, after=after, diff=diff, refs=world.refs, run=evidence))
+        verdict = evaluate(CheckContext(
+            step=step, before=before, after=after, diff=diff, refs=world.refs, run=evidence,
+            attachments=conversation_attachments or {},
+        ))
         cost = None
         if evidence.usage and not evidence.usage.get('missing_usage') and getattr(model, 'pricing', None):
             try:

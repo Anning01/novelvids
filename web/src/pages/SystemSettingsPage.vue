@@ -396,6 +396,8 @@ function handleLogoUpload(event: Event) {
   input.value = ''
 }
 
+const restoringAgreements = ref(false)
+
 function addAgreementDoc() {
   const index = form.value.login_agreements.length + 1
   form.value.login_agreements.push({
@@ -403,6 +405,21 @@ function addAgreementDoc() {
     title: `补充协议 ${index}`,
     content_md: `# 补充协议 ${index}\n\n在此输入 Markdown 格式的协议正文。`,
   })
+}
+
+async function restoreDefaultAgreements() {
+  restoringAgreements.value = true
+  try {
+    const resp = await api.defaultLoginAgreements()
+    if (Array.isArray(resp.data?.items) && resp.data.items.length) {
+      form.value.login_agreements = resp.data.items.map(item => ({ ...item }))
+      notice.success(tr('已载入官方标准权属协议模板，点击右上角「保存配置」即可生效'))
+    }
+  } catch (err) {
+    notice.error(err instanceof Error ? err.message : tr('载入默认协议模板失败'))
+  } finally {
+    restoringAgreements.value = false
+  }
 }
 
 function removeAgreementDoc(idx: number) {
@@ -796,9 +813,21 @@ onMounted(() => {
 
           <div class="sys-agreement-toolbar">
             <strong>{{ tr('协议文档列表') }} ({{ form.login_agreements.length }})</strong>
-            <AppButton variant="secondary" size="sm" type="button" @click="addAgreementDoc">
-              <Plus :size="14" />{{ tr('新增协议文档') }}
-            </AppButton>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+              <AppButton
+                variant="ghost"
+                size="sm"
+                type="button"
+                data-test="restore-default-agreements"
+                :loading="restoringAgreements"
+                @click="restoreDefaultAgreements"
+              >
+                <RotateCcw :size="14" />{{ tr('恢复标准权属协议模板') }}
+              </AppButton>
+              <AppButton variant="secondary" size="sm" type="button" @click="addAgreementDoc">
+                <Plus :size="14" />{{ tr('新增协议文档') }}
+              </AppButton>
+            </div>
           </div>
 
           <div class="sys-agreement-list">

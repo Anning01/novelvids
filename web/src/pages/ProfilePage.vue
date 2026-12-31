@@ -765,7 +765,9 @@ onMounted(load)
       </section>
     </div>
 
-    <footer v-if="auth.legalReady" class="profile-footer">
+    <footer class="profile-footer">
+      <RouterLink to="/legal">{{ tr('软件协议与知识产权证明') }}</RouterLink>
+      <span aria-hidden="true">·</span>
       <a :href="API_BASE + '/auth/legal/terms'" target="_blank" rel="noopener noreferrer">{{ tr('用户协议') }}</a>
       <span aria-hidden="true">·</span>
       <a :href="API_BASE + '/auth/legal/privacy'" target="_blank" rel="noopener noreferrer">{{ tr('隐私政策') }}</a>

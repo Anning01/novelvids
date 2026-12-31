@@ -101,6 +101,8 @@ class ErasureModelOptionOut(BaseModel):
     group_multiplier: Optional[float] = None
     group_description: Optional[str] = None
     is_default: bool = False
+    sort_order: Optional[int] = None
+    popularity_tag: Optional[str] = None
     output_resolutions: Optional[list[str]] = None
     input_short_side_min: Optional[int] = None
     input_short_side_max: Optional[int] = None

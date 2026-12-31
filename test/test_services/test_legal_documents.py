@@ -40,6 +40,11 @@ def test_legal_document_uses_operator_data_and_selected_login_flow(monkeypatch, 
     if kind == "privacy":
         assert "测试服务商" in html and "https://example.test/privacy" in html
         assert 'id="account-data-requests"' in html
+    else:
+        assert 'id="ip-ownership"' in html
+        assert "AI 漫剧与短剧创作软件" in html
+        assert "输入内容" in html and "生成内容" in html
+        assert "归属于你（实际制作者）" in html
 
 
 def test_missing_configuration_is_explicit_and_does_not_publish_placeholders(monkeypatch):

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useAttrs, watch } from
 import { ArrowDownWideNarrow, Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-vue-next'
 import AppButton from './AppButton.vue'
 import { tr } from '@/i18n'
-import { tokenizePricingDetail, type DiscountTone } from '@/shared/groupedModelOptions'
+import { tokenizePricingDetail, type DiscountTone, type PopularityTone } from '@/shared/groupedModelOptions'
 
 export interface AppSelectOption {
   value: string
@@ -24,6 +24,8 @@ export interface AppSelectOption {
   perkNote?: string
   priceBadge?: string
   isDefault?: boolean
+  popularityBadge?: string
+  popularityTone?: PopularityTone
 }
 
 const GROUPED_MENU_WIDTH = 460
@@ -100,7 +102,7 @@ const hasDiscountSorting = computed(() => (
 ))
 
 function isRichOption(option: AppSelectOption): boolean {
-  return Boolean(option.groupName || option.priceBadge || option.pricingDetail || option.discountBadge || option.isDefault)
+  return Boolean(option.groupName || option.priceBadge || option.pricingDetail || option.discountBadge || option.isDefault || option.popularityBadge)
 }
 
 function shortPillDiscount(badge?: string): string {
@@ -150,6 +152,7 @@ const visibleOptions = computed(() => {
       option.pricingDetail,
       option.perkNote,
       option.priceBadge,
+      option.popularityBadge,
     ]
       .filter(Boolean)
       .join(' ')
@@ -602,6 +605,11 @@ onUnmounted(() => {
                 <span class="app-select__option-title-wrap">
                   <span class="app-select__option-title">{{ option.label }}</span>
                   <span v-if="option.isDefault" class="app-select__default-badge">★ {{ tr('默认') }}</span>
+                  <span
+                    v-if="option.popularityBadge"
+                    class="app-select__hot-badge"
+                    :class="`is-${option.popularityTone || 'hot'}`"
+                  >{{ tr(option.popularityBadge) }}</span>
                 </span>
                 <span class="app-select__option-head-right">
                   <span
@@ -1058,6 +1066,28 @@ onUnmounted(() => {
   font-size: 10px;
   font-weight: 600;
   line-height: 1.4;
+}
+
+.app-select__hot-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.app-select__hot-badge.is-hot {
+  color: color-mix(in srgb, #ef4444 82%, var(--app-text));
+  background: rgb(239 68 68 / 14%);
+}
+.app-select__hot-badge.is-popular {
+  color: color-mix(in srgb, #0284c7 82%, var(--app-text));
+  background: rgb(14 165 233 / 14%);
+}
+.app-select__hot-badge.is-recommended {
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
 }
 
 .app-select__discount-badge {

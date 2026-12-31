@@ -34,6 +34,8 @@ class SeedAudioModelOption(BaseModel):
     group_description: str | None = None
     group_multiplier: float | None = None
     is_default: bool = False
+    sort_order: int | None = None
+    popularity_tag: str | None = None
 
 
 class DubbingGlossaryEntry(BaseModel):

@@ -6,7 +6,9 @@ from pydantic import BaseModel, Field
 
 from auth.deps import require_super_admin
 from services.system_settings import (
+    default_login_agreements,
     get_admin_system_settings,
+    get_public_legal_documents,
     get_public_system_settings,
     list_email_templates,
     render_email_template_content,
@@ -60,6 +62,20 @@ class StorageTestIn(BaseModel):
 async def read_public_system_settings(response: Response):
     response.headers["Cache-Control"] = "no-store"
     return ResponseSchema(data=await get_public_system_settings())
+
+
+@router.get("/legal-documents", summary="获取公开软件产品信息与权属协议文档", response_model=ResponseSchema[dict])
+async def read_public_legal_documents(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return ResponseSchema(data=await get_public_legal_documents())
+
+
+@router.get("/default-agreements", summary="获取官方标准服务协议与知识产权权属模板（超管）", dependencies=[_SUPER_ADMIN], response_model=ResponseSchema[dict])
+async def read_default_login_agreements(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    raw = await load_raw_system_settings()
+    site_name = str(raw.get("site_name") or "猫影短剧").strip() or "猫影短剧"
+    return ResponseSchema(data={"items": default_login_agreements(site_name)})
 
 
 @router.get("", summary="获取完整系统设置（超管）", dependencies=[_SUPER_ADMIN], response_model=ResponseSchema[dict])

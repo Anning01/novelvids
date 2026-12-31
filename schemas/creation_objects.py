@@ -98,6 +98,10 @@ class CreateAssetSetting(CreateSetting):
     ] = 'character_turnaround'
     aliases: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(default_factory=list, max_length=30)
     is_global: bool = False
+    main_image: str | None = Field(None, min_length=1, max_length=2000)
+    angle_image_1: str | None = Field(None, min_length=1, max_length=2000)
+    angle_image_2: str | None = Field(None, min_length=1, max_length=2000)
+    generation_reference_images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
 
     @model_validator(mode='before')
     @classmethod
@@ -107,6 +111,10 @@ class CreateAssetSetting(CreateSetting):
         cleaned = dict(value)
         if 'asset_type' in cleaned:
             cleaned['asset_type'] = _coerce_asset_type_value(cleaned['asset_type'])
+        if 'image_url' in cleaned:
+            img_val = cleaned.pop('image_url')
+            if 'main_image' not in cleaned and img_val:
+                cleaned['main_image'] = img_val
         return cleaned
 
 
@@ -114,6 +122,20 @@ class CreateVariantSetting(CreateSetting):
     """已有角色的章内形态；父资产确定类型，没有 asset_type、aliases 或 is_global 参数。"""
     kind: Literal['variant']
     parent: ObjectRef
+    images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
+
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_variant_setting_inputs(cls, value):
+        if not isinstance(value, dict):
+            return value
+        cleaned = dict(value)
+        for alias_key in ('main_image', 'image_url'):
+            if alias_key in cleaned:
+                single = cleaned.pop(alias_key)
+                if 'images' not in cleaned and isinstance(single, str) and single.strip():
+                    cleaned['images'] = [single.strip()]
+        return cleaned
 
 
 SettingCreation = Annotated[CreateAssetSetting | CreateVariantSetting, Field(discriminator='kind')]
@@ -138,6 +160,23 @@ class SettingFields(ChangeInput):
     aliases: list[Annotated[str, Field(min_length=1, max_length=100)]] | None = Field(None, max_length=30)
     chapter_ids: list[Annotated[int, Field(gt=0, strict=True)]] | None = Field(None, max_length=100)
     is_global: bool | None = None
+    main_image: str | None = Field(None, min_length=1, max_length=2000)
+    angle_image_1: str | None = Field(None, min_length=1, max_length=2000)
+    angle_image_2: str | None = Field(None, min_length=1, max_length=2000)
+    images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
+    generation_reference_images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
+
+    @model_validator(mode='before')
+    @classmethod
+    def normalize_setting_image_aliases(cls, value):
+        if not isinstance(value, dict):
+            return value
+        cleaned = dict(value)
+        if 'image_url' in cleaned:
+            img_val = cleaned.pop('image_url')
+            if 'main_image' not in cleaned and img_val:
+                cleaned['main_image'] = img_val
+        return cleaned
 
     @model_validator(mode='after')
     def nonempty(self):
@@ -158,7 +197,11 @@ class UpdateSetting(ChangeInput):
     def hoist_top_level_setting_fields(cls, value):
         if not isinstance(value, dict):
             return value
-        hoistable = ('prompt_replacements', 'name', 'description', 'prompt', 'aliases', 'chapter_ids', 'is_global')
+        hoistable = (
+            'prompt_replacements', 'name', 'description', 'prompt', 'aliases',
+            'chapter_ids', 'is_global', 'main_image', 'angle_image_1', 'angle_image_2',
+            'images', 'generation_reference_images', 'image_url',
+        )
         if not any(k in value for k in hoistable):
             return value
         cleaned = dict(value)
@@ -192,6 +235,9 @@ class CreateScene(ChangeInput):
     variant_refs: list[ObjectRef] = Field(default_factory=list, max_length=30)
     prompt: str | None = Field(None, min_length=1, max_length=32000)
     structure: SoraScenePromptConfig | None = None
+    first_frame_url: str | None = Field(None, min_length=1, max_length=2000)
+    last_frame_url: str | None = Field(None, min_length=1, max_length=2000)
+    reference_images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
 
     @model_validator(mode='before')
     @classmethod
@@ -245,6 +291,9 @@ _SCENE_FIELD_KEYS = (
     'visual',
     'structure',
     'name',
+    'first_frame_url',
+    'last_frame_url',
+    'reference_images',
 )
 _VISUAL_ONLY_KEYS = tuple(
     k for k in (
@@ -282,6 +331,9 @@ class SceneFields(ChangeInput):
     after: ObjectRef | Literal[0] | None = None
     prompt: str | None = Field(None, min_length=1, max_length=32000)
     visual: SceneContentChanges | None = None
+    first_frame_url: str | None = Field(None, min_length=1, max_length=2000)
+    last_frame_url: str | None = Field(None, min_length=1, max_length=2000)
+    reference_images: list[Annotated[str, Field(min_length=1, max_length=2000)]] | None = Field(None, max_length=10)
 
     @model_validator(mode='before')
     @classmethod
@@ -334,7 +386,10 @@ class SceneFields(ChangeInput):
         if 'prompt' in cleaned and isinstance(cleaned['prompt'], str) and not cleaned['prompt'].strip():
             if any(
                 cleaned.get(k) is not None
-                for k in ('visual', 'prompt_replacements', 'description', 'duration', 'assets', 'variant_refs')
+                for k in (
+                    'visual', 'prompt_replacements', 'description', 'duration',
+                    'assets', 'variant_refs', 'first_frame_url', 'last_frame_url', 'reference_images',
+                )
             ) or 'after' in cleaned:
                 cleaned.pop('prompt', None)
         return cleaned

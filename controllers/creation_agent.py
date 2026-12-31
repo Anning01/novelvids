@@ -54,7 +54,8 @@ class CreationAgentController:
                 "models": [{"id": item.id, "name": item.name, "model": item.model, "concurrency": item.concurrency,
                             "pricing": item.pricing, "group_id": item.group_id, "group_key": item.group_key,
                             "group_name": item.group_name, "group_multiplier": item.group_multiplier,
-                            "group_description": item.group_description, "is_default": bool(item.is_default)} for item in models]}
+                            "group_description": item.group_description, "is_default": bool(item.is_default),
+                            "sort_order": item.sort_order, "popularity_tag": item.popularity_tag} for item in models]}
 
     async def conversations(self, novel_id: int, ctx: AuthContext, *, deleted: bool = False):
         await ensure_novel_access(novel_id, ctx)
@@ -112,6 +113,7 @@ class CreationAgentController:
         activity = await activity_for_messages(assistants, events, production)
         recovery = await recovery_summaries([row.task for row in assistants])
         return {"items": [{"id": row.id, "role": row.role, "content": row.content,
+                           "attachments": ((row.run_input or {}).get("attachments") or []) if row.role == 'user' else [],
                            "recovery": recovery.get(str(row.task_id)) if row.role == 'assistant' else None,
                            "task_id": str(row.task_id), "status": row.task.status,
                            "created_at": row.created_at,

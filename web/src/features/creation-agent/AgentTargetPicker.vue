@@ -3,13 +3,13 @@ import { tr } from '@/i18n'
 
 import { computed, nextTick, ref } from 'vue'
 import { ElPopover } from 'element-plus'
-import { Check, Clapperboard, Image, MapPin, Package, Plus, Search, UsersRound, X } from 'lucide-vue-next'
+import { Check, Clapperboard, FileText, Image, ImagePlus, MapPin, Package, Plus, Search, UsersRound, X } from 'lucide-vue-next'
 import AppButton from '@/components/AppButton.vue'
 import { AssetTypeEnum } from '@/types'
 import { targetKey, type AgentTargetOption } from './workspace'
 import type { PromptTargetStatus } from './types'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   open: boolean
   modelValue: string[]
   options: AgentTargetOption[]
@@ -18,18 +18,45 @@ const props = defineProps<{
   hasMore: boolean
   disabled: boolean
   pending: Record<string, PromptTargetStatus['pending_constraints']>
-}>()
+  canUpload?: boolean
+  attachmentCount?: number
+}>(), {
+  canUpload: true,
+  attachmentCount: 0,
+})
 const emit = defineEmits<{
   'update:open': [value: boolean]
   'update:modelValue': [value: string[]]
   refresh: []
   more: []
   done: []
+  uploadFiles: [files: File[]]
 }>()
 const search = ref('')
 const filter = ref('all')
 const searchInput = ref<HTMLInputElement | null>(null)
+const docInput = ref<HTMLInputElement | null>(null)
+const imageInput = ref<HTMLInputElement | null>(null)
 const trigger = ref<HTMLButtonElement | null>(null)
+const totalCount = computed(() => props.modelValue.length + (props.attachmentCount ?? 0))
+
+function triggerDocUpload() {
+  if (props.disabled) return
+  docInput.value?.click()
+}
+function triggerImageUpload() {
+  if (props.disabled) return
+  imageInput.value?.click()
+}
+function handlePickedFiles(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const files = input?.files ? Array.from(input.files) : []
+  if (input) input.value = ''
+  if (!files.length) return
+  emit('uploadFiles', files)
+  emit('update:open', false)
+  emit('done')
+}
 const filters = [{ key: 'all', get label() { return tr('全部') } }, { key: 'character', get label() { return tr('角色') } }, { key: 'setting', get label() { return tr('场景') } }, { key: 'prop', get label() { return tr('道具') } }, { key: 'scene', get label() { return tr('分镜') } }, { key: 'selected', get label() { return tr('已选') } }]
 function category(option: AgentTargetOption) {
   if (option.target.kind === 'scene') return 'scene'
@@ -60,20 +87,33 @@ function opened() { search.value = ''; void nextTick(() => searchInput.value?.fo
         ref="trigger"
         type="button"
         class="agent-target-trigger"
-        :class="{ 'has-selection': modelValue.length > 0 }"
+        :class="{ 'has-selection': totalCount > 0 }"
         :disabled="disabled"
         :aria-expanded="open"
         :aria-label="tr('选择修改对象')"
-        :title="modelValue.length ? tr('修改对象 · {p0}', { p0: modelValue.length }) : tr('添加指定修改对象')"
+        :title="totalCount ? tr('已选对象与附件 · {p0}', { p0: totalCount }) : tr('上传剧本/参考图或选择修改对象')"
         aria-haspopup="dialog"
       >
         <Plus :size="15" aria-hidden="true" />
-        <span v-if="modelValue.length" class="agent-target-trigger__count">{{ modelValue.length }}</span>
+        <span v-if="totalCount" class="agent-target-trigger__count">{{ totalCount }}</span>
         <span v-if="modelValue.length" class="agent-target-trigger__sr">{{ tr('修改对象 · {p0}', { p0: modelValue.length }) }}</span>
+        <span v-if="attachmentCount" class="agent-target-trigger__sr">{{ tr('附件 · {p0}', { p0: attachmentCount }) }}</span>
       </button>
     </template>
     <section class="agent-target-picker" role="dialog" :aria-label="tr('选择修改对象')" @keydown.esc.stop.prevent="close">
-      <header><div><strong>{{ tr('选择修改对象') }}</strong><span>{{ tr('可多选，最多') }} {{ limit }} {{ tr('个') }}</span></div><AppButton icon-only size="sm" :aria-label="tr('关闭对象选择')" @click="close"><X :size="16" /></AppButton></header>
+      <header><div><strong>{{ canUpload !== false ? tr('上传素材或选择对象') : tr('选择修改对象') }}</strong><span>{{ tr('支持剧本/小说/参考图，或勾选最多 {p0} 个项目对象', { p0: limit }) }}</span></div><AppButton icon-only size="sm" :aria-label="tr('关闭对象选择')" @click="close"><X :size="16" /></AppButton></header>
+      <div v-if="canUpload !== false" class="agent-target-picker__uploads">
+        <input ref="docInput" type="file" multiple hidden accept=".txt,.md,.docx,.pdf" :aria-label="tr('上传剧本或文档')" @change="handlePickedFiles" />
+        <input ref="imageInput" type="file" multiple hidden accept=".png,.jpg,.jpeg,.webp" :aria-label="tr('上传参考图片')" @change="handlePickedFiles" />
+        <button type="button" class="agent-target-upload-btn" :disabled="disabled" @click="triggerDocUpload">
+          <FileText :size="15" aria-hidden="true" />
+          <span><strong>{{ tr('上传剧本 / 文档') }}</strong><small>TXT · MD · DOCX · PDF</small></span>
+        </button>
+        <button type="button" class="agent-target-upload-btn" :disabled="disabled" @click="triggerImageUpload">
+          <ImagePlus :size="15" aria-hidden="true" />
+          <span><strong>{{ tr('上传参考图片') }}</strong><small>PNG · JPG · WEBP</small></span>
+        </button>
+      </div>
       <label class="agent-target-picker__search"><Search :size="16" /><input ref="searchInput" v-model="search" type="search" :aria-label="tr('搜索修改对象')" :placeholder="tr('搜索名称或分镜内容')" /></label>
       <nav :aria-label="tr('对象类型')"><button v-for="tab in filters" :key="tab.key" type="button" :aria-pressed="filter === tab.key" @click="filter = tab.key">{{ tab.label }}<span v-if="tab.key === 'selected'"> {{ modelValue.length }}</span></button></nav>
       <div class="agent-target-picker__list">
@@ -100,6 +140,15 @@ function opened() { search.value = ''; void nextTick(() => searchInput.value?.fo
 .agent-target-picker header { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; }
 .agent-target-picker header > div { display: grid; gap: 4px; }
 .agent-target-picker header strong { font-size: 14px; }.agent-target-picker header span { font-size: 11px; color: var(--app-text-muted); }
+.agent-target-picker__uploads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 2px 14px 8px; }
+.agent-target-upload-btn { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 1px solid var(--app-border); border-radius: 10px; background: var(--app-surface-muted); color: var(--app-text); font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease; }
+.agent-target-upload-btn:hover:not(:disabled) { border-color: var(--app-accent); background: var(--app-accent-soft); color: var(--app-accent); }
+.agent-target-upload-btn:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 1px; }
+.agent-target-upload-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.agent-target-upload-btn > svg { flex-shrink: 0; color: var(--app-accent); }
+.agent-target-upload-btn > span { display: grid; gap: 2px; min-width: 0; }
+.agent-target-upload-btn strong { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-target-upload-btn small { font-size: 10.5px; color: var(--app-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-target-picker__search { display: flex; align-items: center; gap: 8px; margin: 4px 14px 8px; padding: 9px 10px; border: 1px solid var(--app-border); border-radius: 9px; color: var(--app-text-muted); background: var(--app-surface-muted); }
 .agent-target-picker__search:focus-within { border-color: var(--app-accent); }
 .agent-target-picker__search input { min-width: 0; width: 100%; border: 0; outline: 0; color: var(--app-text); background: transparent; font: inherit; }

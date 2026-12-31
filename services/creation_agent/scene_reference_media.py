@@ -229,6 +229,15 @@ def upgrade_scene_media_references(
             if generic_alias not in excluded:
                 alias_buckets.setdefault(generic_alias, set()).add(sole_syntax)
 
+    if len([i for i in items if i.get("type") == "image"]) == 1:
+        sole_image = next(i for i in items if i.get("type") == "image")
+        sole_img_syntax = reference_mention_syntax(
+            "image", str(sole_image.get("mention_url") or sole_image["url"]).strip()
+        )
+        for generic_alias in ("参考图片", "参考图片1", "参考图", "图片1"):
+            if generic_alias not in excluded:
+                alias_buckets.setdefault(generic_alias, set()).add(sole_img_syntax)
+
     # 1. 修正未做 URL 编码的 `@{参考视频:/media/xxx.mp4}` 写法
     def _fix_raw_token(match: re.Match[str]) -> str:
         prefix, target = match.group(1), match.group(2).strip()

@@ -102,6 +102,15 @@ class AgentTarget(BaseModel):
     id: int = Field(gt=0, strict=True)
 
 
+class AgentAttachment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    kind: Literal["document", "image"]
+    name: str = Field(min_length=1, max_length=255)
+    url: str = Field(min_length=1, max_length=2000)
+    key: str | None = Field(None, max_length=500)
+    mime_type: str | None = Field(None, max_length=150)
+
+
 class PromptStatusRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     chapter_id: int | None = Field(None, gt=0)
@@ -136,6 +145,7 @@ class AgentRunRequest(BaseModel):
     skill_task: Literal["story", "screenplay", "assets", "storyboard", "image", "video"] | None = None
     targets: list[AgentTarget] = Field(default_factory=list, max_length=100)
     focus_targets: list[AgentTarget] = Field(default_factory=list, max_length=20)
+    attachments: list[AgentAttachment] = Field(default_factory=list, max_length=20)
     workspace_context: WorkspaceContext | None = None
     # Missing on historical requests means the original selected-only contract.
     write_scope: Literal['selected', 'chapter', 'project', 'read_only'] = 'selected'
@@ -243,6 +253,7 @@ class AgentMessageOut(BaseModel):
     finished_at: datetime | None = None
     pending_production: dict | None = None
     production: list[dict] = Field(default_factory=list)
+    attachments: list[AgentAttachment] = Field(default_factory=list)
     id: int
     role: Literal["user", "assistant"]
     content: str

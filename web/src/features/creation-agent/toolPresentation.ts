@@ -7,6 +7,8 @@ const TOOL_LABELS: Record<string, { operation: string; progress: string }> = {
   remember_creation_constraints: { operation: '保存创作要求', progress: '正在保存创作要求' },
   link_scene_references: { operation: '引用已有设定与形态', progress: '正在引用已有设定与形态' },
   read_episode_script: {operation:'读取本集剧本',progress:'正在读取本集剧本'},
+  read_uploaded_attachment: {operation:'读取上传文档',progress:'正在读取上传文档'},
+  import_uploaded_document: {operation:'导入上传剧本与章节',progress:'正在导入上传剧本与章节'},
   read_story_memory: {operation:'读取故事记忆',progress:'正在读取故事记忆'},
   create_episode: {operation:'新建分集与剧本',progress:'正在新建分集与剧本'},
   revise_episode_script: {operation:'保存本集剧本',progress:'正在保存本集剧本'},

@@ -70,14 +70,20 @@ async def auth_status():
 
 @public_router.get("/legal/{kind}", response_class=HTMLResponse)
 async def legal_document(kind: str):
-    from services.system_settings import render_custom_legal_html
+    from services.system_settings import render_custom_legal_html, render_public_legal_html
 
     custom_html = await render_custom_legal_html(kind)
     if custom_html is not None:
         return HTMLResponse(custom_html, headers={"Cache-Control": "no-store"})
-    if kind not in ("terms", "privacy"):
-        raise HTTPException(404, "未找到该协议文档")
-    return HTMLResponse(render(kind), headers={"Cache-Control": "no-store"})
+    profile, _ = profile_status()
+    if profile is not None and kind in ("terms", "privacy"):
+        return HTMLResponse(render(kind), headers={"Cache-Control": "no-store"})
+    if settings.AUTH_PROVIDER == "qiling" and profile is None and kind in ("terms", "privacy"):
+        return HTMLResponse(render(kind), headers={"Cache-Control": "no-store"})
+    public_html = await render_public_legal_html(kind)
+    if public_html is not None:
+        return HTMLResponse(public_html, headers={"Cache-Control": "no-store"})
+    raise HTTPException(404, "未找到该协议文档")
 
 
 def password_provider():
