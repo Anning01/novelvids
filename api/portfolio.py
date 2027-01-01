@@ -49,7 +49,7 @@ async def public_detail(project_id: int, response: Response):
     return ResponseSchema(data=work.model_dump(exclude={'production_seconds', 'recorded_cost', 'cost_scope', 'pending_cost'}))
 
 
-@router.get('/public/{project_id}/episodes/{export_id}/{kind}')
+@router.api_route('/public/{project_id}/episodes/{export_id}/{kind}', methods=['GET', 'HEAD'])
 async def public_media(project_id: int, export_id: int, kind: Literal['cover', 'video'], request: Request):
     try:
         export = await portfolio.public_export(project_id, export_id)

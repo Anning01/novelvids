@@ -61,7 +61,7 @@ async def feature(chapter_id: int, payload: FinishedFeatureIn, ctx: AuthContext 
     return ResponseSchema(data={'featured': payload.featured})
 
 
-@router.get('/versions/{export_id}/cover')
+@router.api_route('/versions/{export_id}/cover', methods=['GET', 'HEAD'])
 async def cover(export_id: int, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
     redirect_url = await resolve_cover_redirect_url(export)
@@ -70,7 +70,7 @@ async def cover(export_id: int, ctx: AuthContext = Depends(read_context)):
     return FileResponse(await get_cover(export), media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
 
-@router.get('/versions/{export_id}/video')
+@router.api_route('/versions/{export_id}/video', methods=['GET', 'HEAD'])
 async def video(export_id: int, download: bool = False, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
     return await export_video_response(export, download)
