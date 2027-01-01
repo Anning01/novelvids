@@ -162,7 +162,7 @@ def _replace_refs(value: Any, mapping: dict[str, str]) -> tuple[Any, bool]:
     return value, False
 
 
-async def run_migration(*, apply_changes: bool, concurrency: int) -> int:
+async def run_migration(*, apply_changes: bool, concurrency: int, skip_uploads: bool = False) -> int:
     await Tortoise.init(config=tortoise_config)
     try:
         await sync_runtime_system_settings()
@@ -218,23 +218,28 @@ async def run_migration(*, apply_changes: bool, concurrency: int) -> int:
         if not apply_changes or not upload_plan:
             return 0
 
-        sem = asyncio.Semaphore(max(1, concurrency))
         uploaded = 0
         failed_keys: set[str] = set()
 
-        async def _upload_one(target_key: str, src_path: Path, mime: str) -> None:
-            nonlocal uploaded
-            async with sem:
-                try:
-                    await oss.put_file(target_key, src_path, mime)
-                    uploaded += 1
-                    if uploaded % 25 == 0 or uploaded == len(upload_plan):
-                        print(f"  uploaded {uploaded}/{len(upload_plan)} objects...")
-                except Exception as exc:
-                    failed_keys.add(target_key)
-                    print(f"  FAILED upload {target_key} <- {src_path}: {exc}")
+        if skip_uploads:
+            uploaded = len(upload_plan)
+            print(f"  skipping uploads (--skip-uploads), updating DB refs for {uploaded} pre-uploaded objects...")
+        else:
+            sem = asyncio.Semaphore(max(1, concurrency))
 
-        await asyncio.gather(*(_upload_one(k, p, m) for k, (p, m) in upload_plan.items()))
+            async def _upload_one(target_key: str, src_path: Path, mime: str) -> None:
+                nonlocal uploaded
+                async with sem:
+                    try:
+                        await oss.put_file(target_key, src_path, mime)
+                        uploaded += 1
+                        if uploaded % 25 == 0 or uploaded == len(upload_plan):
+                            print(f"  uploaded {uploaded}/{len(upload_plan)} objects...")
+                    except Exception as exc:
+                        failed_keys.add(target_key)
+                        print(f"  FAILED upload {target_key} <- {src_path}: {exc}")
+
+            await asyncio.gather(*(_upload_one(k, p, m) for k, (p, m) in upload_plan.items()))
 
         effective_mapping = {
             local_ref: target_key
@@ -246,16 +251,15 @@ async def run_migration(*, apply_changes: bool, concurrency: int) -> int:
         for model_cls, fields in MIGRATION_TARGETS:
             rows = await model_cls.all()
             for row in rows:
-                dirty_fields: list[str] = []
+                updates: dict[str, Any] = {}
                 for field in fields:
                     current_val = getattr(row, field, None)
                     cloned = copy.deepcopy(current_val)
                     new_val, changed = _replace_refs(cloned, effective_mapping)
                     if changed:
-                        setattr(row, field, new_val)
-                        dirty_fields.append(field)
-                if dirty_fields:
-                    await row.save(update_fields=dirty_fields)
+                        updates[field] = new_val
+                if updates:
+                    await model_cls.filter(pk=row.pk).update(**updates)
                     updated_rows += 1
 
         print(
@@ -271,8 +275,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Migrate active local /media files to configured OSS/S3.")
     parser.add_argument("--apply", action="store_true", help="Execute uploads and update DB references.")
     parser.add_argument("--concurrency", type=int, default=6, help="Max concurrent OSS uploads (default: 6).")
+    parser.add_argument("--skip-uploads", action="store_true", help="Update DB references when objects were already uploaded.")
     args = parser.parse_args()
-    return asyncio.run(run_migration(apply_changes=bool(args.apply), concurrency=args.concurrency))
+    return asyncio.run(
+        run_migration(
+            apply_changes=bool(args.apply),
+            concurrency=args.concurrency,
+            skip_uploads=bool(args.skip_uploads),
+        )
+    )
 
 
 if __name__ == "__main__":
