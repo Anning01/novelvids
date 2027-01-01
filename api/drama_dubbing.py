@@ -175,8 +175,8 @@ async def dubbing_task_download(
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, localized_message("媒体文件不存在或已被移除"))
         return FileResponse(path, media_type=mime, filename=filename)
-    target_url = await resolve_verified_media_url(ref) or ref
-    return RedirectResponse(target_url, status_code=307)
+    target_url = await resolve_verified_media_url(ref, filename=filename) or ref
+    return RedirectResponse(target_url, status_code=307, headers={"Cache-Control": "private, no-cache"})
 
 
 @router.delete("/tasks/{task_id}", summary="删除短剧出海任务记录", response_model=ResponseSchema)

@@ -148,8 +148,8 @@ async def erasure_download(task_id: UUID, ctx: AuthContext = Depends(get_auth_co
             raise HTTPException(404, localized_message("成片文件不存在或已被移除"))
         return FileResponse(path, media_type=media_type, filename=filename)
     from services.oss import resolve_verified_media_url
-    target_url = await resolve_verified_media_url(row.result_media_ref) or row.result_media_ref
-    return RedirectResponse(target_url, status_code=307)
+    target_url = await resolve_verified_media_url(row.result_media_ref, filename=filename) or row.result_media_ref
+    return RedirectResponse(target_url, status_code=307, headers={"Cache-Control": "private, no-cache"})
 
 
 @router.delete("/tasks/{task_id}", summary="删除任务记录", response_model=ResponseSchema)

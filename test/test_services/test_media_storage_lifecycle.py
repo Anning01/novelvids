@@ -296,3 +296,38 @@ async def test_sweep_expired_local_media_cleans_studio_cache_temp_parts_and_unre
     assert not orphan_upload.exists()
     assert referenced_upload.exists()
     assert recent_upload.exists()
+
+
+@pytest.mark.asyncio
+async def test_migrate_local_media_to_oss_uploads_active_refs_and_derivatives_idempotently(monkeypatch, tmp_path):
+    from models.chapter_export import ChapterExport
+    from scripts.migrate_local_media_to_oss import _replace_refs, _target_oss_key
+    from services.cover_derivatives import image_derivative_reference
+    from services.video.poster import video_poster_reference
+
+    assert _target_oss_key("/media/videos/55.mp4") == "uploads/migrated/videos/55.mp4"
+    assert _target_oss_key("/media/exports/12/edited.mp4", team_id=3) == "uploads/3/exports/12/edited.mp4"
+    assert video_poster_reference("uploads/migrated/videos/55.mp4", "thumbnail") == (
+        "uploads/migrated/videos/posters/55-thumbnail.webp"
+    )
+    assert image_derivative_reference("uploads/migrated/assets/88.png", "preview") == (
+        "uploads/migrated/assets/derivatives/88-preview.webp"
+    )
+
+    nested = {
+        "poster_url": "/media/videos/posters/55-preview.webp",
+        "clips": ["/media/videos/55.mp4", "/media/audio_references/seed.mp3"],
+    }
+    mapping = {
+        "/media/videos/55.mp4": "uploads/migrated/videos/55.mp4",
+        "/media/videos/posters/55-preview.webp": "uploads/migrated/videos/posters/55-preview.webp",
+    }
+    replaced, changed = _replace_refs(nested, mapping)
+    assert changed is True
+    assert replaced == {
+        "poster_url": "uploads/migrated/videos/posters/55-preview.webp",
+        "clips": ["uploads/migrated/videos/55.mp4", "/media/audio_references/seed.mp3"],
+    }
+    _, changed_again = _replace_refs(replaced, mapping)
+    assert changed_again is False
+    assert ChapterExport is not None

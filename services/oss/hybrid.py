@@ -141,23 +141,28 @@ class HybridProvider(OSSProvider):
         owner = self._owner_for_key(raw)
         return owner.resolve_url(raw)
 
-    async def resolve_download_url(self, raw: str | None) -> str | None:
+    async def resolve_download_url(self, raw: str | None, *, filename: str | None = None) -> str | None:
         """解析下载或播放地址；若主桶 404 且文件实际位于临时加速桶，自动跨桶回退并持久化路由记录。"""
-        if not raw or raw.startswith(("http://", "https://", "/media/")):
+        if not raw:
             return raw
-        owner = self._owner_for_key(raw)
+        if raw.startswith("/media/"):
+            return raw
+        norm = self.normalize_media_ref(raw) or raw
+        if norm.startswith(("http://", "https://")):
+            return norm
+        owner = self._owner_for_key(norm)
         fallback = self._fallback_for(owner)
         if fallback is not None and owner is self.primary:
             try:
-                async with self.primary.open_download(raw, byte_range="bytes=0-0") as resp:
+                async with self.primary.open_download(norm, byte_range="bytes=0-0") as resp:
                     if resp.status_code == 404:
-                        async with fallback.open_download(raw, byte_range="bytes=0-0") as fb_resp:
+                        async with fallback.open_download(norm, byte_range="bytes=0-0") as fb_resp:
                             if fb_resp.status_code < 400:
-                                self._mark_temp_key(raw)
-                                return fallback.resolve_url(raw)
+                                self._mark_temp_key(norm)
+                                return await fallback.resolve_download_url(norm, filename=filename)
             except Exception:
-                logger.debug("Hybrid resolve_download_url probe skipped for %s", raw, exc_info=True)
-        return owner.resolve_url(raw)
+                logger.debug("Hybrid resolve_download_url probe skipped for %s", norm, exc_info=True)
+        return await owner.resolve_download_url(norm, filename=filename)
 
     def normalize_media_ref(self, raw: str | None) -> str | None:
         if not raw:

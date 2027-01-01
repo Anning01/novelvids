@@ -4,15 +4,15 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from api.finished_episode import export_video_response
 from auth.deps import AuthContext, get_auth_context
 from controllers import portfolio
 from schemas.portfolio import WorkAction, WorkFilter, WorkProfile, WorkSort
-from services.oss import normalize_media_url, oss
-from services.video_editor.finished_media import get_cover
+from services.oss import normalize_media_url, oss, resolve_verified_media_url
+from services.video_editor.finished_media import get_cover, resolve_cover_redirect_url
 from utils.messages import localized_message as msg
 from utils.response_format import ResponseSchema
 
@@ -54,6 +54,9 @@ async def public_media(project_id: int, export_id: int, kind: Literal['cover', '
     try:
         export = await portfolio.public_export(project_id, export_id)
         if kind == 'cover':
+            cover_url = await resolve_cover_redirect_url(export)
+            if cover_url:
+                return RedirectResponse(cover_url, status_code=307, headers={'Cache-Control': 'private, no-cache'})
             return FileResponse(await get_cover(export), media_type='image/jpeg', headers=PRIVATE_HEADERS)
         return await _public_video(export, request.headers.get('range'))
     except HTTPException as error:
@@ -64,6 +67,10 @@ async def _public_video(export, byte_range: str | None):
     reference = normalize_media_url(export.media_ref)
     if not oss.enabled or not reference or not reference.startswith('uploads/'):
         return await export_video_response(export)
+    if getattr(oss, 'direct_redirect_enabled', False):
+        target_url = await resolve_verified_media_url(reference)
+        if target_url and target_url.startswith(('http://', 'https://')):
+            return RedirectResponse(target_url, status_code=307, headers={'Cache-Control': 'private, no-cache'})
 
     stack = AsyncExitStack()
     try:

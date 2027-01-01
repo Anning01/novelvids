@@ -215,7 +215,9 @@ class StandaloneVideoEnhancementExecutor:
                 except Exception:
                     out_dur = float(result_info.get("duration") or erasure.source_duration_seconds)
                     out_w, out_h = _scaled_dimensions(erasure.source_width, erasure.source_height, target_short_side)
-                keep_local = (
+                from services.oss import should_keep_cat_media_local
+
+                keep_local = should_keep_cat_media_local(
                     is_cat_media_model(config)
                     or is_platform_model(config)
                     or snapshot.get("api_protocol") == "novelvids"
@@ -428,8 +430,12 @@ class StandaloneAudioEnhancementExecutor:
                         output_ext=orig_ext,
                     )
                     try:
+                        from services.oss import should_keep_cat_media_local
+
                         mime = "video/quicktime" if orig_ext == ".mov" else "video/mp4"
-                        keep_local = is_cat_media_model(config) or is_platform_model(config)
+                        keep_local = should_keep_cat_media_local(
+                            is_cat_media_model(config) or is_platform_model(config)
+                        )
                         key = f"video-erasure/results/{erasure.team_id or 0}/{erasure.id}{orig_ext}"
                         result_ref = await store_media_file(out_path, key, mime, keep_local=keep_local)
                         await try_extract_erasure_poster(out_path, result_ref, str(erasure.id))

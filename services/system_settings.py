@@ -47,6 +47,7 @@ SECRET_FIELDS: tuple[str, ...] = (
     "mapay_key",
     "alipay_public_key",
     "oss_access_key_secret",
+    "oss_cdn_auth_key",
     "s3_secret_access_key",
     "turnstile_secret_key",
 )
@@ -497,13 +498,19 @@ def default_system_settings() -> dict[str, Any]:
             )
         ),
         "oss_endpoint": getattr(settings, "OSS_ENDPOINT", "") or "https://oss-cn-guangzhou.aliyuncs.com",
+        "oss_internal_endpoint": getattr(settings, "OSS_INTERNAL_ENDPOINT", "") or "",
         "oss_bucket": getattr(settings, "OSS_BUCKET", "") or "",
         "oss_region": "cn-guangzhou",
         "oss_access_key_id": getattr(settings, "OSS_ACCESS_KEY_ID", "") or "",
         "oss_access_key_secret": getattr(settings, "OSS_ACCESS_KEY_SECRET", "") or "",
         "oss_public_base_url": getattr(settings, "OSS_PUBLIC_BASE_URL", "") or getattr(settings, "OSS_PUBLIC_BASE", "") or getattr(settings, "OSS_DOMAIN", "") or "",
+        "oss_private_read": bool(getattr(settings, "OSS_PRIVATE_READ", False)),
+        "oss_cdn_auth_enabled": bool(getattr(settings, "OSS_CDN_AUTH_ENABLED", False)),
+        "oss_cdn_auth_key": getattr(settings, "OSS_CDN_AUTH_KEY", "") or "",
+        "oss_cdn_auth_ttl_seconds": int(getattr(settings, "OSS_CDN_AUTH_TTL_SECONDS", 14400) or 14400),
         "oss_prefix": "media/",
         "oss_temp_expire_days": 2,
+        "media_direct_redirect_enabled": bool(getattr(settings, "MEDIA_DIRECT_REDIRECT_ENABLED", True)),
 
         "s3_endpoint": getattr(settings, "S3_ENDPOINT", "") or "",
         "s3_region": getattr(settings, "S3_REGION", "auto") or "auto",
@@ -669,6 +676,14 @@ def _validate_settings_payload(merged: dict[str, Any]) -> None:
     s3_pub = str(merged.get("s3_public_base_url") or "").strip().lower()
     if merged.get("storage_driver") in ("s3", "hybrid") and ".r2.dev" in s3_pub:
         raise HTTPException(400, "R2 默认 *.r2.dev 测试域名在国内无法直连，请绑定自定义 CDN 子域名")
+    if merged.get("storage_driver") in ("aliyun_oss", "hybrid") and merged.get("oss_cdn_auth_enabled"):
+        if not str(merged.get("oss_public_base_url") or "").strip():
+            raise HTTPException(400, "开启阿里云 CDN URL 鉴权时，请先填写公开访问自定义 CDN 域名")
+        if not str(merged.get("oss_cdn_auth_key") or "").strip():
+            raise HTTPException(400, "开启阿里云 CDN URL 鉴权时，请填写 CDN URL 鉴权主密钥")
+    cdn_ttl = int(merged.get("oss_cdn_auth_ttl_seconds") or 14400)
+    if cdn_ttl < 60 or cdn_ttl > 604800:
+        raise HTTPException(400, "CDN 鉴权链接有效期须在 60 ~ 604800 秒之间")
     port = int(merged.get("smtp_port") or 465)
     if port < 1 or port > 65535:
         raise HTTPException(400, "SMTP 端口必须在 1 ~ 65535 之间")
@@ -1761,6 +1776,7 @@ async def test_storage_connectivity(target: str, override: dict[str, Any] | None
         from email.utils import formatdate
 
         endpoint = str(raw.get("oss_endpoint") or "").strip().rstrip("/")
+        internal_ep = str(raw.get("oss_internal_endpoint") or "").strip().rstrip("/")
         bucket = str(raw.get("oss_bucket") or "").strip()
         ak = str(raw.get("oss_access_key_id") or "").strip()
         sk = str(raw.get("oss_access_key_secret") or "").strip()
@@ -1776,13 +1792,28 @@ async def test_storage_connectivity(target: str, override: dict[str, Any] | None
         try:
             async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
                 resp = await client.get(url, headers={"Date": date_gmt, "Authorization": f"OSS {ak}:{sig}"})
-            if resp.status_code >= 400:
-                raise HTTPException(400, f"阿里云 OSS 响应异常（HTTP {resp.status_code}），请核对 Bucket 区域与密钥权限")
+                if resp.status_code >= 400:
+                    raise HTTPException(400, f"阿里云 OSS 响应异常（HTTP {resp.status_code}），请核对 Bucket 区域与密钥权限")
+                if internal_ep:
+                    norm_internal = internal_ep if internal_ep.startswith(("http://", "https://")) else f"https://{internal_ep}"
+                    int_parts = urlsplit(norm_internal)
+                    if int_parts.netloc and int_parts.netloc != parts.netloc:
+                        int_url = f"{int_parts.scheme}://{bucket}.{int_parts.netloc}/?max-keys=1"
+                        try:
+                            int_resp = await client.get(int_url, headers={"Date": date_gmt, "Authorization": f"OSS {ak}:{sig}"})
+                            if int_resp.status_code >= 400:
+                                raise HTTPException(400, f"阿里云 OSS 内网 Endpoint 响应异常（HTTP {int_resp.status_code}）")
+                        except httpx.HTTPError as int_exc:
+                            raise HTTPException(
+                                400,
+                                f"阿里云 OSS 公网已连通，但内网 Endpoint（{int_parts.netloc}）无法从当前服务器访问：{int_exc}。若非同地域阿里云 ECS 请清空内网 Endpoint",
+                            ) from None
         except HTTPException:
             raise
         except httpx.HTTPError as exc:
             raise HTTPException(400, f"无法连接阿里云 OSS：{exc}") from None
-        return {"ok": True, "message": f"阿里云 OSS 存储桶「{bucket}」连接与签名核验成功"}
+        suffix = "（公网与内网 Endpoint 均连通）" if internal_ep else ""
+        return {"ok": True, "message": f"阿里云 OSS 存储桶「{bucket}」连接与签名核验成功{suffix}"}
 
     if target == "s3":
         endpoint = str(raw.get("s3_endpoint") or "").strip()

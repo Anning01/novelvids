@@ -1,5 +1,16 @@
 {
   "groupedModels": {
+    "开启云存储 / CDN 媒体 307 直连下发（免服务器流量中转）": "Enable cloud storage / CDN 307 direct media redirect (zero server bandwidth relay)",
+    "启用后，成片库、公开作品集与各类导出下载通过权限校验后直接 307 跳转至配置的 CDN 或对象存储地址，视频流不再经过应用服务器；内网自建存储无法被浏览器直连时可关闭。": "When enabled, finished episodes, public portfolio playback, and media downloads return a 307 redirect to your configured CDN or object storage URL after permission checks so zero media bytes pass through the app server. Turn off only if your bucket is intranet-only.",
+    "OSS 内网 Endpoint（可选，同地域 ECS 免流量读写）": "OSS Internal Endpoint (optional, zero-traffic VPC server I/O)",
+    "应用服务器与 OSS 同地域时可填内网域名（如 oss-cn-guangzhou-internal.aliyuncs.com），前端直传仍走上方公网 Endpoint。": "Fill in the VPC internal endpoint (e.g. oss-cn-guangzhou-internal.aliyuncs.com) when your server is in the same region; browser direct uploads still use the public Endpoint above.",
+    "启用阿里云 CDN URL 鉴权（A 方式，边缘防盗刷 + 高缓存命中）": "Enable Aliyun CDN URL Auth (Type A, edge anti-leech + shared edge cache)",
+    "需先填写上方自定义 CDN 域名并在阿里云 CDN 控制台开启 A 方式 URL 鉴权，系统将按时间窗口自动生成 ?auth_key= 边缘校验链接。": "Requires a custom CDN domain above and Type-A URL Auth enabled in Aliyun CDN console. Generates time-windowed ?auth_key= URLs that share edge cache without exposing OSS keys.",
+    "CDN URL 鉴权主密钥（Auth Key）": "CDN URL Auth Key (Type A)",
+    "输入阿里云 CDN A 方式鉴权密钥": "Enter Aliyun CDN Type-A auth key",
+    "CDN 鉴权链接有效期（秒）": "CDN Auth URL TTL (seconds)",
+    "私有读写桶签名访问（未开启 CDN A 鉴权时使用 OSS V1 签名）": "Private bucket signed read (OSS V1 query signature when CDN Type-A auth is off)",
+    "存储桶设为私有读写且未配置 CDN URL 鉴权时勾选；若已启用下方阿里云 CDN URL 鉴权（A 方式），边缘节点通过私有 Bucket 回源即可，无需叠加 OSS 查询串签名。": "Enable when the OSS bucket is private and CDN URL Auth is not used. When Aliyun CDN URL Auth (Type A) is enabled, let CDN use OSS Private Bucket Origin instead of stacking OSS query signatures.",
     "合规与权属": "Legal & IP",
     "服务协议与版权归属": "Terms & IP Ownership",
     "协议与权属": "Terms & IP",

@@ -590,7 +590,11 @@ class DramaDubbingTaskHandler(BaseTaskHandler):
                     )
 
                     await _update(90, "saving")
-                    keep_local = is_cat_media_model(config) or is_platform_model(config)
+                    from services.oss import should_keep_cat_media_local
+
+                    keep_local = should_keep_cat_media_local(
+                        is_cat_media_model(config) or is_platform_model(config)
+                    )
                     base_prefix = f"drama-dubbing/results/{row.team_id or 0}/{row.id}"
                     out_video_path, video_bytes = await finalize_seed_video_output(
                         prepared,

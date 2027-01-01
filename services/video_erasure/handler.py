@@ -256,8 +256,15 @@ class VideoErasureHandler(BaseTaskHandler):
         await self._update_progress(erasure, ai_task_id, status=TaskStatusEnum.running.value, stage="saving", progress=92)
         out_path, size_bytes = await _download_result_video(download_url)
         try:
+            from services.oss import should_keep_cat_media_local
+
             key = f"video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
-            result_ref = await store_media_file(out_path, key, "video/mp4", keep_local=True)
+            result_ref = await store_media_file(
+                out_path,
+                key,
+                "video/mp4",
+                keep_local=should_keep_cat_media_local(True),
+            )
             await try_extract_erasure_poster(out_path, result_ref, str(erasure.id))
         finally:
             out_path.unlink(missing_ok=True)
@@ -334,8 +341,15 @@ class VideoErasureHandler(BaseTaskHandler):
         await self._update_progress(erasure, ai_task_id, status=TaskStatusEnum.running.value, stage="saving", progress=92)
         out_path, size_bytes = await _download_result_video(download_url)
         try:
+            from services.oss import should_keep_cat_media_local
+
             key = f"video-erasure/results/{erasure.team_id or 0}/{erasure.id}.mp4"
-            result_ref = await store_media_file(out_path, key, "video/mp4", keep_local=is_cat_media_model(config))
+            result_ref = await store_media_file(
+                out_path,
+                key,
+                "video/mp4",
+                keep_local=should_keep_cat_media_local(is_cat_media_model(config)),
+            )
             await try_extract_erasure_poster(out_path, result_ref, str(erasure.id))
         finally:
             out_path.unlink(missing_ok=True)

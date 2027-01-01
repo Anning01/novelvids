@@ -276,19 +276,22 @@ async def prefer_local_media_storage(
 ) -> bool:
     """Return True when local disk (`MEDIA_PATH`) should store uploaded/staged media.
 
-    Local disk is always used when OSS is disabled, and is also preferred when any active
-    model for the requested task types uses CatAPI/platform temporary media relay.
+    Local disk is always used when OSS is disabled; when cloud storage is explicitly enabled
+    in system settings (`studio_direct_enabled`), media is stored directly in OSS/S3.
     """
     if not oss.enabled:
         return True
+    if getattr(oss, "studio_direct_enabled", False) is True:
+        return False
     if not task_types:
         return False
+    from services.oss import should_keep_cat_media_local
     from utils.image_protocol import is_cat_media_model
 
     for task_type in task_types:
         configs = await resolve_scope_configs(task_type, team_id=team_id)
         if any(is_cat_media_model(cfg) or is_platform_model(cfg) for cfg in configs):
-            return True
+            return should_keep_cat_media_local(True)
     return False
 
 

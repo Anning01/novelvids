@@ -193,6 +193,11 @@ class Settings:
     OSS_PUBLIC_BASE: str = os.getenv("OSS_PUBLIC_BASE", "")
     OSS_ACCESS_KEY_ID: str = os.getenv("OSS_ACCESS_KEY_ID", "")
     OSS_ACCESS_KEY_SECRET: str = os.getenv("OSS_ACCESS_KEY_SECRET", "")
+    OSS_PRIVATE_READ: bool = _env_bool("OSS_PRIVATE_READ", False)
+    OSS_CDN_AUTH_ENABLED: bool = _env_bool("OSS_CDN_AUTH_ENABLED", False)
+    OSS_CDN_AUTH_KEY: str = os.getenv("OSS_CDN_AUTH_KEY", "").strip()
+    OSS_CDN_AUTH_TTL_SECONDS: int = max(60, int(os.getenv("OSS_CDN_AUTH_TTL_SECONDS", "14400")))
+    MEDIA_DIRECT_REDIRECT_ENABLED: bool = _env_bool("MEDIA_DIRECT_REDIRECT_ENABLED", True)
 
     # S3 兼容存储 / Cloudflare R2（也可直接在管理后台「系统设置 -> 存储配置」动态配置）
     S3_ENDPOINT: str = os.getenv("S3_ENDPOINT", "")
