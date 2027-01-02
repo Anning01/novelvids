@@ -329,7 +329,11 @@ class CreationOperations:
         next_bindings = dict(variant_bindings)
 
         if prompt_source and '@' in prompt_source:
-            for asset, variant_name in _extract_asset_mentions(prompt_source, valid_assets):
+            for asset, variant_name in _extract_asset_mentions(
+                prompt_source,
+                valid_assets,
+                allowed_asset_ids=set(next_ids) if next_ids else None,
+            ):
                 if asset.id not in next_ids:
                     next_ids.append(asset.id)
                 key = str(asset.id)
@@ -338,14 +342,17 @@ class CreationOperations:
                     add_variant_binding(next_bindings, asset.id, matched.id if matched else None)
 
         if visible_names:
-            by_name = {a.canonical_name: a for a in valid_assets}
+            by_name: dict[str, list[Asset]] = {}
+            for a in sorted(valid_assets, key=lambda item: (item.asset_type, item.id)):
+                by_name.setdefault(a.canonical_name, []).append(a)
             for raw_name in visible_names:
                 base_name = str(raw_name).split('#', 1)[0].strip().removeprefix('@').strip('{}')
-                asset = by_name.get(base_name)
-                if asset and asset.id not in next_ids:
-                    next_ids.append(asset.id)
-                    if str(asset.id) not in next_bindings:
-                        add_variant_binding(next_bindings, asset.id, None)
+                candidates = by_name.get(base_name) or []
+                chosen = next((a for a in candidates if a.id in next_ids), candidates[0] if candidates else None)
+                if chosen and chosen.id not in next_ids:
+                    next_ids.append(chosen.id)
+                    if str(chosen.id) not in next_bindings:
+                        add_variant_binding(next_bindings, chosen.id, None)
 
         by_id = {a.id: a for a in valid_assets}
         has_location = any(by_id.get(aid) and by_id[aid].asset_type == 2 for aid in next_ids)

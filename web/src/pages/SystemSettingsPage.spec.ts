@@ -216,8 +216,17 @@ describe('SystemSettingsPage 6-tab Cat API-style system configuration', () => {
     expect(pemTextarea.classes()).toContain('is-masked')
     expect((pemTextarea.element as HTMLTextAreaElement).value).toContain('••••')
 
-    // Switch to Storage tab -> verify *.r2.dev mainland China guardrail blocks save
+    // Switch to Storage tab -> verify *.r2.dev mainland China guardrail blocks save, plus direct redirect & OSS internal/CDN auth controls
     await wrapper.get('[data-test="sys-tab-storage"]').trigger('click')
+    expect(wrapper.get('[data-test="toggle-media-direct-redirect"]').attributes('aria-checked')).toBe('true')
+    const cdnAuthSwitch = wrapper.get('[data-test="toggle-oss-cdn-auth"]')
+    expect(cdnAuthSwitch.attributes('aria-checked')).toBe('false')
+    await cdnAuthSwitch.trigger('click')
+    expect(cdnAuthSwitch.attributes('aria-checked')).toBe('true')
+    expect(wrapper.get('input[aria-label="CDN URL 鉴权主密钥（Auth Key）"]').attributes('type')).toBe('password')
+    await cdnAuthSwitch.trigger('click')
+    expect(cdnAuthSwitch.attributes('aria-checked')).toBe('false')
+
     const pubUrlInput = wrapper.findAll('input').find(inp => inp.element.value === 'https://cdn.example.com')!
     await pubUrlInput.setValue('https://pub-demo.r2.dev')
     expect(wrapper.text()).toContain('*.r2.dev')

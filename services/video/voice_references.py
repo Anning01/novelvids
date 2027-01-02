@@ -183,6 +183,7 @@ async def resolve_voice_references(
     scene_assets = {
         asset.canonical_name: asset
         for asset in await scene.assets.all()
+        if asset.asset_type == AssetTypeEnum.person.value
     }
     # Voice-only speakers have no image binding. Resolve them from the confirmed
     # speaker prefix within this project, not from names mentioned in the words.

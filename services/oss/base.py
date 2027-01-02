@@ -19,6 +19,18 @@ import httpx
 from config import settings
 
 OSS_STREAM_CHUNK_BYTES = 1024 * 1024
+IMMUTABLE_MEDIA_CACHE_CONTROL = "public, max-age=2592000, immutable"
+_IMMUTABLE_CACHE_PREFIXES = ("uploads/", "remake/", "resources/", "outputs/")
+
+
+def default_cache_control_for_key(key: str, explicit: str | None = None) -> str | None:
+    """为唯一文件名的不可变媒体对象默认补充 30 天浏览器与 CDN 缓存头。"""
+    if explicit is not None:
+        return explicit or None
+    clean = (key or "").lstrip("/")
+    if clean.startswith(_IMMUTABLE_CACHE_PREFIXES):
+        return IMMUTABLE_MEDIA_CACHE_CONTROL
+    return None
 
 
 async def iter_file_chunks(
@@ -144,7 +156,8 @@ class OSSProvider(abc.ABC):
             return self.public_url(raw)
         return raw
 
-    async def resolve_download_url(self, raw: str | None) -> str | None:
+    async def resolve_download_url(self, raw: str | None, *, filename: str | None = None) -> str | None:
+        del filename
         return self.resolve_url(raw)
 
     def normalize_media_ref(self, raw: str | None) -> str | None:
@@ -216,10 +229,23 @@ class DynamicOSSProxy(OSSProvider):
     def __init__(self, initial: OSSProvider) -> None:
         self._delegate: OSSProvider = initial
         self.studio_direct_enabled: bool = False
+        self.direct_redirect_enabled: bool = bool(
+            initial.enabled and getattr(settings, "MEDIA_DIRECT_REDIRECT_ENABLED", True)
+        )
 
-    def set_delegate(self, provider: OSSProvider, *, studio_direct: bool = False) -> None:
+    def set_delegate(
+        self,
+        provider: OSSProvider,
+        *,
+        studio_direct: bool = False,
+        direct_redirect: bool | None = None,
+    ) -> None:
         self._delegate = provider
         self.studio_direct_enabled = bool(studio_direct and provider.enabled)
+        if direct_redirect is None:
+            self.direct_redirect_enabled = bool(studio_direct and provider.enabled)
+        else:
+            self.direct_redirect_enabled = bool(direct_redirect and provider.enabled)
 
     @property
     def delegate(self) -> OSSProvider:
@@ -289,8 +315,11 @@ class DynamicOSSProxy(OSSProvider):
     def resolve_url(self, raw: str | None) -> str | None:
         return self._delegate.resolve_url(raw)
 
-    async def resolve_download_url(self, raw: str | None) -> str | None:
-        return await self._delegate.resolve_download_url(raw)
+    async def resolve_download_url(self, raw: str | None, *, filename: str | None = None) -> str | None:
+        try:
+            return await self._delegate.resolve_download_url(raw, filename=filename)
+        except TypeError:
+            return await self._delegate.resolve_download_url(raw)
 
     def normalize_media_ref(self, raw: str | None) -> str | None:
         return self._delegate.normalize_media_ref(raw)
@@ -309,6 +338,10 @@ def _build_provider() -> OSSProvider:
                 public_base=settings.OSS_PUBLIC_BASE,
                 access_key_id=settings.OSS_ACCESS_KEY_ID,
                 access_key_secret=settings.OSS_ACCESS_KEY_SECRET,
+                private_read=bool(getattr(settings, "OSS_PRIVATE_READ", False)),
+                cdn_auth_enabled=bool(getattr(settings, "OSS_CDN_AUTH_ENABLED", False)),
+                cdn_auth_key=str(getattr(settings, "OSS_CDN_AUTH_KEY", "") or ""),
+                cdn_auth_ttl_seconds=int(getattr(settings, "OSS_CDN_AUTH_TTL_SECONDS", 14400) or 14400),
             )
         if provider_name in ("s3", "r2"):
             from services.oss.s3 import S3Provider
@@ -328,16 +361,26 @@ def _build_provider() -> OSSProvider:
 
 def build_provider_from_system_settings(raw: dict) -> OSSProvider:
     driver = str(raw.get("storage_driver") or "local").strip().lower()
+    extra_oss_bases = tuple(
+        item for item in (str(getattr(settings, "OSS_PUBLIC_BASE", "") or "").strip(),) if item
+    )
     if driver == "aliyun_oss":
         from services.oss.aliyun import AliyunProvider
 
+        oss_ep = str(raw.get("oss_endpoint") or "")
+        oss_internal = str(raw.get("oss_internal_endpoint") or oss_ep)
         provider = AliyunProvider(
             bucket=str(raw.get("oss_bucket") or ""),
-            endpoint=str(raw.get("oss_endpoint") or ""),
-            internal_endpoint=str(raw.get("oss_endpoint") or ""),
+            endpoint=oss_ep,
+            internal_endpoint=oss_internal,
             public_base=str(raw.get("oss_public_base_url") or ""),
             access_key_id=str(raw.get("oss_access_key_id") or ""),
             access_key_secret=str(raw.get("oss_access_key_secret") or ""),
+            private_read=bool(raw.get("oss_private_read", False)),
+            cdn_auth_enabled=bool(raw.get("oss_cdn_auth_enabled", False)),
+            cdn_auth_key=str(raw.get("oss_cdn_auth_key") or ""),
+            cdn_auth_ttl_seconds=int(raw.get("oss_cdn_auth_ttl_seconds") or 14400),
+            extra_public_bases=extra_oss_bases,
         )
         return provider if provider.enabled else LocalProvider()
 
@@ -371,14 +414,20 @@ def build_provider_from_system_settings(raw: dict) -> OSSProvider:
             prefix=str(raw.get("s3_prefix") or ""),
             force_path_style=bool(raw.get("s3_force_path_style")),
         )
+        oss_ep = str(raw.get("oss_endpoint") or "")
+        oss_internal = str(raw.get("oss_internal_endpoint") or oss_ep)
         ali_prov = AliyunProvider(
             bucket=str(raw.get("oss_bucket") or ""),
-            endpoint=str(raw.get("oss_endpoint") or ""),
-            internal_endpoint=str(raw.get("oss_endpoint") or ""),
+            endpoint=oss_ep,
+            internal_endpoint=oss_internal,
             public_base=str(raw.get("oss_public_base_url") or ""),
             access_key_id=str(raw.get("oss_access_key_id") or ""),
             access_key_secret=str(raw.get("oss_access_key_secret") or ""),
-            private_read=True,
+            private_read=bool(raw.get("oss_private_read", True)),
+            cdn_auth_enabled=bool(raw.get("oss_cdn_auth_enabled", False)),
+            cdn_auth_key=str(raw.get("oss_cdn_auth_key") or ""),
+            cdn_auth_ttl_seconds=int(raw.get("oss_cdn_auth_ttl_seconds") or 14400),
+            extra_public_bases=extra_oss_bases,
         )
         hybrid = HybridProvider(
             primary=s3_prov,
@@ -398,7 +447,9 @@ def configure_oss_from_raw(raw: dict) -> OSSProvider:
     """根据系统设置动态切换对象存储驱动（local / aliyun_oss / s3 / hybrid）。"""
     driver = str(raw.get("storage_driver") or "local").strip().lower()
     provider = build_provider_from_system_settings(raw)
-    oss.set_delegate(provider, studio_direct=(driver in {"aliyun_oss", "s3", "hybrid"} and provider.enabled))
+    cloud_active = driver in {"aliyun_oss", "s3", "hybrid"} and provider.enabled
+    direct_redirect = cloud_active and bool(raw.get("media_direct_redirect_enabled", True))
+    oss.set_delegate(provider, studio_direct=cloud_active, direct_redirect=direct_redirect)
     return provider
 
 
@@ -421,11 +472,11 @@ def resolve_media_url(raw: str | None) -> str | None:
     return oss.resolve_url(raw)
 
 
-async def resolve_verified_media_url(raw: str | None) -> str | None:
+async def resolve_verified_media_url(raw: str | None, *, filename: str | None = None) -> str | None:
     """支持混合双桶自动跨桶回退的异步媒体地址解析（用于下载跳转与跨桶自愈）。"""
     if not oss.enabled:
         return resolve_media_url(raw)
-    return await oss.resolve_download_url(raw)
+    return await oss.resolve_download_url(raw, filename=filename)
 
 
 def normalize_media_url(raw: str | None) -> str | None:
@@ -434,3 +485,25 @@ def normalize_media_url(raw: str | None) -> str | None:
     供各 controller 在写库前统一调用，避免把有效期有限的签名 URL 持久化。
     """
     return oss.normalize_media_ref(raw)
+
+
+def media_redirect_response(
+    request,
+    target_url: str,
+    *,
+    cache_control: str = "private, no-cache",
+):
+    """为云存储 / CDN 媒体返回跳转响应。
+
+    - 当前端 `fetchFileBlob` 携带 `X-Direct-Media-Url: 1` 时，返回 JSON `{code: 0, data: {direct_url}}`，
+      由前端发起不带任何自定义头（如 `X-Team-Id`）的简单跨域 GET，避免跨域 307 重定向保留自定义请求头触发存储桶 CORS 预检失败；
+    - 其余 `<video>`、`<img>` 或浏览器直接访问继续返回标准 `307 RedirectResponse`。
+    """
+    from fastapi.responses import JSONResponse, RedirectResponse
+
+    if request is not None and request.headers.get("x-direct-media-url") == "1":
+        return JSONResponse(
+            {"code": 0, "message": "ok", "data": {"direct_url": target_url}},
+            headers={"Cache-Control": cache_control},
+        )
+    return RedirectResponse(target_url, status_code=307, headers={"Cache-Control": cache_control})

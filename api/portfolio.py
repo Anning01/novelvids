@@ -4,15 +4,15 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from starlette.background import BackgroundTask
 
 from api.finished_episode import export_video_response
 from auth.deps import AuthContext, get_auth_context
 from controllers import portfolio
 from schemas.portfolio import WorkAction, WorkFilter, WorkProfile, WorkSort
-from services.oss import normalize_media_url, oss
-from services.video_editor.finished_media import get_cover
+from services.oss import media_redirect_response, normalize_media_url, oss, resolve_verified_media_url
+from services.video_editor.finished_media import get_cover, resolve_cover_redirect_url
 from utils.messages import localized_message as msg
 from utils.response_format import ResponseSchema
 
@@ -49,21 +49,28 @@ async def public_detail(project_id: int, response: Response):
     return ResponseSchema(data=work.model_dump(exclude={'production_seconds', 'recorded_cost', 'cost_scope', 'pending_cost'}))
 
 
-@router.get('/public/{project_id}/episodes/{export_id}/{kind}')
+@router.api_route('/public/{project_id}/episodes/{export_id}/{kind}', methods=['GET', 'HEAD'])
 async def public_media(project_id: int, export_id: int, kind: Literal['cover', 'video'], request: Request):
     try:
         export = await portfolio.public_export(project_id, export_id)
         if kind == 'cover':
+            cover_url = await resolve_cover_redirect_url(export)
+            if cover_url:
+                return media_redirect_response(request, cover_url)
             return FileResponse(await get_cover(export), media_type='image/jpeg', headers=PRIVATE_HEADERS)
-        return await _public_video(export, request.headers.get('range'))
+        return await _public_video(export, request.headers.get('range'), request=request)
     except HTTPException as error:
         return _public_error(error)
 
 
-async def _public_video(export, byte_range: str | None):
+async def _public_video(export, byte_range: str | None, *, request: Request | None = None):
     reference = normalize_media_url(export.media_ref)
     if not oss.enabled or not reference or not reference.startswith('uploads/'):
-        return await export_video_response(export)
+        return await export_video_response(export, request=request)
+    if getattr(oss, 'direct_redirect_enabled', False):
+        target_url = await resolve_verified_media_url(reference)
+        if target_url and target_url.startswith(('http://', 'https://')):
+            return media_redirect_response(request, target_url)
 
     stack = AsyncExitStack()
     try:

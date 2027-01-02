@@ -1,7 +1,7 @@
 """Scoped, explicit chapter export operations; no caller-supplied source URLs."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 
 from api._production_request import production_request
 from auth.deps import AuthContext, get_auth_context, require_chapter_access, require_video_access, require_roles
@@ -90,20 +90,22 @@ async def delete_export(export_id: int, ctx: AuthContext = EDITOR):
 
 
 @router.get('/{export_id}/download')
-async def download_export(export_id:int, source:bool=False,ctx:AuthContext=Depends(get_auth_context)):
+async def download_export(export_id:int, request: Request, source:bool=False,ctx:AuthContext=Depends(get_auth_context)):
     export = await chapter_exports.get(export_id,ctx)
     ref = export.source_media_ref if source else export.media_ref
     if not ref:
         raise HTTPException(404, localized_message('成片文件尚未就绪'))
+    resolution = (export.recipe or {}).get('resolution', 'source')
+    filename = f'chapter-{export.chapter_id}-export-{export.id}-{"source" if source else resolution}.mp4'
     if ref.startswith('/media/'):
         from services.video_enhancement.media import export_media
         path = export_media.local_path(ref)
         if not path.is_file():
             raise HTTPException(404, localized_message('成片文件不存在或已移除'))
-        resolution = (export.recipe or {}).get('resolution', 'source')
-        return FileResponse(path, media_type='video/mp4', filename=f'chapter-{export.chapter_id}-export-{export.id}-{"source" if source else resolution}.mp4')
-    from services.oss import resolve_media_url
-    return RedirectResponse(resolve_media_url(ref), status_code=307)
+        return FileResponse(path, media_type='video/mp4', filename=filename)
+    from services.oss import media_redirect_response, resolve_verified_media_url
+    target_url = await resolve_verified_media_url(ref, filename=filename) or ref
+    return media_redirect_response(request, target_url)
 
 
 @router.post('/{export_id}/apply')

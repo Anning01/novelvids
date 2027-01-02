@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse
 
 from auth.deps import AuthContext, get_auth_context, require_roles
 from config import settings
@@ -18,7 +18,7 @@ from schemas.drama_dubbing import (
 )
 from schemas.video_erasure import ErasureHistoryStageIn, ErasureUploadOut
 from services.ai_task_executor import ai_task_executor
-from services.oss import oss, resolve_verified_media_url
+from services.oss import media_redirect_response, oss, resolve_verified_media_url
 from services.seed_audio.dubbing import (
     create_dubbing_batch,
     delete_dubbing_task,
@@ -141,6 +141,7 @@ async def dubbing_task_detail(task_id: UUID, ctx: AuthContext = Depends(get_auth
 @router.get("/tasks/{task_id}/download", summary="下载译制成片、配音音轨或双语 SRT 字幕")
 async def dubbing_task_download(
     task_id: UUID,
+    request: Request,
     artifact: Literal["video", "audio", "subtitle", "source_subtitle"] = Query("video"),
     ctx: AuthContext = Depends(get_auth_context),
 ):
@@ -175,8 +176,8 @@ async def dubbing_task_download(
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, localized_message("媒体文件不存在或已被移除"))
         return FileResponse(path, media_type=mime, filename=filename)
-    target_url = await resolve_verified_media_url(ref) or ref
-    return RedirectResponse(target_url, status_code=307)
+    target_url = await resolve_verified_media_url(ref, filename=filename) or ref
+    return media_redirect_response(request, target_url)
 
 
 @router.delete("/tasks/{task_id}", summary="删除短剧出海任务记录", response_model=ResponseSchema)

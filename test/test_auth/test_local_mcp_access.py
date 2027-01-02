@@ -55,7 +55,12 @@ async def test_browser_session_binds_roles_team_replay_and_revocation(client, tm
     member.role='viewer'
     await member.save()
     assert (await tool(first,'import_episode',args))['code']==403
+    assert (await tool(first,'bind_project',{'novel_id':receipt['novel_id'],'request_id':'viewer-bind','confirmed':True}))['code']==403
     assert (await tool(first,'read_episode',{'work_id':'one-book','episode_id':'ep1'}))['status']=='ok'
+    listed_projects = await tool(first,'list_projects',{})
+    assert listed_projects['status']=='ok' and [p['novel_id'] for p in listed_projects['projects']]==[receipt['novel_id']]
+    assert (await tool(first,'read_project',{'novel_id':second['novel_id']}))['code']==404
+    assert (await tool(first,'read_creation_standards',{'topic':'overview'}))['status']=='ok'
     a.status=0
     await a.save(update_fields=['status'])
     assert (await tool(first,'read_episode',{'work_id':'one-book','episode_id':'ep1'}))['code']==403

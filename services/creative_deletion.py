@@ -31,7 +31,7 @@ from services.oss import oss
 from services.reference.dependencies import REFERENCE_KEY
 from services.task_cancellation import cancel_task
 from services.video.asset_resolver import normalize_selected_variant_ids, variant_selection_ids
-from services.video_editor.finished_media import cover_reference
+from services.video_editor.finished_media import cloud_cover_reference, cover_reference
 from services.video_enhancement.media import export_media
 from utils.messages import localized_message
 from utils.enums import AiTaskTypeEnum, TaskStatusEnum
@@ -83,6 +83,8 @@ def _export_media_refs(exports):
         yield _values(ChapterExport, row)
         yield cover_reference(row.id)
         yield cover_reference(row.id, row.media_ref)
+        yield cloud_cover_reference(row.id, None, row.team_id)
+        yield cloud_cover_reference(row.id, row.media_ref, row.team_id)
         for kind in ("source", "edited", "enhanced"):
             yield export_media.ref(row, kind)
             yield f"/media/exports/{row.id}/{kind}.mp4"

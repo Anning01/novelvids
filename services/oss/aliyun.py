@@ -14,13 +14,14 @@ import time
 from contextlib import asynccontextmanager
 from email.utils import formatdate
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
-from services.oss.base import OSSProvider, iter_file_chunks
+from services.oss.base import IMMUTABLE_MEDIA_CACHE_CONTROL, OSSProvider, default_cache_control_for_key, iter_file_chunks
 
 _MAX_DIRECT_UPLOAD = 5 * 1024 * 1024 * 1024  # 直传策略默认上限 5GB
+_KNOWN_OBJECT_PREFIXES = ("uploads/", "remake/", "resources/", "outputs/", "oss-temp/")
 
 
 def _strip_endpoint_scheme(ep: str) -> str:
@@ -30,6 +31,25 @@ def _strip_endpoint_scheme(ep: str) -> str:
     elif cleaned.startswith("http://"):
         cleaned = cleaned[len("http://") :]
     return cleaned.rstrip("/")
+
+
+def _normalize_public_base(raw: str) -> str:
+    cleaned = (raw or "").strip().rstrip("/")
+    if cleaned and not cleaned.startswith(("http://", "https://")):
+        cleaned = "https://" + cleaned
+    return cleaned
+
+
+def _encode_object_path(clean_key: str) -> str:
+    return "/".join(quote(seg, safe="-_.~") for seg in clean_key.split("/"))
+
+
+def _content_disposition_value(filename: str) -> str:
+    safe_ascii = "".join(ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";"}) else "_" for ch in filename).strip() or "download"
+    encoded = quote(filename, safe="")
+    if safe_ascii == filename:
+        return f'attachment; filename="{safe_ascii}"'
+    return f"attachment; filename=\"{safe_ascii}\"; filename*=UTF-8''{encoded}"
 
 
 class AliyunProvider(OSSProvider):
@@ -45,17 +65,24 @@ class AliyunProvider(OSSProvider):
         access_key_id: str,
         access_key_secret: str,
         private_read: bool = False,
+        cdn_auth_enabled: bool = False,
+        cdn_auth_key: str = "",
+        cdn_auth_ttl_seconds: int = 14400,
+        extra_public_bases: tuple[str, ...] = (),
     ):
         self.bucket = (bucket or "").strip()
         self.endpoint = _strip_endpoint_scheme(endpoint)
         self.internal_endpoint = _strip_endpoint_scheme(internal_endpoint) or self.endpoint
-        raw_pub = (public_base or "").strip().rstrip("/")
-        if raw_pub and not raw_pub.startswith(("http://", "https://")):
-            raw_pub = "https://" + raw_pub
-        self.public_base = raw_pub
+        self.public_base = _normalize_public_base(public_base)
         self.access_key_id = (access_key_id or "").strip()
         self.access_key_secret = (access_key_secret or "").strip()
         self.private_read = bool(private_read)
+        self.cdn_auth_enabled = bool(cdn_auth_enabled)
+        self.cdn_auth_key = (cdn_auth_key or "").strip()
+        self.cdn_auth_ttl_seconds = max(60, min(int(cdn_auth_ttl_seconds or 14400), 604800))
+        self.extra_public_bases = tuple(
+            norm for item in extra_public_bases if (norm := _normalize_public_base(item))
+        )
 
     @property
     def enabled(self) -> bool:
@@ -66,75 +93,139 @@ class AliyunProvider(OSSProvider):
             and self.access_key_secret
         )
 
-    # ---- 公网访问地址（Bucket 为公共读，不签名） ----
+    @property
+    def uses_cdn_auth(self) -> bool:
+        return bool(self.cdn_auth_enabled and self.cdn_auth_key and self.public_base)
 
-    def sign_get_url(self, key: str, expires_seconds: int = 14400) -> str:
-        """为私有阿里云 OSS 桶生成带有效期的 V1 签名读取地址（防止公共读盗刷流量）。
+    def _aligned_expiry(self, expires_seconds: int | None = None) -> int:
+        ttl = max(60, int(expires_seconds or self.cdn_auth_ttl_seconds or 14400))
+        now_ts = int(time.time())
+        if ttl >= 300:
+            window = min(1800, max(60, ttl // 4))
+            now_ts = (now_ts // window) * window
+        return now_ts + ttl
+
+    def sign_cdn_url(self, key: str, expires_seconds: int | None = None) -> str:
+        """按阿里云 CDN URL 鉴权（A 方式）生成边缘校验地址：`?auth_key=timestamp-rand-uid-md5hash`。
+
+        CDN 边缘校验通过后自动剥离 `auth_key` 回源并共享同一份边缘缓存，不暴露 OSS AccessKey。
+        """
+        clean_key = key.lstrip("/")
+        encoded_path = _encode_object_path(clean_key)
+        uri = f"/{encoded_path}"
+        exp = self._aligned_expiry(expires_seconds)
+        rand = "0"
+        uid = "0"
+        raw_to_hash = f"{uri}-{exp}-{rand}-{uid}-{self.cdn_auth_key}"
+        md5_hex = hashlib.md5(raw_to_hash.encode("utf-8")).hexdigest()
+        base = self.public_base or f"https://{self.bucket}.{self.endpoint}"
+        return f"{base}{uri}?auth_key={exp}-{rand}-{uid}-{md5_hex}"
+
+    # ---- 公网访问地址（支持公共读 / CDN A 方式鉴权 / 私有 OSS V1 签名） ----
+
+    def sign_get_url(
+        self,
+        key: str,
+        expires_seconds: int | None = None,
+        *,
+        response_content_disposition: str | None = None,
+    ) -> str:
+        """生成带有效期的读取地址（优先走已配置的 CDN A 方式鉴权，否则走 OSS V1 查询串签名）。
 
         对长有效期读取地址按时间窗口对齐过期时间戳，使同一窗口内轮询返回完全相同的 URL，
         避免前端 `<video>` / `<img>` 因签名每秒变化而重载重播或破坏浏览器缓存。
         """
         clean_key = key.lstrip("/")
-        ttl = max(60, int(expires_seconds))
-        now_ts = int(time.time())
-        if ttl >= 300:
-            window = min(1800, max(60, ttl // 4))
-            now_ts = (now_ts // window) * window
-        exp = now_ts + ttl
-        string_to_sign = f"GET\n\n\n{exp}\n/{self.bucket}/{clean_key}"
+        if self.uses_cdn_auth:
+            return self.sign_cdn_url(clean_key, expires_seconds=expires_seconds)
+
+        exp = self._aligned_expiry(expires_seconds or 14400)
+        resource = f"/{self.bucket}/{clean_key}"
+        if response_content_disposition:
+            resource = f"{resource}?response-content-disposition={response_content_disposition}"
+        string_to_sign = f"GET\n\n\n{exp}\n{resource}"
         signature = _hmac_sign(self.access_key_secret, string_to_sign)
-        encoded_path = "/".join(quote(seg, safe="-_.~") for seg in clean_key.split("/"))
-        base = f"https://{self.bucket}.{self.endpoint}"
+        encoded_path = _encode_object_path(clean_key)
+        base = self.public_base or f"https://{self.bucket}.{self.endpoint}"
         qs = (
             f"OSSAccessKeyId={quote(self.access_key_id, safe='')}"
             f"&Expires={exp}"
             f"&Signature={quote(signature, safe='')}"
         )
+        if response_content_disposition:
+            qs = f"{qs}&response-content-disposition={quote(response_content_disposition, safe='')}"
         return f"{base}/{encoded_path}?{qs}"
 
     def public_url(self, key: str) -> str:
+        clean_key = key.lstrip("/")
+        if self.uses_cdn_auth:
+            return self.sign_cdn_url(clean_key)
         if self.private_read and self.enabled:
-            return self.sign_get_url(key)
+            return self.sign_get_url(clean_key)
         base = self.public_base or f"https://{self.bucket}.{self.endpoint}"
-        return f"{base}/{key}"
+        return f"{base}/{_encode_object_path(clean_key)}"
 
     def resolve_url(self, raw: str | None) -> str | None:
-        """把持久化的媒体地址解析为可访问 URL（公共读，无需签名）。
+        """把持久化的媒体地址解析为可访问 URL。
 
-        落库时只存 OSS 对象 key（以 ``uploads/`` 开头）或完整 URL：
-        - 裸 key：拼接公共读域名；
-        - 完整 URL / 外部地址 / 本地路径：原样返回。
+        落库时只存 OSS 对象 key（以 ``uploads/`` 等开头）或完整 URL：
+        - 裸 key：拼接公共读 / CDN / 鉴权域名；
+        - 历史指向本桶源站或旧域名的完整 URL：先归一为 key 再统一按当前 `public_base` 解析；
+        - 其他外部地址 / 本地路径：原样返回。
         """
         if not raw:
             return raw
-        if raw.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
+        if raw.startswith(_KNOWN_OBJECT_PREFIXES):
             return self.public_url(raw)
+        if raw.startswith(("http://", "https://")):
+            normalized = self._normalize_aliyun_url(raw)
+            if normalized != raw and normalized.startswith(_KNOWN_OBJECT_PREFIXES):
+                return self.public_url(normalized)
+        return raw
+
+    async def resolve_download_url(self, raw: str | None, *, filename: str | None = None) -> str | None:
+        if not raw:
+            return raw
+        normalized = self._normalize_aliyun_url(raw) if raw.startswith(("http://", "https://")) else raw
+        if normalized.startswith(_KNOWN_OBJECT_PREFIXES):
+            if filename and self.private_read and not self.uses_cdn_auth and self.enabled:
+                return self.sign_get_url(
+                    normalized,
+                    response_content_disposition=_content_disposition_value(filename),
+                )
+            return self.public_url(normalized)
         return raw
 
     def _normalize_aliyun_url(self, raw: str) -> str:
-        """把指向本桶的完整 URL 降级为对象 key（去掉 query 与域名前缀）。"""
-        if raw.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
+        """把指向本桶或已配置 CDN 域名的完整 URL 降级为对象 key（去掉 query 与域名前缀）。"""
+        if raw.startswith(_KNOWN_OBJECT_PREFIXES):
             return raw
         if raw.startswith("http://") or raw.startswith("https://"):
             for base in self._public_bases():
                 if raw.startswith(base + "/"):
                     key, _ = _split_query(raw[len(base) + 1 :])
-                    if key.startswith(("uploads/", "remake/", "resources/", "oss-temp/")):
-                        return key
+                    decoded_key = unquote(key)
+                    if decoded_key.startswith(_KNOWN_OBJECT_PREFIXES):
+                        return decoded_key
         return raw
 
     def _public_bases(self) -> list[str]:
-        """本桶对外可能的公网基地址（用于识别完整 URL 是否指向本桶）。"""
+        """本桶对外可能的公网基地址（同时识别当前 CDN 域名与历史源站域名）。"""
         bases: list[str] = []
         if self.public_base:
             bases.append(self.public_base)
-        bases.append(f"https://{self.bucket}.{self.endpoint}")
-        bases.append(f"http://{self.bucket}.{self.endpoint}")
+        bases.extend(self.extra_public_bases)
+        if self.bucket and self.endpoint:
+            bases.append(f"https://{self.bucket}.{self.endpoint}")
+            bases.append(f"http://{self.bucket}.{self.endpoint}")
+        if self.bucket and self.internal_endpoint:
+            bases.append(f"https://{self.bucket}.{self.internal_endpoint}")
+            bases.append(f"http://{self.bucket}.{self.internal_endpoint}")
         # 去重并保持顺序
         seen: set[str] = set()
         result: list[str] = []
         for item in bases:
-            if item not in seen:
+            if item and item not in seen:
                 seen.add(item)
                 result.append(item)
         return result
@@ -233,8 +324,9 @@ class AliyunProvider(OSSProvider):
             "Authorization": authorization,
             "Content-Type": content_type,
         }
-        if cache_control:
-            headers["Cache-Control"] = cache_control
+        effective_cc = default_cache_control_for_key(key, cache_control)
+        if effective_cc:
+            headers["Cache-Control"] = effective_cc
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.put(
                 self._internal_url(key),
@@ -260,8 +352,9 @@ class AliyunProvider(OSSProvider):
         }
         if content_length is not None:
             headers["Content-Length"] = str(content_length)
-        if cache_control:
-            headers["Cache-Control"] = cache_control
+        effective_cc = default_cache_control_for_key(key, cache_control)
+        if effective_cc:
+            headers["Cache-Control"] = effective_cc
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.put(
                 self._internal_url(key),

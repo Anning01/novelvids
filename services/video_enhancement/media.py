@@ -119,7 +119,11 @@ class ExportMedia(ResourceStorage):
             probe = await asyncio.to_thread(inspect_media, output)
             sha = await asyncio.to_thread(file_digest, output)
             manifest = list(getattr(export, 'manifest', None) or [])
-            keep_local = bool(manifest) and all(str(item.get('ref') or '').startswith('/media/') for item in manifest)
+            keep_local = (
+                not getattr(oss, 'studio_direct_enabled', False)
+                and bool(manifest)
+                and all(str(item.get('ref') or '').startswith('/media/') for item in manifest)
+            )
             ref = self.ref(export, 'source', keep_local=keep_local)
             await self.store(ref, output)
             return {'ref': ref, 'sha256': sha, 'probe': probe.model_dump(mode='json')}
@@ -177,7 +181,10 @@ class ExportMedia(ResourceStorage):
                 actual = await asyncio.to_thread(inspect_media, final)
                 if actual.audio_streams != source.audio_streams or abs(float(actual.duration - source.duration)) > tolerance:
                     raise ValueError(localized_message('增强视频的声音或时序与原片不符'))
-            keep_local = str(getattr(export, 'source_media_ref', '') or '').startswith('/media/')
+            keep_local = (
+                not getattr(oss, 'studio_direct_enabled', False)
+                and str(getattr(export, 'source_media_ref', '') or '').startswith('/media/')
+            )
             ref = self.ref(export, resolution, keep_local=keep_local)
             await self.store(ref, final)
             return {'ref': ref, 'sha256': await asyncio.to_thread(file_digest, final), 'probe': actual.model_dump(mode='json')}

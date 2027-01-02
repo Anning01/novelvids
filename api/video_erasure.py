@@ -3,8 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 
 from auth.deps import AuthContext, get_auth_context, require_roles
 from config import settings
@@ -123,7 +123,7 @@ async def erasure_versions(task_id: UUID, ctx: AuthContext = Depends(get_auth_co
 
 
 @router.get("/tasks/{task_id}/download", summary="下载视频编辑成片")
-async def erasure_download(task_id: UUID, ctx: AuthContext = Depends(get_auth_context)):
+async def erasure_download(task_id: UUID, request: Request, ctx: AuthContext = Depends(get_auth_context)):
     row = await get_erasure_task(task_id, ctx)
     if not row.result_media_ref:
         raise HTTPException(404, localized_message("成片尚未就绪"))
@@ -147,9 +147,9 @@ async def erasure_download(task_id: UUID, ctx: AuthContext = Depends(get_auth_co
         if not path.is_relative_to(root) or not path.is_file():
             raise HTTPException(404, localized_message("成片文件不存在或已被移除"))
         return FileResponse(path, media_type=media_type, filename=filename)
-    from services.oss import resolve_verified_media_url
-    target_url = await resolve_verified_media_url(row.result_media_ref) or row.result_media_ref
-    return RedirectResponse(target_url, status_code=307)
+    from services.oss import media_redirect_response, resolve_verified_media_url
+    target_url = await resolve_verified_media_url(row.result_media_ref, filename=filename) or row.result_media_ref
+    return media_redirect_response(request, target_url)
 
 
 @router.delete("/tasks/{task_id}", summary="删除任务记录", response_model=ResponseSchema)

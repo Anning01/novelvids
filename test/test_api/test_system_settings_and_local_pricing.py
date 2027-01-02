@@ -339,6 +339,89 @@ async def test_s3_hybrid_and_dynamic_oss_proxy_routing(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_aliyun_oss_internal_endpoint_cdn_type_a_auth_and_cache_control(monkeypatch):
+    import hashlib
+    import httpx
+    from urllib.parse import parse_qs, urlsplit
+    from services.oss.base import IMMUTABLE_MEDIA_CACHE_CONTROL, configure_oss_from_raw, normalize_media_url, oss, resolve_media_url
+    from services.system_settings import SECRET_FIELDS
+
+    assert "oss_cdn_auth_key" in SECRET_FIELDS
+
+    put_requests: list[tuple[str, dict[str, str]]] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def put(self, url, *, content, headers):
+            put_requests.append((url, dict(headers)))
+            return httpx.Response(200, request=httpx.Request("PUT", url))
+
+    monkeypatch.setattr("services.oss.aliyun.httpx.AsyncClient", FakeClient)
+    monkeypatch.setattr("config.settings.OSS_PUBLIC_BASE", "https://demo-bucket.oss-cn-guangzhou.aliyuncs.com")
+
+    try:
+        configure_oss_from_raw(
+            {
+                "storage_driver": "aliyun_oss",
+                "media_direct_redirect_enabled": True,
+                "oss_bucket": "demo-bucket",
+                "oss_endpoint": "https://oss-cn-guangzhou.aliyuncs.com",
+                "oss_internal_endpoint": "oss-cn-guangzhou-internal.aliyuncs.com",
+                "oss_public_base_url": "https://cdn.drama.example",
+                "oss_access_key_id": "ali_ak_demo",
+                "oss_access_key_secret": "ali_sk_demo",
+                "oss_cdn_auth_enabled": True,
+                "oss_cdn_auth_key": "cdn_type_a_secret_key",
+                "oss_cdn_auth_ttl_seconds": 3600,
+            }
+        )
+        assert oss.enabled is True
+        assert oss.direct_redirect_enabled is True
+
+        # 1. 前端表单直传必须保持指向原始 OSS Bucket 域名（CNAME 不支持 POST 表单直传）
+        form = oss.sign_form_upload("uploads/1/20270101/clip.mp4", "video/mp4", 50 * 1024 * 1024)
+        assert form["url"] == "https://demo-bucket.oss-cn-guangzhou.aliyuncs.com"
+
+        # 2. 服务端写入必须走内网 Endpoint，且默认附加 30 天 immutable 缓存头
+        await oss.put_bytes("uploads/1/20270101/clip.mp4", b"video-bytes", "video/mp4")
+        assert len(put_requests) == 1
+        put_url, put_headers = put_requests[0]
+        assert put_url == "https://demo-bucket.oss-cn-guangzhou-internal.aliyuncs.com/uploads/1/20270101/clip.mp4"
+        assert put_headers.get("Cache-Control") == IMMUTABLE_MEDIA_CACHE_CONTROL
+
+        # 3. 对外访问按阿里云 CDN A 方式生成 auth_key，且同时间窗口内 URL 稳定可缓存
+        key = "uploads/1/20270101/第一集.mp4"
+        signed_1 = resolve_media_url(key)
+        signed_2 = oss.delegate.sign_get_url(key)
+        assert signed_1 == signed_2
+        parsed = urlsplit(signed_1)
+        assert f"{parsed.scheme}://{parsed.netloc}" == "https://cdn.drama.example"
+        assert parsed.path == "/uploads/1/20270101/%E7%AC%AC%E4%B8%80%E9%9B%86.mp4"
+        auth_key = parse_qs(parsed.query)["auth_key"][0]
+        exp_str, rand_str, uid_str, md5_hex = auth_key.split("-")
+        expected_md5 = hashlib.md5(
+            f"{parsed.path}-{exp_str}-{rand_str}-{uid_str}-cdn_type_a_secret_key".encode("utf-8")
+        ).hexdigest()
+        assert md5_hex == expected_md5
+
+        # 4. 当前 CDN 鉴权链接与历史裸 OSS 源站链接均可无损归一为同一对象 key
+        assert normalize_media_url(signed_1) == key
+        assert normalize_media_url(
+            "https://demo-bucket.oss-cn-guangzhou.aliyuncs.com/uploads/1/20270101/%E7%AC%AC%E4%B8%80%E9%9B%86.mp4"
+        ) == key
+    finally:
+        configure_oss_from_raw({"storage_driver": "local"})
+
+
+@pytest.mark.asyncio
 async def test_public_legal_agreements_always_serve_software_info_and_creator_ip_ownership(monkeypatch):
     import httpx
     from fastapi import FastAPI

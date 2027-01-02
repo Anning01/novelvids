@@ -570,8 +570,12 @@ class AudioEnhancementTaskHandler(BaseTaskHandler):
                         output_ext=orig_ext,
                     )
                     try:
+                        from services.oss import should_keep_cat_media_local
+
                         mime = "video/quicktime" if orig_ext == ".mov" else "video/mp4"
-                        keep_local = is_cat_media_model(config) or is_platform_model(config)
+                        keep_local = should_keep_cat_media_local(
+                            is_cat_media_model(config) or is_platform_model(config)
+                        )
                         key = f"seed-audio/enhanced/{team_id or 0}/{video.id}-{ai_task_id[:8]}{orig_ext}"
                         enhanced_ref = await store_media_file(out_path, key, mime, keep_local=keep_local)
                         await try_extract_erasure_poster(out_path, enhanced_ref, f"ae-{video.id}")

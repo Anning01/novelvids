@@ -372,3 +372,149 @@ def test_seedance_传递资产显式选择的多张图片():
         "https://example.com/front.png",
         "https://example.com/side.png",
     ]
+
+
+@pytest.mark.asyncio
+async def test_未绑定同名道具或别名碰撞不得遮蔽分镜已绑定角色与音色(monkeypatch):
+    from models.audio_reference import AudioReference
+    from models.chapter import Chapter
+    from models.scene import Scene
+    from services.video.capabilities import capabilities_for
+    from services.video.voice_references import resolve_voice_references
+
+    novel = await Novel.create(name="同名跨类型资产遮蔽回归")
+    chapter = await Chapter.create(novel=novel, number=23, name="第23集", content="")
+    voices = [
+        await AudioReference.create(
+            nickname=f"音色{i}",
+            gender="male",
+            audio_url=f"https://cdn.example.com/v{i}.wav",
+            avatar_url="",
+            asset_id=f"shadow-v{i}",
+        )
+        for i in range(1, 5)
+    ]
+    names = ["林砚", "苏萤", "老周", "阿豆"]
+    characters = []
+    for idx, name in enumerate(names):
+        characters.append(
+            await Asset.create(
+                novel=novel,
+                asset_type=AssetTypeEnum.person.value,
+                canonical_name=name,
+                main_image=f"https://example.com/char-{idx}.png",
+                metadata={"voice_reference_id": voices[idx].id},
+            )
+        )
+    # 模拟后续集误建的同名道具（未绑定到当前分镜），以及包含其他资产标准名作为别名的场景
+    unbound_prop_1 = await Asset.create(
+        novel=novel,
+        asset_type=AssetTypeEnum.item.value,
+        canonical_name="林砚",
+        main_image="https://example.com/prop-linyan.png",
+    )
+    unbound_prop_4 = await Asset.create(
+        novel=novel,
+        asset_type=AssetTypeEnum.item.value,
+        canonical_name="阿豆",
+        main_image="https://example.com/prop-adou.png",
+    )
+    alias_collider = await Asset.create(
+        novel=novel,
+        asset_type=AssetTypeEnum.scene.value,
+        canonical_name="外院",
+        aliases=["老周"],
+        main_image="https://example.com/yard.png",
+    )
+
+    prompt = (
+        "角色音色参考：\n"
+        "@音频1 对应角色 @{林砚}\n"
+        "@音频2 对应角色 @{苏萤}\n"
+        "@音频3 对应角色 @{老周}\n"
+        "@音频4 对应角色 @{阿豆}\n"
+        "画面：@{林砚}、@{苏萤}、@老周 与 @{阿豆} 站在院中。"
+    )
+    scene = await Scene.create(chapter=chapter, sequence=1, prompt=prompt, duration=10)
+    await scene.assets.add(*characters)
+
+    # 强制模拟 PostgreSQL 无序扫描把未绑定同名道具排在已绑定角色前面
+    original_filter = Asset.filter
+
+    def reversed_heap_scan(*args, **kwargs):
+        qs = original_filter(*args, **kwargs)
+        if kwargs.get("novel_id") == novel.id and len(kwargs) == 1:
+            class _UnorderedProxy:
+                def order_by(self, *order_args):
+                    return qs.order_by(*order_args)
+
+                def prefetch_related(self, *pref_args):
+                    return qs.order_by("-id").prefetch_related(*pref_args)
+            return _UnorderedProxy()
+        return qs
+
+    monkeypatch.setattr(Asset, "filter", reversed_heap_scan)
+
+    bound_ids = [c.id for c in characters]
+    assert unbound_prop_1.id not in bound_ids and unbound_prop_4.id not in bound_ids and alias_collider.id not in bound_ids
+    subjects = await resolve_assets(
+        prompt,
+        novel.id,
+        chapter_number=23,
+        selected_asset_ids=bound_ids,
+        selected_variant_ids={cid: None for cid in bound_ids},
+    )
+    assert [s["name"] for s in subjects] == ["林砚", "苏萤", "老周", "阿豆"]
+    assert [s["images"] for s in subjects] == [[f"https://example.com/char-{i}.png"] for i in range(4)]
+
+    resolved_voices = await resolve_voice_references(
+        scene=scene,
+        novel=novel,
+        subjects=subjects,
+        capabilities=capabilities_for("happywan"),
+    )
+    assert len(resolved_voices) == 4
+    assert [v.subjects for v in resolved_voices] == [("林砚",), ("苏萤",), ("老周",), ("阿豆",)]
+
+    # 即便同一分镜同时勾选了角色“林砚”与同名道具“林砚”，两者参考图都保留，且角色音色不被同名道具覆盖
+    await scene.assets.add(unbound_prop_1)
+    both_bound_ids = [*bound_ids, unbound_prop_1.id]
+    both_subjects = await resolve_assets(
+        prompt,
+        novel.id,
+        chapter_number=23,
+        selected_asset_ids=both_bound_ids,
+        selected_variant_ids={cid: None for cid in both_bound_ids},
+    )
+    assert [s["images"] for s in both_subjects] == [
+        ["https://example.com/char-0.png"],
+        ["https://example.com/prop-linyan.png"],
+        ["https://example.com/char-1.png"],
+        ["https://example.com/char-2.png"],
+        ["https://example.com/char-3.png"],
+    ]
+    both_voices = await resolve_voice_references(
+        scene=scene,
+        novel=novel,
+        subjects=both_subjects,
+        capabilities=capabilities_for("happywan"),
+    )
+    assert len(both_voices) == 4
+    assert [v.subjects for v in both_voices] == [("林砚",), ("苏萤",), ("老周",), ("阿豆",)]
+
+    from services.video.content import process_subject_prompt
+
+    dual_section_prompt = (
+        "【人物】\n<林砚>对应 @{林砚}，只采用外貌。\n"
+        "【道具】\n<林砚>对应 @{林砚}，只采用器物外形。\n"
+        "### 画面描写\n@{林砚} 手持同名法器，@{苏萤} 在旁观察。"
+    )
+    rendered_prompt, ref_images = process_subject_prompt(dual_section_prompt, both_subjects, max_ref_images=10)
+    assert ref_images[:3] == [
+        "https://example.com/char-0.png",
+        "https://example.com/prop-linyan.png",
+        "https://example.com/char-1.png",
+    ]
+    assert "【人物】\n<林砚>对应 [图1]" in rendered_prompt
+    assert "【道具】\n<林砚>对应 [图2]" in rendered_prompt
+    assert "### 画面描写\n[图1] 手持同名法器，[图3] 在旁观察。" in rendered_prompt

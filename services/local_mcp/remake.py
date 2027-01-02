@@ -7,7 +7,31 @@ from tempfile import TemporaryDirectory
 from exceptions.remake import RemakeError
 from models.remake_source import RemakeSource
 from schemas.work_package import Shot
+from services.oss import base as oss_base
+from services.oss import resolve_media_url
 from services.remake.media import RemakeMediaValidator
+
+
+def remake_source_url(source: RemakeSource) -> str:
+    if source.storage_provider == 'local':
+        return '/media/' + source.object_key
+    return resolve_media_url(source.object_key) or source.object_key
+
+
+def remake_source_summary(source: RemakeSource | None) -> dict | None:
+    if source is None:
+        return None
+    return {
+        'id': source.id,
+        'url': remake_source_url(source),
+        'storage_provider': source.storage_provider,
+        'original_filename': source.original_filename,
+        'duration': source.duration_seconds,
+        'width': source.width,
+        'height': source.height,
+        'checksum': source.checksum,
+        'status': source.media_status,
+    }
 
 
 def validate_shot_source(shot: Shot, source_duration: float | None):
@@ -45,9 +69,12 @@ async def validate_source(files, manifest, board):
 
 
 async def persist_source(project, chapter, media, url):
+    is_local = url.startswith('/media/')
+    storage_provider = 'local' if is_local else (oss_base.oss.name or 'oss')
+    object_key = url.removeprefix('/media/')
     return await RemakeSource.create(
         novel_id=project.id, chapter_id=chapter.id, episode_number=chapter.number,
-        source_kind='upload', storage_provider='local', object_key=url.removeprefix('/media/'),
+        source_kind='upload', storage_provider=storage_provider, object_key=object_key,
         media_status='completed', team_id=project.team_id, created_by=project.created_by,
         **asdict(media),
     )
@@ -58,5 +85,5 @@ def shot_metadata(source, shot):
     if source is None:
         return {}
     return {'analysis_source': 'work_package', 'remake_source_id': source.id,
-            'source_file': '/media/' + source.object_key,
+            'source_file': remake_source_url(source),
             'source_range': shot.source_range.model_dump()}

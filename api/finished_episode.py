@@ -3,13 +3,14 @@ from contextlib import AsyncExitStack
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from starlette.background import BackgroundTask
 
 from auth.deps import AuthContext, get_auth_context, get_current_user
 from controllers import finished_episode
 from schemas.finished_episode import FinishedFeatureIn, FinishedPublicationIn
-from services.video_editor.finished_media import get_cover
+from services.oss import media_redirect_response, normalize_media_url, oss, resolve_verified_media_url
+from services.video_editor.finished_media import get_cover, resolve_cover_redirect_url
 from services.video_enhancement.media import export_media
 from utils.messages import localized_message as msg
 from utils.response_format import ResponseSchema
@@ -60,30 +61,39 @@ async def feature(chapter_id: int, payload: FinishedFeatureIn, ctx: AuthContext 
     return ResponseSchema(data={'featured': payload.featured})
 
 
-@router.get('/versions/{export_id}/cover')
-async def cover(export_id: int, ctx: AuthContext = Depends(read_context)):
+@router.api_route('/versions/{export_id}/cover', methods=['GET', 'HEAD'])
+async def cover(export_id: int, request: Request, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
+    redirect_url = await resolve_cover_redirect_url(export)
+    if redirect_url:
+        return media_redirect_response(request, redirect_url)
     return FileResponse(await get_cover(export), media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
 
-@router.get('/versions/{export_id}/video')
-async def video(export_id: int, download: bool = False, ctx: AuthContext = Depends(read_context)):
+@router.api_route('/versions/{export_id}/video', methods=['GET', 'HEAD'])
+async def video(export_id: int, request: Request, download: bool = False, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
-    return await export_video_response(export, download)
+    return await export_video_response(export, download, request=request)
 
 
-async def export_video_response(export, download: bool = False):
+async def export_video_response(export, download: bool = False, *, request: Request | None = None):
     headers = {'Cache-Control': 'private, no-store'}
     filename = f'episode-{export.chapter_id}-version-{export.id}.mp4' if download else None
-    if export.media_ref.startswith('/media/'):
-        path = export_media.local_path(export.media_ref)
+    raw_ref = export.media_ref or ''
+    if raw_ref.startswith('/media/'):
+        path = export_media.local_path(raw_ref)
         if not path.is_file():
             raise HTTPException(404, msg('成片文件不存在或已移除'))
         return FileResponse(path, media_type='video/mp4', filename=filename, headers=headers)
-    # Keep upstream object locations private, and stream the result from disk.
+    if oss.enabled and getattr(oss, 'direct_redirect_enabled', False):
+        norm_ref = normalize_media_url(raw_ref) or raw_ref
+        target_url = await resolve_verified_media_url(norm_ref, filename=filename)
+        if target_url and target_url.startswith(('http://', 'https://')):
+            return media_redirect_response(request, target_url)
+    # Fallback when cloud direct redirect is disabled (e.g. intranet-only bucket).
     stack = AsyncExitStack()
     try:
-        path = await stack.enter_async_context(export_media.materialize(export.media_ref))
+        path = await stack.enter_async_context(export_media.materialize(raw_ref))
         return FileResponse(
             path, media_type='video/mp4', filename=filename, headers=headers,
             background=BackgroundTask(stack.aclose),

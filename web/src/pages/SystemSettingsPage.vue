@@ -169,12 +169,18 @@ const form = ref({
 
   // 6. Storage
   storage_driver: 'local' as 'local' | 'aliyun_oss' | 's3' | 'hybrid',
+  media_direct_redirect_enabled: true,
   oss_endpoint: 'https://oss-cn-guangzhou.aliyuncs.com',
+  oss_internal_endpoint: '',
   oss_bucket: '',
   oss_region: 'cn-guangzhou',
   oss_access_key_id: '',
   oss_access_key_secret: '',
   oss_public_base_url: '',
+  oss_private_read: false,
+  oss_cdn_auth_enabled: false,
+  oss_cdn_auth_key: '',
+  oss_cdn_auth_ttl_seconds: 14400,
   oss_prefix: 'media/',
   oss_temp_expire_days: 2,
 
@@ -1688,6 +1694,24 @@ onMounted(() => {
               <p>{{ tr('高频浏览成片走 R2 免流量费，大体积临时参考视频走国内 OSS 极速直传并定期自动清理。') }}</p>
             </label>
           </div>
+
+          <div
+            v-if="form.storage_driver !== 'local'"
+            class="sys-toggle-tile"
+            :class="{ 'is-active': form.media_direct_redirect_enabled }"
+            @click="form.media_direct_redirect_enabled = !form.media_direct_redirect_enabled"
+          >
+            <div>
+              <strong>{{ tr('开启云存储 / CDN 媒体 307 直连下发（免服务器流量中转）') }}</strong>
+              <p>{{ tr('启用后，成片库、公开作品集与各类导出下载通过权限校验后直接 307 跳转至配置的 CDN 或对象存储地址，视频流不再经过应用服务器；内网自建存储无法被浏览器直连时可关闭。') }}</p>
+            </div>
+            <AppSwitch
+              v-model="form.media_direct_redirect_enabled"
+              data-test="toggle-media-direct-redirect"
+              :aria-label="tr('开启云存储 / CDN 媒体 307 直连下发（免服务器流量中转）')"
+              @click.stop
+            />
+          </div>
         </section>
 
         <!-- Aliyun OSS Card -->
@@ -1708,6 +1732,11 @@ onMounted(() => {
               <input v-model="form.oss_endpoint" type="text" class="is-mono" placeholder="https://oss-cn-guangzhou.aliyuncs.com" />
             </label>
             <label class="sys-field">
+              <span>{{ tr('OSS 内网 Endpoint（可选，同地域 ECS 免流量读写）') }}</span>
+              <input v-model="form.oss_internal_endpoint" type="text" class="is-mono" placeholder="oss-cn-guangzhou-internal.aliyuncs.com" />
+              <small>{{ tr('应用服务器与 OSS 同地域时可填内网域名（如 oss-cn-guangzhou-internal.aliyuncs.com），前端直传仍走上方公网 Endpoint。') }}</small>
+            </label>
+            <label class="sys-field">
               <span>{{ tr('Bucket 存储桶名称') }}</span>
               <input v-model="form.oss_bucket" type="text" class="is-mono" placeholder="dramas-x" />
             </label>
@@ -1718,6 +1747,10 @@ onMounted(() => {
             <label class="sys-field">
               <span>{{ tr('对象目录前缀') }}</span>
               <input v-model="form.oss_prefix" type="text" class="is-mono" placeholder="media/" />
+            </label>
+            <label class="sys-field">
+              <span>{{ tr('临时参考素材自动过期天数') }}</span>
+              <input v-model.number="form.oss_temp_expire_days" type="number" min="1" max="365" />
             </label>
             <div class="sys-field">
               <span>AccessKey ID</span>
@@ -1733,14 +1766,61 @@ onMounted(() => {
                 :reveal-fetcher="() => revealSecret('oss_access_key_secret')"
               />
             </div>
-            <label class="sys-field">
+            <label class="sys-field is-span-2">
               <span>{{ tr('公开访问自定义域名（可选 CDN 域名）') }}</span>
               <input v-model="form.oss_public_base_url" type="url" class="is-mono" placeholder="https://oss-cdn.example.com" />
             </label>
-            <label class="sys-field">
-              <span>{{ tr('临时参考素材自动过期天数') }}</span>
-              <input v-model.number="form.oss_temp_expire_days" type="number" min="1" max="365" />
-            </label>
+
+            <div
+              class="sys-toggle-tile is-span-2"
+              :class="{ 'is-active': form.oss_cdn_auth_enabled }"
+              @click="form.oss_cdn_auth_enabled = !form.oss_cdn_auth_enabled"
+            >
+              <div>
+                <strong>{{ tr('启用阿里云 CDN URL 鉴权（A 方式，边缘防盗刷 + 高缓存命中）') }}</strong>
+                <p>{{ tr('需先填写上方自定义 CDN 域名并在阿里云 CDN 控制台开启 A 方式 URL 鉴权，系统将按时间窗口自动生成 ?auth_key= 边缘校验链接。') }}</p>
+              </div>
+              <AppSwitch
+                v-model="form.oss_cdn_auth_enabled"
+                data-test="toggle-oss-cdn-auth"
+                :aria-label="tr('启用阿里云 CDN URL 鉴权（A 方式，边缘防盗刷 + 高缓存命中）')"
+                @click.stop
+              />
+            </div>
+
+            <template v-if="form.oss_cdn_auth_enabled">
+              <div class="sys-field">
+                <span>{{ tr('CDN URL 鉴权主密钥（Auth Key）') }}</span>
+                <AppSecretField
+                  v-model="form.oss_cdn_auth_key"
+                  :aria-label="tr('CDN URL 鉴权主密钥（Auth Key）')"
+                  :placeholder="tr('输入阿里云 CDN A 方式鉴权密钥')"
+                  :configured="Boolean(secretConfigured.oss_cdn_auth_key)"
+                  :reveal-fetcher="() => revealSecret('oss_cdn_auth_key')"
+                />
+              </div>
+              <label class="sys-field">
+                <span>{{ tr('CDN 鉴权链接有效期（秒）') }}</span>
+                <input v-model.number="form.oss_cdn_auth_ttl_seconds" type="number" min="60" max="604800" />
+              </label>
+            </template>
+
+            <div
+              class="sys-toggle-tile is-span-2"
+              :class="{ 'is-active': form.oss_private_read }"
+              @click="form.oss_private_read = !form.oss_private_read"
+            >
+              <div>
+                <strong>{{ tr('私有读写桶签名访问（未开启 CDN A 鉴权时使用 OSS V1 签名）') }}</strong>
+                <p>{{ tr('存储桶设为私有读写且未配置 CDN URL 鉴权时勾选；若已启用下方阿里云 CDN URL 鉴权（A 方式），边缘节点通过私有 Bucket 回源即可，无需叠加 OSS 查询串签名。') }}</p>
+              </div>
+              <AppSwitch
+                v-model="form.oss_private_read"
+                data-test="toggle-oss-private-read"
+                :aria-label="tr('私有读写桶签名访问（未开启 CDN A 鉴权时使用 OSS V1 签名）')"
+                @click.stop
+              />
+            </div>
           </div>
         </section>
 

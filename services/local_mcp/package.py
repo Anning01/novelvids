@@ -1,9 +1,10 @@
 """Read bounded files under a user-selected root; archive bytes before persistence."""
 import hashlib
 import json
+import mimetypes
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from schemas.work_package import Assets, Episode, Shot, Storyboard
+from schemas.work_package import Assets, Episode, Media, Shot, Storyboard
 
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_PACKAGE_BYTES = 1024 * 1024 * 1024
@@ -43,8 +44,8 @@ class PackageFiles:
     def json(self, relative: str):
         return json.loads(self.read(relative))
 
-    def media(self, shot: Shot):
-        for media in shot.media:
+    def media_items(self, items: list[Media]):
+        for media in items:
             if media.role in {"storyboard", "blocking"}:
                 extensions = {".png", ".jpg", ".jpeg", ".webp"}
                 if media.role == "blocking":
@@ -52,6 +53,9 @@ class PackageFiles:
                 if Path(media.path).suffix.lower() not in extensions:
                     raise ValueError("分镜制作图需使用支持的图片格式")
             self.read(media.path)
+
+    def media(self, shot: Shot):
+        self.media_items(shot.media)
 
     def episode(self):
         manifest = Episode.model_validate(self.json('episode.json'))
@@ -66,8 +70,7 @@ class PackageFiles:
             self.read(filename)
         for asset in assets:
             for obj in [asset, *asset.variants]:
-                for media in obj.media:
-                    self.read(media.path)
+                self.media_items(obj.media)
         for shot in board.shots:
             self.media(shot)
         ids = [a.id for a in assets]
@@ -109,6 +112,30 @@ class PackageFiles:
             # as_posix() 不能省：Windows 上会拼出 '/media/work-packages\clip.mp4'，
             # 消费方按 '/' 切分就找不到文件（Linux 上二者等价）。
             urls[relative] = '/media/' + target.relative_to(destination.parent).as_posix()
+        return urls
+
+    async def archive_storage(
+        self,
+        destination: Path,
+        *,
+        team_id: int | None = None,
+        remake_source: str | None = None,
+    ) -> dict[str, str]:
+        from services.oss import base as oss_base
+
+        if not oss_base.oss.enabled:
+            return self.archive(destination, remake_source=remake_source)
+        urls: dict[str, str] = {}
+        for relative, data in self.files.items():
+            suffix = Path(relative).suffix.lower()
+            digest_key = hashlib.sha256(data).hexdigest() + suffix
+            if relative == remake_source:
+                object_key = f'remake/sources/mcp/{digest_key}'
+            else:
+                object_key = f'uploads/{team_id or 0}/work-packages/{digest_key}'
+            content_type = mimetypes.guess_type(relative)[0] or 'application/octet-stream'
+            await oss_base.oss.put_bytes(object_key, data, content_type)
+            urls[relative] = object_key
         return urls
 
     def receipt(self, receipt: dict):

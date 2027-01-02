@@ -69,6 +69,19 @@
         "title": "Aspect Ratio",
         "type": "string"
       },
+      "resolution": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Resolution"
+      },
       "style_key": {
         "anyOf": [
           {
@@ -106,6 +119,108 @@
         ],
         "default": null,
         "title": "Storyboard Enabled"
+      },
+      "storyboard_strategy": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Storyboard Strategy"
+      },
+      "storyboard_setting": {
+        "anyOf": [
+          {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Storyboard Setting"
+      },
+      "shot_duration_max": {
+        "anyOf": [
+          {
+            "maximum": 120,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Shot Duration Max"
+      },
+      "story_outline": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Story Outline"
+      },
+      "project_type": {
+        "anyOf": [
+          {
+            "maxLength": 120,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Type"
+      },
+      "project_setting": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Project Setting"
+      },
+      "audiovisual_guidance": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Audiovisual Guidance"
+      },
+      "narrator_voice_id": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Narrator Voice Id"
       },
       "language": {
         "default": "zh",
@@ -249,6 +364,19 @@
             "title": "Image References",
             "type": "array"
           },
+          "voice_reference_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Reference Id"
+          },
           "kind": {
             "enum": [
               "person",
@@ -272,6 +400,25 @@
             },
             "title": "Variants",
             "type": "array"
+          },
+          "reference_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "character_turnaround",
+                  "group_portrait",
+                  "scene_four_view",
+                  "scene_single_view",
+                  "prop_single_view"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Layout"
           }
         },
         "required": [
@@ -320,6 +467,19 @@
             },
             "title": "Image References",
             "type": "array"
+          },
+          "voice_reference_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Reference Id"
           }
         },
         "required": [
@@ -630,6 +790,379 @@
     "title": "Storyboard",
     "type": "object"
   },
+  "list_projects": {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Query"
+      },
+      "workflow_kind": {
+        "anyOf": [
+          {
+            "enum": [
+              "script",
+              "remake"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Workflow Kind"
+      },
+      "limit": {
+        "default": 30,
+        "maximum": 100,
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      }
+    },
+    "title": "ListProjects",
+    "type": "object"
+  },
+  "bind_project": {
+    "additionalProperties": false,
+    "properties": {
+      "novel_id": {
+        "minimum": 1,
+        "title": "Novel Id",
+        "type": "integer"
+      },
+      "work_id": {
+        "anyOf": [
+          {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Work Id"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "novel_id",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "BindProject",
+    "type": "object"
+  },
+  "read_project": {
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Work Id"
+      },
+      "novel_id": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Novel Id"
+      },
+      "include_assets": {
+        "default": true,
+        "title": "Include Assets",
+        "type": "boolean"
+      },
+      "include_story_memory": {
+        "default": true,
+        "title": "Include Story Memory",
+        "type": "boolean"
+      },
+      "include_production": {
+        "default": true,
+        "title": "Include Production",
+        "type": "boolean"
+      }
+    },
+    "title": "ReadProject",
+    "type": "object"
+  },
+  "update_project": {
+    "$defs": {
+      "ProjectChanges": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "16:9",
+                  "9:16",
+                  "1:1",
+                  "4:3",
+                  "3:4"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Aspect Ratio"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resolution"
+          },
+          "style_key": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Style Key"
+          },
+          "custom_style_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Custom Style Prompt"
+          },
+          "storyboard_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Storyboard Enabled"
+          },
+          "storyboard_strategy": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Storyboard Strategy"
+          },
+          "storyboard_setting": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Storyboard Setting"
+          },
+          "shot_duration_max": {
+            "anyOf": [
+              {
+                "maximum": 120,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shot Duration Max"
+          },
+          "story_outline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Story Outline"
+          },
+          "project_type": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Type"
+          },
+          "project_setting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Setting"
+          },
+          "audiovisual_guidance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audiovisual Guidance"
+          },
+          "narrator_voice_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Narrator Voice Id"
+          }
+        },
+        "title": "ProjectChanges",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "base_version": {
+        "title": "Base Version",
+        "type": "string"
+      },
+      "changes": {
+        "$ref": "#/$defs/ProjectChanges"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "base_version",
+      "changes",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "UpdateProject",
+    "type": "object"
+  },
   "import_episode": {
     "additionalProperties": false,
     "properties": {
@@ -679,6 +1212,26 @@
         ],
         "default": null,
         "title": "Shot Id"
+      },
+      "include_script": {
+        "default": false,
+        "title": "Include Script",
+        "type": "boolean"
+      },
+      "include_assets": {
+        "default": false,
+        "title": "Include Assets",
+        "type": "boolean"
+      },
+      "include_all_shots": {
+        "default": false,
+        "title": "Include All Shots",
+        "type": "boolean"
+      },
+      "include_production": {
+        "default": false,
+        "title": "Include Production",
+        "type": "boolean"
       }
     },
     "required": [
@@ -688,12 +1241,800 @@
     "title": "ReadEpisode",
     "type": "object"
   },
+  "upsert_episode": {
+    "$defs": {
+      "Identity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Identity",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "episode_id": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+        "title": "Episode Id",
+        "type": "string"
+      },
+      "base_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Version"
+      },
+      "number": {
+        "anyOf": [
+          {
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Number"
+      },
+      "name": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Name"
+      },
+      "screenplay": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Screenplay"
+      },
+      "source_text": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source Text"
+      },
+      "scenes": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/Identity"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Scenes"
+      },
+      "directory": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Directory"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "episode_id",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "UpsertEpisode",
+    "type": "object"
+  },
+  "upsert_asset": {
+    "$defs": {
+      "Media": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "main",
+              "angle_1",
+              "angle_2",
+              "reference",
+              "video",
+              "audio",
+              "blocking",
+              "storyboard"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "role"
+        ],
+        "title": "Media",
+        "type": "object"
+      },
+      "PackageAsset": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/$defs/Media"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "image_references": {
+            "items": {
+              "$ref": "#/$defs/VisualReference"
+            },
+            "title": "Image References",
+            "type": "array"
+          },
+          "voice_reference_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Reference Id"
+          },
+          "kind": {
+            "enum": [
+              "person",
+              "group",
+              "scene",
+              "item"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "variants": {
+            "items": {
+              "$ref": "#/$defs/Variant"
+            },
+            "title": "Variants",
+            "type": "array"
+          },
+          "reference_layout": {
+            "anyOf": [
+              {
+                "enum": [
+                  "character_turnaround",
+                  "group_portrait",
+                  "scene_four_view",
+                  "scene_single_view",
+                  "prop_single_view"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Layout"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prompt",
+          "kind"
+        ],
+        "title": "PackageAsset",
+        "type": "object"
+      },
+      "Variant": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/$defs/Media"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "image_references": {
+            "items": {
+              "$ref": "#/$defs/VisualReference"
+            },
+            "title": "Image References",
+            "type": "array"
+          },
+          "voice_reference_id": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Voice Reference Id"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "prompt"
+        ],
+        "title": "Variant",
+        "type": "object"
+      },
+      "VisualReference": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "variant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Variant Id"
+          }
+        },
+        "required": [
+          "asset_id"
+        ],
+        "title": "VisualReference",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "base_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Version"
+      },
+      "asset": {
+        "$ref": "#/$defs/PackageAsset"
+      },
+      "directory": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Directory"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "asset",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "UpsertAsset",
+    "type": "object"
+  },
+  "remove_asset": {
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "asset_id": {
+        "title": "Asset Id",
+        "type": "string"
+      },
+      "variant_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Variant Id"
+      },
+      "base_version": {
+        "title": "Base Version",
+        "type": "string"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "asset_id",
+      "base_version",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "RemoveAsset",
+    "type": "object"
+  },
+  "insert_shot": {
+    "$defs": {
+      "Identity": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Identity",
+        "type": "object"
+      },
+      "Media": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "main",
+              "angle_1",
+              "angle_2",
+              "reference",
+              "video",
+              "audio",
+              "blocking",
+              "storyboard"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "role"
+        ],
+        "title": "Media",
+        "type": "object"
+      },
+      "Shot": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "scene_id": {
+            "title": "Scene Id",
+            "type": "string"
+          },
+          "description": {
+            "minLength": 1,
+            "title": "Description",
+            "type": "string"
+          },
+          "duration": {
+            "exclusiveMinimum": 0,
+            "maximum": 3600,
+            "title": "Duration",
+            "type": "number"
+          },
+          "prompt": {
+            "default": "",
+            "title": "Prompt",
+            "type": "string"
+          },
+          "structure": {
+            "additionalProperties": true,
+            "title": "Structure",
+            "type": "object"
+          },
+          "drafts": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Drafts",
+            "type": "object"
+          },
+          "visual": {
+            "items": {
+              "$ref": "#/$defs/VisualReference"
+            },
+            "title": "Visual",
+            "type": "array"
+          },
+          "voices": {
+            "items": {
+              "$ref": "#/$defs/Voice"
+            },
+            "title": "Voices",
+            "type": "array"
+          },
+          "media": {
+            "items": {
+              "$ref": "#/$defs/Media"
+            },
+            "title": "Media",
+            "type": "array"
+          },
+          "source_range": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SourceRange"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "scene_id",
+          "description",
+          "duration"
+        ],
+        "title": "Shot",
+        "type": "object"
+      },
+      "SourceRange": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "minimum": 0,
+            "title": "Start",
+            "type": "number"
+          },
+          "end": {
+            "exclusiveMinimum": 0,
+            "title": "End",
+            "type": "number"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "SourceRange",
+        "type": "object"
+      },
+      "VisualReference": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "variant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Variant Id"
+          }
+        },
+        "required": [
+          "asset_id"
+        ],
+        "title": "VisualReference",
+        "type": "object"
+      },
+      "Voice": {
+        "additionalProperties": false,
+        "properties": {
+          "asset_id": {
+            "title": "Asset Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "dialogue",
+              "offscreen",
+              "os",
+              "narration"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "start": {
+            "minimum": 0,
+            "title": "Start",
+            "type": "number"
+          },
+          "end": {
+            "exclusiveMinimum": 0,
+            "title": "End",
+            "type": "number"
+          }
+        },
+        "required": [
+          "asset_id",
+          "mode",
+          "text",
+          "start",
+          "end"
+        ],
+        "title": "Voice",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "episode_id": {
+        "title": "Episode Id",
+        "type": "string"
+      },
+      "shot": {
+        "$ref": "#/$defs/Shot"
+      },
+      "scene": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Identity"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "after_shot_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "After Shot Id"
+      },
+      "at_start": {
+        "default": false,
+        "title": "At Start",
+        "type": "boolean"
+      },
+      "directory": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Directory"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "episode_id",
+      "shot",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "InsertShot",
+    "type": "object"
+  },
   "update_shot": {
     "additionalProperties": false,
     "properties": {
       "directory": {
-        "title": "Directory",
-        "type": "string"
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Directory"
       },
       "request_id": {
         "maxLength": 120,
@@ -730,7 +2071,6 @@
       }
     },
     "required": [
-      "directory",
       "request_id",
       "confirmed",
       "work_id",
@@ -740,6 +2080,172 @@
       "changes"
     ],
     "title": "UpdateShot",
+    "type": "object"
+  },
+  "remove_shot": {
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "episode_id": {
+        "title": "Episode Id",
+        "type": "string"
+      },
+      "shot_id": {
+        "title": "Shot Id",
+        "type": "string"
+      },
+      "base_version": {
+        "title": "Base Version",
+        "type": "string"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "episode_id",
+      "shot_id",
+      "base_version",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "RemoveShot",
+    "type": "object"
+  },
+  "reorder_shots": {
+    "additionalProperties": false,
+    "properties": {
+      "work_id": {
+        "title": "Work Id",
+        "type": "string"
+      },
+      "episode_id": {
+        "title": "Episode Id",
+        "type": "string"
+      },
+      "shot_ids": {
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "title": "Shot Ids",
+        "type": "array"
+      },
+      "request_id": {
+        "maxLength": 120,
+        "minLength": 1,
+        "title": "Request Id",
+        "type": "string"
+      },
+      "confirmed": {
+        "const": true,
+        "title": "Confirmed",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "work_id",
+      "episode_id",
+      "shot_ids",
+      "request_id",
+      "confirmed"
+    ],
+    "title": "ReorderShots",
+    "type": "object"
+  },
+  "list_voices": {
+    "additionalProperties": false,
+    "properties": {
+      "query": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Query"
+      },
+      "gender": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Gender"
+      },
+      "source": {
+        "anyOf": [
+          {
+            "enum": [
+              "system",
+              "upload"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Source"
+      },
+      "limit": {
+        "default": 50,
+        "maximum": 200,
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      }
+    },
+    "title": "ListVoices",
+    "type": "object"
+  },
+  "read_creation_standards": {
+    "additionalProperties": false,
+    "properties": {
+      "topic": {
+        "default": "overview",
+        "enum": [
+          "overview",
+          "styles",
+          "video_models",
+          "asset_contract",
+          "storyboard_contract",
+          "work_package"
+        ],
+        "title": "Topic",
+        "type": "string"
+      },
+      "language": {
+        "default": "zh",
+        "enum": [
+          "zh",
+          "en"
+        ],
+        "title": "Language",
+        "type": "string"
+      }
+    },
+    "title": "ReadCreationStandards",
     "type": "object"
   }
 }

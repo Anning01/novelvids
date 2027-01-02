@@ -174,6 +174,112 @@ async def test_public_object_storage_streams_range_without_exposing_upstream(cli
     assert response.status_code == 416 and response.content == b''
     assert response.headers['content-range'] == 'bytes */20'
 
+
+async def test_finished_and_public_portfolio_redirect_to_cdn_without_ecs_relay_when_enabled(client, tmp_path, monkeypatch):
+    from pathlib import Path
+    from services.oss.base import OSSProvider, oss
+    from services.video_editor.finished_media import _UPLOADED_CLOUD_COVERS
+
+    monkeypatch.setattr(settings, 'MEDIA_PATH', str(tmp_path / 'media'))
+    monkeypatch.setattr(settings, 'CHAPTER_EXPORT_PATH', str(tmp_path / 'private'))
+    _UPLOADED_CLOUD_COVERS.clear()
+
+    source_video = tmp_path / 'cloud-source.mp4'
+    ffmpeg('-f', 'lavfi', '-i', 'color=green:s=160x90:r=24:d=1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', source_video)
+
+    class _FakeCdnOSS(OSSProvider):
+        name = 'aliyun'
+
+        def __init__(self) -> None:
+            self.objects: dict[str, bytes] = {
+                'uploads/1/exports/99/edited-0123456789abcdef0123456789abcdef.mp4': source_video.read_bytes(),
+            }
+            self.downloads = 0
+
+        @property
+        def enabled(self) -> bool:
+            return True
+
+        def public_url(self, key: str) -> str:
+            return f'https://cdn.drama.example/{key}?auth_key=1700000000-0-0-demo'
+
+        def resolve_url(self, raw: str | None) -> str | None:
+            if raw and raw.startswith('uploads/'):
+                return self.public_url(raw)
+            return raw
+
+        async def put_file(self, key: str, source: Path, content_type: str) -> None:
+            self.objects[key] = source.read_bytes()
+
+        async def download_to_file(self, key: str, destination: Path) -> None:
+            self.downloads += 1
+            destination.write_bytes(self.objects[key])
+
+    prev_delegate = oss.delegate
+    prev_studio_direct = oss.studio_direct_enabled
+    prev_direct_redirect = oss.direct_redirect_enabled
+    fake_cdn = _FakeCdnOSS()
+    oss.set_delegate(fake_cdn, studio_direct=True, direct_redirect=True)
+    try:
+        team = await Team.create(name='CDN Team', balance=1)
+        _, admin = await account(client, team, 'cdn_portfolio_admin', 'admin')
+        project = await Novel.create(name='CDN Drama', team_id=team.id)
+        chapter = await Chapter.create(novel=project, number=1, name='Ep1', content='')
+        export = await completed(
+            chapter,
+            1,
+            ref='uploads/1/exports/99/edited-0123456789abcdef0123456789abcdef.mp4',
+        )
+
+        # 1. 成片集视频播放与下载直接 307 跳转至 CDN，0 次服务端下载拉流
+        vid_resp = await client.get(f'/api/finished-episodes/versions/{export.id}/video', headers=admin, follow_redirects=False)
+        assert vid_resp.status_code == 307
+        assert vid_resp.headers['location'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
+        assert vid_resp.headers['cache-control'] == 'private, no-cache'
+        assert fake_cdn.downloads == 0
+
+        dl_resp = await client.get(f'/api/finished-episodes/versions/{export.id}/video?download=true', headers=admin, follow_redirects=False)
+        assert dl_resp.status_code == 307
+        assert dl_resp.headers['location'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
+        assert fake_cdn.downloads == 0
+
+        # 带 X-Direct-Media-Url: 1 时返回 JSON direct_url，避免浏览器跨域 307 保留 X-Team-Id 触发预检失败
+        direct_json = await client.get(
+            f'/api/video/exports/{export.id}/download',
+            headers={**admin, 'X-Direct-Media-Url': '1'},
+            follow_redirects=False,
+        )
+        assert direct_json.status_code == 200
+        assert direct_json.json()['data']['direct_url'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
+
+        # 2. 成片集封面首次提取并上传至 OSS 后直接 307 跳转至 CDN，后续访问不再触发任何下载
+        cov_resp = await client.get(f'/api/finished-episodes/versions/{export.id}/cover', headers=admin, follow_redirects=False)
+        assert cov_resp.status_code == 307
+        expected_cover_key = f'uploads/1/exports/{export.id}/edited-0123456789abcdef0123456789abcdef-cover.jpg'
+        assert expected_cover_key in fake_cdn.objects
+        assert cov_resp.headers['location'] == f'https://cdn.drama.example/{expected_cover_key}?auth_key=1700000000-0-0-demo'
+        downloads_after_first_cover = fake_cdn.downloads
+        cov_resp_2 = await client.get(f'/api/finished-episodes/versions/{export.id}/cover', headers=admin, follow_redirects=False)
+        assert cov_resp_2.status_code == 307
+        assert fake_cdn.downloads == downloads_after_first_cover
+
+        # 3. 公开作品集广场封面与视频同样走 307 CDN 直连，且下架后立即返回 404
+        await client.put(f'/api/portfolio/{project.id}/status', headers=admin, json={'action': 'publish', 'revision': 0, 'export_ids': [export.id]})
+        pub_vid = await client.get(f'/api/portfolio/public/{project.id}/episodes/{export.id}/video', follow_redirects=False)
+        assert pub_vid.status_code == 307
+        assert pub_vid.headers['location'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
+        pub_cov = await client.get(f'/api/portfolio/public/{project.id}/episodes/{export.id}/cover', follow_redirects=False)
+        assert pub_cov.status_code == 307
+        assert pub_cov.headers['location'].startswith(f'https://cdn.drama.example/{expected_cover_key}')
+
+        await client.put(f'/api/portfolio/{project.id}/status', headers=admin, json={'action': 'withdraw', 'revision': 1})
+        revoked_vid = await client.get(f'/api/portfolio/public/{project.id}/episodes/{export.id}/video', follow_redirects=False)
+        assert revoked_vid.status_code == 404
+        assert revoked_vid.headers['cache-control'] == 'private, no-store'
+    finally:
+        _UPLOADED_CLOUD_COVERS.clear()
+        oss.set_delegate(prev_delegate, studio_direct=prev_studio_direct, direct_redirect=prev_direct_redirect)
+
 @pytest.mark.parametrize('style_key,custom_prompt,project_type,expected', [
     ('xianxia-3d', None, None, None),
     ('realistic-general', None, '悬疑', None),

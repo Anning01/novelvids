@@ -19,7 +19,7 @@ from services.video_editor.assets import editor_storage
 from services.video_editor.drafts import chapter_scope, compact_video_track
 from services.video_editor.sources import EditSources
 from services.video_editor.render import EditRenderer
-from services.video_editor.finished_media import cover_reference, save_cover
+from services.video_editor.finished_media import cloud_cover_reference, cover_reference, save_cover
 from services.video_enhancement.media import digest, export_media, file_digest, inspect_media
 from utils.messages import localized_message as msg
 
@@ -295,7 +295,10 @@ class EditorExportWorker:
                 except BaseException:
                     # A cancellation during commit can arrive after the row became visible.
                     if not await ChapterExport.filter(id=row.id, media_ref=ref).exists():
-                        await export_media.discard_unpublished((ref, cover_reference(row.id, ref)), row.team_id)
+                        discard_refs: tuple[str, ...] = (ref, cover_reference(row.id, ref))
+                        if not ref.startswith('/media/'):
+                            discard_refs = (*discard_refs, cloud_cover_reference(row.id, ref, row.team_id))
+                        await export_media.discard_unpublished(discard_refs, row.team_id)
                     raise
         return result
 

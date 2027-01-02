@@ -17,11 +17,11 @@ import hmac
 import json
 from pathlib import Path
 import time
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit
 
 import httpx
 
-from services.oss.base import OSSProvider, iter_file_chunks
+from services.oss.base import OSSProvider, default_cache_control_for_key, iter_file_chunks
 
 _MAX_DIRECT_UPLOAD = 5 * 1024 * 1024 * 1024  # 5GB
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -136,6 +136,20 @@ class S3Provider(OSSProvider):
             return raw
         if raw.startswith(self._key_prefixes()):
             return self.public_url(raw)
+        if raw.startswith(("http://", "https://")):
+            normalized = self._normalize_aliyun_url(raw)
+            if normalized != raw and normalized.startswith(self._key_prefixes()):
+                return self.public_url(normalized)
+        return raw
+
+    async def resolve_download_url(self, raw: str | None, *, filename: str | None = None) -> str | None:
+        if not raw:
+            return raw
+        normalized = self._normalize_aliyun_url(raw) if raw.startswith(("http://", "https://")) else raw
+        if normalized.startswith(self._key_prefixes()):
+            if filename and not self.public_base and self.enabled:
+                return self.presign_get_url(normalized, expires_seconds=86400, filename=filename)
+            return self.public_url(normalized)
         return raw
 
     def _public_bases(self) -> list[str]:
@@ -158,7 +172,7 @@ class S3Provider(OSSProvider):
         if raw.startswith(("http://", "https://")):
             for base in self._public_bases():
                 if raw.startswith(base + "/"):
-                    candidate = raw[len(base) + 1 :].split("?", 1)[0]
+                    candidate = unquote(raw[len(base) + 1 :].split("?", 1)[0])
                     if candidate.startswith(self._key_prefixes()):
                         return candidate
         return raw
@@ -257,6 +271,8 @@ class S3Provider(OSSProvider):
         self,
         key: str,
         expires_seconds: int = 86400,
+        *,
+        filename: str | None = None,
     ) -> str:
         """生成 S3 / Cloudflare R2 标准 SigV4 预签名 GET 访问地址（未绑定自定义域名时供浏览器直读）。
 
@@ -281,6 +297,9 @@ class S3Provider(OSSProvider):
             "X-Amz-Expires": str(ttl),
             "X-Amz-SignedHeaders": "host",
         }
+        if filename:
+            safe_ascii = "".join(ch if (32 <= ord(ch) < 127 and ch not in {'"', "\\", ";"}) else "_" for ch in filename).strip() or "download"
+            query_params["response-content-disposition"] = f'attachment; filename="{safe_ascii}"'
         canonical_qs = "&".join(
             f"{quote(k, safe='~')}={quote(v, safe='~')}"
             for k, v in sorted(query_params.items())
@@ -387,8 +406,9 @@ class S3Provider(OSSProvider):
     ) -> None:
         payload_hash = hashlib.sha256(data).hexdigest()
         extra: dict[str, str] = {"Content-Type": content_type}
-        if cache_control:
-            extra["Cache-Control"] = cache_control
+        effective_cc = default_cache_control_for_key(key, cache_control)
+        if effective_cc:
+            extra["Cache-Control"] = effective_cc
         url, headers = self._sign_headers("PUT", key, payload_hash=payload_hash, extra_headers=extra)
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.put(url, content=data, headers=headers)
@@ -406,8 +426,9 @@ class S3Provider(OSSProvider):
         extra: dict[str, str] = {"Content-Type": content_type}
         if content_length is not None:
             extra["Content-Length"] = str(content_length)
-        if cache_control:
-            extra["Cache-Control"] = cache_control
+        effective_cc = default_cache_control_for_key(key, cache_control)
+        if effective_cc:
+            extra["Cache-Control"] = effective_cc
         url, headers = self._sign_headers("PUT", key, payload_hash="UNSIGNED-PAYLOAD", extra_headers=extra)
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.put(url, content=stream, headers=headers)

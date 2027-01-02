@@ -27,3 +27,41 @@ it('keeps existing media downloads and releases the temporary blob URL', async (
   expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:test')
   expect(document.querySelector('a[download="episode.mp4"]')).toBeNull()
 })
+
+it('fetches CDN direct_url with zero custom headers so X-Team-Id never triggers cross-origin CORS preflight', async () => {
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      code: 0,
+      message: 'ok',
+      data: { direct_url: 'https://cdn.drama.example/uploads/72/exports/235/edited.mp4?auth_key=1-0-0-demo' },
+    }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }))
+    .mockResolvedValueOnce(new Response('mp4-bytes', {
+      status: 200,
+      headers: { 'Content-Type': 'video/mp4' },
+    }))
+  vi.stubGlobal('fetch', fetcher)
+  vi.stubGlobal('URL', { createObjectURL: vi.fn().mockReturnValue('blob:cdn'), revokeObjectURL: vi.fn() })
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+  await downloadFile('/api/video/exports/235/download', 'ep1-v1.mp4', {
+    Authorization: 'Bearer tok',
+    'X-Team-Id': '72',
+  })
+
+  expect(fetcher).toHaveBeenNthCalledWith(1, '/api/video/exports/235/download', {
+    headers: {
+      Authorization: 'Bearer tok',
+      'X-Team-Id': '72',
+      'X-Direct-Media-Url': '1',
+    },
+  })
+  expect(fetcher).toHaveBeenNthCalledWith(
+    2,
+    'https://cdn.drama.example/uploads/72/exports/235/edited.mp4?auth_key=1-0-0-demo',
+    { credentials: 'omit' },
+  )
+  expect(click).toHaveBeenCalledOnce()
+})
