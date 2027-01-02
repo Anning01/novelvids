@@ -46,24 +46,47 @@ def limit_subject_images(
     return result
 
 
+_SECTION_HEADING_RE = re.compile(
+    r"(?m)^[ \t]*(?:【(人物|角色[^】]*|场景[^】]*|道具[^】]*|物品[^】]*)】|###\s+|角色音色参考[：:]|(角色|场景|道具)(?:参考|设定图|概念图|概念设计图)[：:])"
+)
+
+
+def _context_asset_type(text: str, pos: int) -> int | None:
+    last_label = ""
+    for match in _SECTION_HEADING_RE.finditer(text, 0, pos):
+        raw = match.group(0).strip()
+        if raw.startswith("###"):
+            last_label = ""
+        else:
+            last_label = match.group(1) or match.group(2) or raw
+    if last_label.startswith(("道具", "物品")):
+        return 3
+    if last_label.startswith("场景"):
+        return 2
+    if last_label.startswith(("人物", "角色")):
+        return 1
+    return None
+
+
 def process_subject_prompt(
     prompt: str,
     subjects: list[dict[str, Any]] | None,
     max_ref_images: int | None,
 ) -> tuple[str, list[str]]:
     """将 @资产转换为顺序图片引用，并收集对应参考图。"""
-    subject_map: dict[str, dict[str, Any]] = {
-        subject["name"]: subject for subject in subjects
-    } if subjects else {}
     reference_images: list[str] = []
-    name_to_index: dict[str, int] = {}
+    entries_by_name: dict[str, list[tuple[dict[str, Any], int | None]]] = {}
 
     for subject in subjects or []:
+        first_index: int | None = None
         for image in subject.get('images', []):
             if image not in reference_images and (max_ref_images is None or len(reference_images) < max_ref_images):
                 reference_images.append(image)
-            if image in reference_images:
-                name_to_index.setdefault(subject['name'], reference_images.index(image) + 1)
+            if image in reference_images and first_index is None:
+                first_index = reference_images.index(image) + 1
+        entries_by_name.setdefault(subject["name"], []).append((subject, first_index))
+
+    cleaned_prompt = _TRAILING_TOTAL_DURATION_RE.sub("", prompt)
 
     def replace(match: re.Match[str]) -> str:
         name = match.group(1) or match.group(2)
@@ -71,17 +94,22 @@ def process_subject_prompt(
         if duration_match:
             seconds = duration_match.group(1)
             return f"{seconds}s" if seconds else ""
-        if _MEDIA_REFERENCE_RE.fullmatch(name) or (name not in subject_map and re.match(r"^(?:图|图片|视频|音频)\d+", name)):
+        if _MEDIA_REFERENCE_RE.fullmatch(name) or (name not in entries_by_name and re.match(r"^(?:图|图片|视频|音频)\d+", name)):
             return match.group(0)
-        subject = subject_map.get(name)
-        if not subject:
+        candidates = entries_by_name.get(name)
+        if not candidates:
             return name
-        index = name_to_index.get(subject["name"])
+        chosen_subject, index = candidates[0]
+        if len(candidates) > 1:
+            preferred_type = _context_asset_type(cleaned_prompt, match.start())
+            if preferred_type is not None:
+                typed = next((item for item in candidates if item[0].get("asset_type") == preferred_type), None)
+                if typed is not None:
+                    chosen_subject, index = typed
         if index is not None:
             return f"[图{index}]"
-        return subject.get("description") or subject["name"]
+        return chosen_subject.get("description") or chosen_subject["name"]
 
-    cleaned_prompt = _TRAILING_TOTAL_DURATION_RE.sub("", prompt)
     return _ENTITY_RE.sub(replace, cleaned_prompt), reference_images
 
 

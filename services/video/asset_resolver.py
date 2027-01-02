@@ -80,18 +80,18 @@ async def resolve_assets(
     只有同时满足“已绑定到分镜”和“在 prompt 中显式引用”的资产才会提交；
     专项稿可以补齐用户已绑定的资产。带 ``#形态`` 的引用按各自形态解析；同一资产可以同时引用基础与多个形态。
     """
-    # 查找该小说下的所有资产（一次查询）
-    assets = await Asset.filter(novel_id=novel_id).prefetch_related("variants")
+    # 查找该小说下的所有资产（按类型与 ID 稳定排序，避免 PostgreSQL 物理扫描顺序不确定）
+    assets = await Asset.filter(novel_id=novel_id).order_by("asset_type", "id").prefetch_related("variants")
     logger.info(
         "resolve_assets: novel_id=%s, total_assets=%d",
         novel_id, len(assets),
     )
-    mentions = _extract_asset_mentions(prompt, assets)
+    allowed_asset_ids = set(selected_asset_ids) if selected_asset_ids is not None else None
+    mentions = _extract_asset_mentions(prompt, assets, allowed_asset_ids=allowed_asset_ids)
     logger.info(
         "resolve_assets: matched_references=%d",
         len(mentions),
     )
-    allowed_asset_ids = set(selected_asset_ids) if selected_asset_ids is not None else None
     requested_assets: list[tuple[Asset, str]] = []
     seen_versions: set[tuple[int, str]] = set()
 
@@ -137,46 +137,88 @@ async def resolve_assets(
 
     subjects: list[dict[str, Any]] = []
     seen = set()
+    cross_type_names = {
+        name
+        for name in {matched.canonical_name for matched, _, _ in resolved}
+        if len({matched.asset_type for matched, _, _ in resolved if matched.canonical_name == name}) > 1
+    }
     for matched, variant, qualified in resolved:
         identity = (matched.id, variant.id if variant else None)
         if identity in seen:
             continue
         seen.add(identity)
         multiple = len({item.id if item else None for asset, item, _ in resolved if asset.id == matched.id}) > 1
-        subjects.append({
+        entry: dict[str, Any] = {
             "name": f"{matched.canonical_name}#{variant.name}" if variant and (qualified or multiple) else matched.canonical_name,
             "variant_name": variant.name if variant else None,
             "images": _collect_images(matched, variant),
             "description": (variant.description or variant.base_traits) if variant else matched.description or matched.base_traits or "",
-        })
+        }
+        if matched.canonical_name in cross_type_names:
+            entry["asset_type"] = matched.asset_type
+        subjects.append(entry)
 
     return subjects
 
 
-def _find_asset(name: str, assets: list[Asset]) -> Asset | None:
-    """在资产列表中按 canonical_name 或 aliases 匹配。"""
-    for asset in assets:
-        if asset.canonical_name == name:
-            return asset
-        if name in (asset.aliases or []):
-            return asset
-    return None
+def _find_assets(
+    name: str,
+    assets: list[Asset],
+    *,
+    allowed_asset_ids: set[int] | None = None,
+    variant_name: str = "",
+) -> list[Asset]:
+    """在资产列表中按优先级匹配：分镜已绑定资产优先于未绑定同名资产，标准名优先于别名。
+
+    当同一分镜内同时绑定了同名跨类型资产（如角色“林砚”与道具“林砚”）时，按 (asset_type, id)
+    一并返回，保证角色与同名道具的参考图和音色均不被互相覆盖。
+    """
+    candidates = [
+        asset
+        for asset in assets
+        if asset.canonical_name == name or name in (asset.aliases or [])
+    ]
+    if not candidates:
+        return []
+
+    def tier(asset: Asset) -> tuple[int, int, int]:
+        return (
+            0 if (allowed_asset_ids is not None and asset.id in allowed_asset_ids) else 1,
+            0 if (variant_name and _find_variant(variant_name, list(asset.variants)) is not None) else 1,
+            0 if asset.canonical_name == name else 1,
+        )
+
+    best_tier = min(tier(asset) for asset in candidates)
+    matched = sorted(
+        (asset for asset in candidates if tier(asset) == best_tier),
+        key=lambda asset: (asset.asset_type, asset.id),
+    )
+    if allowed_asset_ids is not None and best_tier[0] == 0:
+        return matched
+    return matched[:1]
 
 
 def _extract_asset_mentions(
     prompt: str,
     assets: list[Asset],
+    *,
+    allowed_asset_ids: set[int] | None = None,
 ) -> list[tuple[Asset, str]]:
     """按已登记名称解析引用，兼容 ``@羽宁沿着`` 这类无分隔旧语法。"""
-    occurrences: dict[int, tuple[Asset, str, int]] = {}
+    occurrences: dict[int, tuple[list[Asset], str, int]] = {}
     braced_ranges: list[tuple[int, int]] = []
 
     for match in re.finditer(r"@\{([^}]+)\}", prompt):
         braced_ranges.append(match.span())
         name, _, variant_name = match.group(1).partition("#")
-        asset = _find_asset(name, assets)
-        if asset is not None:
-            occurrences[match.start()] = (asset, variant_name, len(match.group(0)))
+        matched_assets = _find_assets(
+            name,
+            assets,
+            allowed_asset_ids=allowed_asset_ids,
+            variant_name=variant_name,
+        )
+        if matched_assets:
+            occurrences[match.start()] = (matched_assets, variant_name, len(match.group(0)))
 
     name_candidates = sorted(
         (
@@ -185,7 +227,14 @@ def _extract_asset_mentions(
             for name in (asset.canonical_name, *(asset.aliases or []))
             if name
         ),
-        key=lambda item: (-len(item[0]), item[0]),
+        key=lambda item: (
+            -len(item[0]),
+            0 if (allowed_asset_ids is not None and item[1].id in allowed_asset_ids) else 1,
+            0 if item[1].canonical_name == item[0] else 1,
+            item[1].asset_type,
+            item[1].id,
+            item[0],
+        ),
     )
     for name, asset in name_candidates:
         syntax = f"@{name}"
@@ -204,11 +253,18 @@ def _extract_asset_mentions(
             consumed = len(syntax) + (len(variant_name) + 1 if variant_name else 0)
             existing = occurrences.get(index)
             if existing is None or consumed > existing[2]:
-                occurrences[index] = (asset, variant_name, consumed)
+                matched_assets = _find_assets(
+                    name,
+                    assets,
+                    allowed_asset_ids=allowed_asset_ids,
+                    variant_name=variant_name,
+                )
+                occurrences[index] = (matched_assets or [asset], variant_name, consumed)
 
     return [
         (asset, variant_name)
-        for _, (asset, variant_name, _) in sorted(occurrences.items())
+        for _, (matched_assets, variant_name, _) in sorted(occurrences.items())
+        for asset in matched_assets
     ]
 
 
