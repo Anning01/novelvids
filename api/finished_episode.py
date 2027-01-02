@@ -9,7 +9,7 @@ from starlette.background import BackgroundTask
 from auth.deps import AuthContext, get_auth_context, get_current_user
 from controllers import finished_episode
 from schemas.finished_episode import FinishedFeatureIn, FinishedPublicationIn
-from services.oss import normalize_media_url, oss, resolve_verified_media_url
+from services.oss import media_redirect_response, normalize_media_url, oss, resolve_verified_media_url
 from services.video_editor.finished_media import get_cover, resolve_cover_redirect_url
 from services.video_enhancement.media import export_media
 from utils.messages import localized_message as msg
@@ -62,21 +62,21 @@ async def feature(chapter_id: int, payload: FinishedFeatureIn, ctx: AuthContext 
 
 
 @router.api_route('/versions/{export_id}/cover', methods=['GET', 'HEAD'])
-async def cover(export_id: int, ctx: AuthContext = Depends(read_context)):
+async def cover(export_id: int, request: Request, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
     redirect_url = await resolve_cover_redirect_url(export)
     if redirect_url:
-        return RedirectResponse(redirect_url, status_code=307, headers={'Cache-Control': 'private, no-cache'})
+        return media_redirect_response(request, redirect_url)
     return FileResponse(await get_cover(export), media_type='image/jpeg', headers={'Cache-Control': 'private, no-store'})
 
 
 @router.api_route('/versions/{export_id}/video', methods=['GET', 'HEAD'])
-async def video(export_id: int, download: bool = False, ctx: AuthContext = Depends(read_context)):
+async def video(export_id: int, request: Request, download: bool = False, ctx: AuthContext = Depends(read_context)):
     export = await finished_episode.accessible_export(export_id, ctx)
-    return await export_video_response(export, download)
+    return await export_video_response(export, download, request=request)
 
 
-async def export_video_response(export, download: bool = False):
+async def export_video_response(export, download: bool = False, *, request: Request | None = None):
     headers = {'Cache-Control': 'private, no-store'}
     filename = f'episode-{export.chapter_id}-version-{export.id}.mp4' if download else None
     raw_ref = export.media_ref or ''
@@ -89,11 +89,7 @@ async def export_video_response(export, download: bool = False):
         norm_ref = normalize_media_url(raw_ref) or raw_ref
         target_url = await resolve_verified_media_url(norm_ref, filename=filename)
         if target_url and target_url.startswith(('http://', 'https://')):
-            return RedirectResponse(
-                target_url,
-                status_code=307,
-                headers={'Cache-Control': 'private, no-cache'},
-            )
+            return media_redirect_response(request, target_url)
     # Fallback when cloud direct redirect is disabled (e.g. intranet-only bucket).
     stack = AsyncExitStack()
     try:

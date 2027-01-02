@@ -1,7 +1,7 @@
 """Scoped, explicit chapter export operations; no caller-supplied source URLs."""
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 
 from api._production_request import production_request
 from auth.deps import AuthContext, get_auth_context, require_chapter_access, require_video_access, require_roles
@@ -90,7 +90,7 @@ async def delete_export(export_id: int, ctx: AuthContext = EDITOR):
 
 
 @router.get('/{export_id}/download')
-async def download_export(export_id:int, source:bool=False,ctx:AuthContext=Depends(get_auth_context)):
+async def download_export(export_id:int, request: Request, source:bool=False,ctx:AuthContext=Depends(get_auth_context)):
     export = await chapter_exports.get(export_id,ctx)
     ref = export.source_media_ref if source else export.media_ref
     if not ref:
@@ -103,9 +103,9 @@ async def download_export(export_id:int, source:bool=False,ctx:AuthContext=Depen
         if not path.is_file():
             raise HTTPException(404, localized_message('成片文件不存在或已移除'))
         return FileResponse(path, media_type='video/mp4', filename=filename)
-    from services.oss import resolve_verified_media_url
+    from services.oss import media_redirect_response, resolve_verified_media_url
     target_url = await resolve_verified_media_url(ref, filename=filename) or ref
-    return RedirectResponse(target_url, status_code=307, headers={'Cache-Control': 'private, no-cache'})
+    return media_redirect_response(request, target_url)
 
 
 @router.post('/{export_id}/apply')

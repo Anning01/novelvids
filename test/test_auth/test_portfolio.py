@@ -243,6 +243,15 @@ async def test_finished_and_public_portfolio_redirect_to_cdn_without_ecs_relay_w
         assert dl_resp.headers['location'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
         assert fake_cdn.downloads == 0
 
+        # 带 X-Direct-Media-Url: 1 时返回 JSON direct_url，避免浏览器跨域 307 保留 X-Team-Id 触发预检失败
+        direct_json = await client.get(
+            f'/api/video/exports/{export.id}/download',
+            headers={**admin, 'X-Direct-Media-Url': '1'},
+            follow_redirects=False,
+        )
+        assert direct_json.status_code == 200
+        assert direct_json.json()['data']['direct_url'].startswith('https://cdn.drama.example/uploads/1/exports/99/edited-')
+
         # 2. 成片集封面首次提取并上传至 OSS 后直接 307 跳转至 CDN，后续访问不再触发任何下载
         cov_resp = await client.get(f'/api/finished-episodes/versions/{export.id}/cover', headers=admin, follow_redirects=False)
         assert cov_resp.status_code == 307

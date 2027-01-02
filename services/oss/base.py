@@ -485,3 +485,25 @@ def normalize_media_url(raw: str | None) -> str | None:
     供各 controller 在写库前统一调用，避免把有效期有限的签名 URL 持久化。
     """
     return oss.normalize_media_ref(raw)
+
+
+def media_redirect_response(
+    request,
+    target_url: str,
+    *,
+    cache_control: str = "private, no-cache",
+):
+    """为云存储 / CDN 媒体返回跳转响应。
+
+    - 当前端 `fetchFileBlob` 携带 `X-Direct-Media-Url: 1` 时，返回 JSON `{code: 0, data: {direct_url}}`，
+      由前端发起不带任何自定义头（如 `X-Team-Id`）的简单跨域 GET，避免跨域 307 重定向保留自定义请求头触发存储桶 CORS 预检失败；
+    - 其余 `<video>`、`<img>` 或浏览器直接访问继续返回标准 `307 RedirectResponse`。
+    """
+    from fastapi.responses import JSONResponse, RedirectResponse
+
+    if request is not None and request.headers.get("x-direct-media-url") == "1":
+        return JSONResponse(
+            {"code": 0, "message": "ok", "data": {"direct_url": target_url}},
+            headers={"Cache-Control": cache_control},
+        )
+    return RedirectResponse(target_url, status_code=307, headers={"Cache-Control": cache_control})
