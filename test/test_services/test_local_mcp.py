@@ -136,13 +136,15 @@ def test_paths_and_reference_validation(tmp_path):
 
 
 async def test_mcp_protocol(tmp_path):
+    from services.local_mcp.server import TOOLS
     server = MCPServer(WorkSync(tmp_path, tmp_path / 'media'))
     assert 'error' in await server.handle({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
     initialized = await server.handle({'jsonrpc': '2.0', 'id': 2, 'method': 'initialize', 'params': {'protocolVersion': '2025-03-26'}})
     assert initialized['result']['capabilities']['tools']
+    assert initialized['result']['capabilities']['resources']
     assert await server.handle({'jsonrpc': '2.0', 'method': 'notifications/initialized'}) is None
     listed = await server.handle({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list'})
-    assert len(listed['result']['tools']) == 3
+    assert {t['name'] for t in listed['result']['tools']} == set(TOOLS)
     bad = await server.handle({'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call', 'params': {'name': 'import_episode', 'arguments': {'confirmed': False}}})
     assert bad['result']['isError']
 
@@ -172,7 +174,8 @@ async def test_real_stdio_client_restart_and_schema_safe(tmp_path):
     try:
         assert (await rpc(process, 'initialize', {'protocolVersion': '2025-03-26'}))['protocolVersion'] == '2025-03-26'
         listed = await rpc(process, 'tools/list', {})
-        assert {t['name'] for t in listed['tools']} == {'import_episode', 'update_shot', 'read_episode'}
+        from services.local_mcp.server import TOOLS
+        assert {t['name'] for t in listed['tools']} == set(TOOLS)
         arguments = {'directory': str(root), 'request_id': 'stdio-import', 'confirmed': True}
         first = await rpc(process, 'tools/call', {'name': 'import_episode', 'arguments': arguments})
         assert not first['isError'], first
@@ -290,9 +293,16 @@ async def test_assets_variants_voices_and_other_episodes(tmp_path):
 
 async def test_protocol_errors_and_schema_contract(tmp_path):
     from schemas.work_package import Assets, Episode, Storyboard
+    from services.local_mcp.server import TOOLS
     published = json.loads(Path('prompts/skills/references/work_package.schema.json').read_text())
-    for name, model in {'episode.json': Episode, 'assets.json': Assets, 'storyboard.json': Storyboard,
-                        'import_episode': ImportEpisode, 'read_episode': ReadEpisode, 'update_shot': UpdateShot}.items():
+    expected_schemas = {
+        'episode.json': Episode,
+        'assets.json': Assets,
+        'storyboard.json': Storyboard,
+        **{name: model for name, (model, _) in TOOLS.items()},
+    }
+    assert set(published) == set(expected_schemas)
+    for name, model in expected_schemas.items():
         assert published[name] == model.model_json_schema()
     server = MCPServer(WorkSync(tmp_path, tmp_path))
     assert (await server.handle([]))['error']['code'] == -32600

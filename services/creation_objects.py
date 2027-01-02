@@ -65,7 +65,8 @@ class CreationObjects:
         # Match the existing persisted-row representation to preserve issued versions.
         values = {name: localtime(value) if isinstance(value, datetime) and value.tzinfo else value
                   for name, value in values.items()}
-        values['metadata'] = {key: value for key, value in (target.metadata or {}).items() if key != '_removal'}
+        if 'metadata' in target._meta.db_fields:
+            values['metadata'] = {key: value for key, value in (target.metadata or {}).items() if key != '_removal'}
         if isinstance(target, Scene):
             # Include archived bindings too: restoring must not hide a removed
             # dependency or silently accept a historical relation being changed.

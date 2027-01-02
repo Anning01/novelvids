@@ -15,17 +15,43 @@ from models.scene import Scene
 from models.remake_source import RemakeSource
 from models.work_sync import WorkSyncObject, WorkSyncRequest
 from prompts.skill_pack import read_skill
-from services.project_config import validate_project_config
 from fastapi import HTTPException
 from auth.deps import AuthContext, ensure_novel_access
 from config import settings
-from prompts.reference import CHARACTER_TURNAROUND, GROUP_PORTRAIT
-from schemas.work_package import ImportEpisode, ReadEpisode, Shot, UpdateShot
+from schemas.work_package import (
+    BindProject,
+    ImportEpisode,
+    InsertShot,
+    ListProjects,
+    ListVoices,
+    PackageAsset,
+    ReadCreationStandards,
+    ReadEpisode,
+    ReadProject,
+    RemoveAsset,
+    RemoveShot,
+    ReorderShots,
+    Shot,
+    UpdateProject,
+    UpdateShot,
+    UpsertAsset,
+    UpsertEpisode,
+    Variant,
+)
 from services.creation_objects import CreationObjects, project_write
 from services.creation_agent.object_state import write_fields
 from services.extraction.extractor import validate_asset_design
+from services.local_mcp import catalog as mcp_catalog
+from services.local_mcp import project_ops as mcp_ops
 from services.local_mcp.package import PackageFiles, digest
-from services.local_mcp.remake import persist_source, shot_metadata, validate_source
+from services.local_mcp.remake import (
+    persist_source,
+    remake_source_summary,
+    shot_metadata,
+    validate_source,
+)
+from services.oss import resolve_media_url
+from services.project_config import validate_project_config_for_team
 from utils.enums import TaskStatusEnum, WorkflowStatus
 
 
@@ -94,7 +120,21 @@ class WorkSync:
             if project.id != previous.receipt["novel_id"]:
                 raise HTTPException(403, "此回执不属于当前作品")
             receipt = {**previous.receipt}
-            receipt["location"] = self.location(receipt["novel_id"], receipt["chapter_id"], receipt["location"]["episode_number"])
+            if receipt.get("chapter_id"):
+                receipt["location"] = self.location(
+                    receipt["novel_id"],
+                    receipt["chapter_id"],
+                    receipt["location"]["episode_number"],
+                )
+            else:
+                path = f'/#/create/short-drama/storyboard/{receipt["novel_id"]}'
+                receipt["location"] = {
+                    'novel_id': receipt["novel_id"],
+                    'chapter_id': 0,
+                    'episode_number': 0,
+                    'path': path,
+                    'url': self.app_url + path,
+                }
             return receipt
         return None
 
@@ -164,12 +204,29 @@ class WorkSync:
             voice_asset_ids[key] = asset.local_id
         if voice_asset_ids:
             await CreationObjects((await self.project(work_id)).id).active_assets(list(voice_asset_ids.values()))
+        imported_media = [
+            {**m.model_dump(), 'url': resolve_media_url(urls[m.path]) or urls[m.path]}
+            for m in shot.media
+        ]
         return {'description': shot.description, 'prompt': shot.prompt, 'duration': shot.duration,
                 'prompt_params': shot.structure,
                 'metadata': {'asset_variant_ids': bindings, 'voice_asset_ids': voice_asset_ids, 'work_package': shot.model_dump(),
-                             'imported_media': [{**m.model_dump(), 'url': urls[m.path]} for m in shot.media]}}, assets, bindings
+                             'imported_media': imported_media}}, assets, bindings
 
-    async def persist_shot(self, objects, chapter_id, work_id, episode_id, shot, urls, target=None, preserve_visual=False, sync_media=True, language="zh"):
+    async def persist_shot(
+        self,
+        objects,
+        chapter_id,
+        work_id,
+        episode_id,
+        shot,
+        urls,
+        target=None,
+        preserve_visual=False,
+        sync_media=True,
+        language="zh",
+        after_id: int | None = None,
+    ):
         values, assets, bindings = await self.scene_values(work_id, shot, urls)
         if target is not None and preserve_visual:
             assets = await target.assets.all().values_list('id', flat=True)
@@ -183,18 +240,26 @@ class WorkSync:
         if sync_media:
             sheet = next((m for m in shot.media if m.role == "storyboard"), None)
             if sheet:
+                sheet_url = resolve_media_url(urls[sheet.path]) or urls[sheet.path]
                 guidance = json.loads(read_skill("storyboard_sheet_templates"))[language]["video"]
                 supplied = shot.structure.get("storyboard_sheet") or {}
                 guidance = supplied.get("video_guidance") or guidance
                 metadata["storyboard_sheet"] = {"source": "work_package", "status": "completed",
-                    "image_url": urls[sheet.path], "video_prompt": supplied.get("video_prompt") or shot.prompt + "\n\n" + guidance,
+                    "image_url": sheet_url, "video_prompt": supplied.get("video_prompt") or shot.prompt + "\n\n" + guidance,
                     "image_prompt": supplied.get("image_prompt") or "",
                     "video_guidance": guidance}
             elif (metadata.get("storyboard_sheet") or {}).get("source") == "work_package":
                 metadata.pop("storyboard_sheet")
+
+            blocking = next((m for m in shot.media if m.role == "blocking"), None)
+            if blocking:
+                blocking_url = resolve_media_url(urls[blocking.path]) or urls[blocking.path]
+                metadata["blocking_image"] = {"source": "work_package", "image_url": blocking_url}
+            elif (metadata.get("blocking_image") or {}).get("source") == "work_package":
+                metadata.pop("blocking_image")
         values["metadata"] = metadata
         if target is None:
-            target = await objects.create_scene(chapter_id, after_id=None, values=values)
+            target = await objects.create_scene(chapter_id, after_id=after_id, values=values)
         else:
             await objects.ensure_idle('scene', target)
             await write_fields(objects, target, values)
@@ -205,6 +270,10 @@ class WorkSync:
         files = PackageFiles(request.directory, self.allowed_root)
         manifest, screenplay, assets, board = files.episode()
         media = await validate_source(files, manifest, board)
+        await mcp_ops.ensure_voice_accessible(self, manifest.narrator_voice_id)
+        for asset in assets:
+            for obj in [asset, *asset.variants]:
+                await mcp_ops.ensure_voice_accessible(self, obj.voice_reference_id)
         fingerprint = digest({k: digest(v.hex()) for k, v in files.files.items()})
         fingerprint = digest({'tool': 'import_episode', 'files': fingerprint})
         async with self.write_request(manifest.work.id, request.request_id):
@@ -216,17 +285,49 @@ class WorkSync:
             episode = manifest.episode.id
             mapping = await WorkSyncObject.get_or_none(work_id=self.work_key(work), episode_id='', kind='work', stable_id=work)
             try:
-                preferences = validate_project_config(manifest.model_dump(exclude_none=True,
-                    include={"style_key", "custom_style_prompt", "storyboard_enabled"}))
+                preferences = await validate_project_config_for_team(
+                    manifest.model_dump(
+                        exclude_none=True,
+                        include={"aspect_ratio", "resolution", "style_key", "custom_style_prompt", "storyboard_enabled"},
+                    ),
+                    team_id=self.ctx.team_id if self.ctx else None,
+                )
             except HTTPException as error:
                 raise ValueError(error.detail) from error
+            preferences.pop("aspect_ratio", None)
+            extra_project_fields = manifest.model_dump(
+                exclude_none=True,
+                include={
+                    "storyboard_strategy",
+                    "storyboard_setting",
+                    "shot_duration_max",
+                    "story_outline",
+                    "project_type",
+                    "project_setting",
+                    "audiovisual_guidance",
+                },
+            )
+            if manifest.narrator_voice_id is not None:
+                extra_project_fields["narrator_audio_reference_id"] = manifest.narrator_voice_id
             if mapping is None:
                 project = await novel_controller.create(
-                    NovelCreate(name=manifest.work.name, aspect_ratio=manifest.aspect_ratio, author="Agent 创建", **preferences),
-                    team_id=self.ctx.team_id if self.ctx else None, created_by=self.ctx.user.id if self.ctx else None)
+                    NovelCreate(
+                        name=manifest.work.name,
+                        aspect_ratio=manifest.aspect_ratio,
+                        author="Agent 创建",
+                        **preferences,
+                    ),
+                    team_id=self.ctx.team_id if self.ctx else None,
+                    created_by=self.ctx.user.id if self.ctx else None,
+                )
+                extra_updates = list(extra_project_fields.keys())
+                for fname, fval in extra_project_fields.items():
+                    setattr(project, fname, fval)
                 if manifest.workflow_kind == 'remake':
                     project.workflow_kind = 'remake'
-                    await project.save(update_fields=['workflow_kind'])
+                    extra_updates.append('workflow_kind')
+                if extra_updates:
+                    await project.save(update_fields=extra_updates)
                 await self.register(work, '', 'work', work, project.id, manifest.work.model_dump())
             else:
                 project = await self.project(work)
@@ -245,34 +346,83 @@ class WorkSync:
                 for asset in assets:
                     for obj in [asset, *asset.variants]:
                         validate_asset_design(obj.prompt)
-                urls = files.archive(self.archive_root, remake_source=manifest.remake_source.path if manifest.remake_source else None)
+                urls = await files.archive_storage(
+                    self.archive_root,
+                    team_id=self.ctx.team_id if self.ctx else None,
+                    remake_source=manifest.remake_source.path if manifest.remake_source else None,
+                )
                 objects = CreationObjects(project.id)
                 created_image_targets = []
                 for asset in assets:
                     payload = asset.model_dump()
+                    layout = mcp_ops.resolve_asset_reference_layout(asset)
                     existing = await WorkSyncObject.get_or_none(work_id=self.work_key(work), episode_id='', kind='asset', stable_id=asset.id)
                     if existing:
                         target = await objects.get('asset', existing.local_id)
-                        from schemas.work_package import PackageAsset
-                        if PackageAsset.model_validate(existing.payload['source']).model_dump() != payload or existing.payload['version'] != await objects.recovery_version(target):
+                        stored_asset = PackageAsset.model_validate(existing.payload['source'])
+                        if (
+                            stored_asset.model_dump(exclude={'variants'}) != asset.model_dump(exclude={'variants'})
+                            or existing.payload['version'] != await objects.recovery_version(target)
+                        ):
                             raise SyncConflict('asset_changed', asset_id=asset.id)
+                        stored_variants = {v.id: v for v in stored_asset.variants}
+                        added_variants = []
+                        for variant in asset.variants:
+                            if variant.id in stored_variants:
+                                if stored_variants[variant.id].model_dump() != variant.model_dump():
+                                    raise SyncConflict('variant_changed', variant_id=variant.id)
+                            else:
+                                vmeta: dict = {'work_package': variant.model_dump()}
+                                if variant.voice_reference_id is not None:
+                                    vmeta['voice_reference_id'] = variant.voice_reference_id
+                                obj = await objects.create_variant(target.id, {
+                                    'name': variant.name,
+                                    'description': variant.description,
+                                    'base_traits': variant.prompt,
+                                    'images': [urls[m.path] for m in variant.media],
+                                    'metadata': vmeta,
+                                })
+                                await self.register(work, '', 'variant', variant.id, obj.id, {
+                                    'asset_id': asset.id,
+                                    'source': variant.model_dump(),
+                                    'version': await objects.recovery_version(obj),
+                                })
+                                created_image_targets.append(('variant', variant, obj))
+                                added_variants.append(variant.model_dump())
+                        if added_variants:
+                            merged_source = stored_asset.model_dump()
+                            merged_source['variants'] = [*merged_source.get('variants', []), *added_variants]
+                            existing.payload = {**existing.payload, 'source': merged_source}
+                            await existing.save(update_fields=['payload'])
                     else:
                         images = {m.role: urls[m.path] for m in asset.media}
+                        asset_meta: dict = {
+                            'reference_layout': layout,
+                            'work_package': payload,
+                            'imported_media': [
+                                {**m.model_dump(), 'url': resolve_media_url(urls[m.path]) or urls[m.path]}
+                                for m in asset.media
+                            ],
+                        }
+                        if asset.voice_reference_id is not None:
+                            asset_meta['voice_reference_id'] = asset.voice_reference_id
                         target = await objects.create_setting({'canonical_name': asset.name,
                             'asset_type': {'person': 1, 'group': 1, 'scene': 2, 'item': 3}[asset.kind],
                             'description': asset.description, 'base_traits': asset.prompt, 'aliases': asset.aliases,
                             'main_image': images.get('main'), 'angle_image_1': images.get('angle_1'),
                             'angle_image_2': images.get('angle_2'),
-                            'metadata': {'reference_layout': GROUP_PORTRAIT if asset.kind == 'group' else CHARACTER_TURNAROUND,
-                                         'work_package': payload, 'imported_media': [
-                                {**m.model_dump(), 'url': urls[m.path]} for m in asset.media]}})
+                            'metadata': asset_meta})
                         await self.register(work, '', 'asset', asset.id, target.id,
                             {'source': payload, 'version': await objects.recovery_version(target)})
                         created_image_targets.append(('asset', asset, target))
                         for variant in asset.variants:
+                            vmeta = {'work_package': variant.model_dump()}
+                            if variant.voice_reference_id is not None:
+                                vmeta['voice_reference_id'] = variant.voice_reference_id
                             obj = await objects.create_variant(target.id, {'name': variant.name,
                                 'description': variant.description, 'base_traits': variant.prompt,
-                                'images': [urls[m.path] for m in variant.media]})
+                                'images': [urls[m.path] for m in variant.media],
+                                'metadata': vmeta})
                             await self.register(work, '', 'variant', variant.id, obj.id,
                                                 {'asset_id': asset.id, 'source': variant.model_dump(),
                                                  'version': await objects.recovery_version(obj)})
@@ -318,48 +468,95 @@ class WorkSync:
         chapter = await Chapter.get_or_none(id=episode.local_id, novel_id=project.id)
         if chapter is None:
             raise ValueError('集不存在')
+
+        shot_rows = await WorkSyncObject.filter(
+            work_id=self.work_key(request.work_id),
+            episode_id=request.episode_id,
+            kind='shot',
+        )
+        production = None
+        if request.include_production:
+            active_ids = list(
+                await Scene.filter(chapter_id=chapter.id).values_list('id', flat=True)
+            )
+            production = await mcp_catalog.serialize_episode_production(project.id, chapter.id, active_ids)
+
         shots = []
-        for row in await WorkSyncObject.filter(work_id=self.work_key(request.work_id), episode_id=request.episode_id, kind='shot'):
+        mapped_active_ids: set[int] = set()
+        team_id = self.ctx.team_id if self.ctx else None
+        for row in shot_rows:
             target = await Scene.get_or_none(id=row.local_id, chapter_id=chapter.id)
             if target:
+                mapped_active_ids.add(target.id)
                 item = {'shot_id': row.stable_id, 'local_id': target.id, 'sequence': target.sequence,
                         'version': await CreationObjects.recovery_version(target)}
-                if request.shot_id == row.stable_id:
-                    item.update(description=target.description, prompt=target.prompt, duration=target.duration,
-                                structure=target.prompt_params, metadata=target.metadata,
-                                source_range=(target.metadata or {}).get('source_range'),
-                                asset_ids=await target.assets.all().values_list('id', flat=True))
+                want_details = request.include_all_shots or request.shot_id == row.stable_id
+                if want_details:
+                    item.update(
+                        await mcp_catalog.enrich_shot_details(
+                            target,
+                            novel_id=project.id,
+                            team_id=team_id,
+                            videos_by_scene=production['videos_by_scene'] if production else None,
+                        )
+                    )
+                elif production is not None:
+                    item['videos'] = production['videos_by_scene'].get(target.id, [])
                 if request.shot_id is None or request.shot_id == row.stable_id:
                     shots.append(item)
         if request.shot_id is not None and not shots:
             raise ValueError('镜头不存在或已移除')
         source = await RemakeSource.get_or_none(chapter_id=chapter.id, novel_id=project.id)
-        return {'status': 'ok', 'format_version': 1, 'work_id': request.work_id,
-                'episode_id': request.episode_id, 'novel_id': project.id, 'chapter_id': chapter.id,
-                'workflow_kind': project.workflow_kind,
-                'remake_source': ({'id': source.id, 'url': '/media/' + source.object_key,
-                    'original_filename': source.original_filename, 'duration': source.duration_seconds,
-                    'width': source.width, 'height': source.height, 'checksum': source.checksum,
-                    'status': source.media_status} if source else None),
-                'location': self.location(project.id, chapter.id, chapter.number),
-                'project_settings': {'style_key': project.style_key, 'custom_style_prompt': project.custom_style_prompt,
-                                     'storyboard_enabled': project.storyboard_enabled},
-                'archive': episode.payload['archive'], 'shots': sorted(shots, key=lambda s: s['sequence'])}
+        raw_archive = episode.payload.get('archive') or {}
+        resolved_archive = {k: resolve_media_url(v) or v for k, v in raw_archive.items()}
+        response = {
+            'status': 'ok',
+            'format_version': 1,
+            'work_id': request.work_id,
+            'episode_id': request.episode_id,
+            'novel_id': project.id,
+            'chapter_id': chapter.id,
+            'workflow_kind': project.workflow_kind,
+            'remake_source': remake_source_summary(source),
+            'location': self.location(project.id, chapter.id, chapter.number),
+            'project_settings': mcp_catalog.project_settings_payload(project),
+            'archive': resolved_archive,
+            'shots': sorted(shots, key=lambda s: s['sequence']),
+        }
+        if request.include_script:
+            total_active = await Scene.filter(chapter_id=chapter.id).count()
+            response['episode'] = {
+                'name': chapter.name,
+                'number': chapter.number,
+                'version': await CreationObjects.recovery_version(chapter),
+                'screenplay': chapter.screenplay or '',
+                'source_text': chapter.content or '',
+                'scenes': list(episode.payload.get('scenes') or []),
+                'unmapped_shot_count': max(0, total_active - len(mapped_active_ids)),
+            }
+        if request.include_assets:
+            response['assets'] = await mcp_catalog.serialize_project_assets(self, project.id, request.work_id)
+        if production is not None:
+            response['exports'] = production['exports']
+        return response
 
     async def update_shot(self, request: UpdateShot):
-        files = PackageFiles(request.directory, self.allowed_root)
+        files = PackageFiles(request.directory, self.allowed_root) if request.directory else None
         if not set(request.changes) <= (set(Shot.model_fields) - {'id'}):
             raise ValueError('不支持的镜头变更字段')
+        if 'media' in request.changes and request.changes['media'] and files is None:
+            raise ValueError('更新本地媒体文件需要提供授权目录 directory')
         project = await self.project(request.work_id)
         async with self.write_request(request.work_id, request.request_id), project_write(project.id):
-            if 'media' in request.changes:
+            if 'media' in request.changes and files is not None:
                 for media in request.changes['media']:
                     files.read(media['path'])
             fingerprint = digest({'tool': 'update_shot', **request.model_dump(exclude={'directory'}),
-                                  'media_bytes': {k: digest(v.hex()) for k, v in files.files.items()}})
+                                  'media_bytes': {k: digest(v.hex()) for k, v in (files.files.items() if files else ())}})
             previous = await self.replay(request.request_id, fingerprint)
             if previous:
-                files.receipt(previous)
+                if files is not None:
+                    files.receipt(previous)
                 return previous
             episode = await self.mapping(request.work_id, request.episode_id, 'episode', request.episode_id)
             row = await self.mapping(request.work_id, request.episode_id, 'shot', request.shot_id)
@@ -381,15 +578,64 @@ class WorkSync:
             # Unchanged archived media do not require the source files to still exist.
             urls = {m['path']: m['url'] for m in (target.metadata or {}).get('imported_media', [])}
             if 'media' in request.changes:
-                files.media(shot)
-                urls = files.archive(self.archive_root)
+                if files is not None and shot.media:
+                    files.media(shot)
+                    urls = await files.archive_storage(
+                        self.archive_root,
+                        team_id=self.ctx.team_id if self.ctx else None,
+                    )
+                else:
+                    urls = {}
             await self.persist_shot(objects, target.chapter_id, request.work_id, request.episode_id, shot, urls, target,
                                     preserve_visual='visual' not in request.changes, sync_media='media' in request.changes,
                                     language=episode.payload['manifest'].get('language', 'zh'))
             row.payload = shot.model_dump()
             await row.save(update_fields=['payload'])
+            if urls:
+                episode.payload = {**episode.payload, 'archive': {**(episode.payload.get('archive') or {}), **urls}}
+                await episode.save(update_fields=['payload'])
             receipt = await self.read_episode(ReadEpisode(work_id=request.work_id, episode_id=request.episode_id))
             receipt['request_id'] = request.request_id
             await WorkSyncRequest.create(request_id=self.request_key(request.request_id), payload_hash=fingerprint, receipt=receipt)
-        files.receipt(receipt)
+        if files is not None:
+            files.receipt(receipt)
         return receipt
+
+    async def list_projects(self, request: ListProjects):
+        return await mcp_catalog.list_projects(self, request)
+
+    async def bind_project(self, request: BindProject):
+        return await mcp_ops.bind_project(self, request)
+
+    async def read_project(self, request: ReadProject):
+        return await mcp_catalog.read_project(self, request)
+
+    async def update_project(self, request: UpdateProject):
+        return await mcp_ops.update_project(self, request)
+
+    async def upsert_episode(self, request: UpsertEpisode):
+        return await mcp_ops.upsert_episode(self, request)
+
+    async def upsert_asset(self, request: UpsertAsset):
+        return await mcp_ops.upsert_asset(self, request)
+
+    async def remove_asset(self, request: RemoveAsset):
+        return await mcp_ops.remove_asset(self, request)
+
+    async def insert_shot(self, request: InsertShot):
+        return await mcp_ops.insert_shot(self, request)
+
+    async def remove_shot(self, request: RemoveShot):
+        return await mcp_ops.remove_shot(self, request)
+
+    async def reorder_shots(self, request: ReorderShots):
+        return await mcp_ops.reorder_shots(self, request)
+
+    async def list_voices(self, request: ListVoices):
+        return await mcp_catalog.list_voices(self, request)
+
+    async def read_creation_standards(self, request: ReadCreationStandards):
+        return await mcp_catalog.read_creation_standards(self, request)
+
+    async def read_resource(self, uri: str):
+        return await mcp_catalog.read_mcp_resource(self, uri)
